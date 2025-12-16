@@ -1,0 +1,199 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
+
+type BackendModule = typeof import('../backend/server');
+
+let backend: BackendModule;
+let baseUrl = '';
+let dbPath = '';
+
+async function apiFetch<T>(apiPath: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${baseUrl}${apiPath}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+
+  const text = await res.text();
+  let data: any = undefined;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    data = text;
+  }
+
+  if (!res.ok) {
+    const msg = typeof data?.error === 'string' ? data.error : `HTTP ${res.status}`;
+    throw new Error(`${init?.method || 'GET'} ${apiPath} failed: ${msg}`);
+  }
+  return data as T;
+}
+
+describe('Contracts API (E2E)', () => {
+  beforeAll(async () => {
+    dbPath = path.join(os.tmpdir(), `ems-it-${randomUUID()}.db`);
+    process.env.EMS_DB_PATH = dbPath;
+    process.env.EMS_NO_LISTEN = '1';
+
+    backend = (await import('../backend/server')) as BackendModule;
+    const server = backend.startServer(0);
+    await new Promise<void>((resolve) => server.on('listening', resolve));
+    const port = (server.address() as any)?.port as number;
+    baseUrl = `http://localhost:${port}/api`;
+  });
+
+  afterAll(() => {
+    try {
+      backend.stopServer();
+      backend.closeDb();
+    } finally {
+      // WAL mode may generate -wal/-shm sidecars
+      try { fs.unlinkSync(dbPath); } catch {}
+      try { fs.unlinkSync(`${dbPath}-wal`); } catch {}
+      try { fs.unlinkSync(`${dbPath}-shm`); } catch {}
+    }
+  });
+
+  it('sales flow: purchase inbound -> sales outbound -> receipt -> invoice -> logs', async () => {
+    // 1) Master data
+    const supplier = await apiFetch<{ id: number }>('/companies', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: '供应商A',
+        type_code: 'SUPPLIER',
+      }),
+    });
+    const customer = await apiFetch<{ id: number }>('/companies', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: '客户A',
+        type_code: 'CUSTOMER',
+      }),
+    });
+    const product = await apiFetch<{ id: number }>('/products', {
+      method: 'POST',
+      body: JSON.stringify({
+        model_code: `M-${randomUUID().slice(0, 8)}`,
+        model_name: '测试型号-1',
+        bom: [],
+        standard_price: 100,
+      }),
+    });
+
+    // 2) Purchase contract + line + inbound (execution doc)
+    const today = new Date().toISOString().split('T')[0];
+    const purchase = await apiFetch<{ id: number }>('/purchase-contracts', {
+      method: 'POST',
+      body: JSON.stringify({
+        contract_no: `PO-IT-${randomUUID().slice(0, 8)}`,
+        supplier_id: supplier.id,
+        total_amount: 200,
+        created_at: today,
+      }),
+    });
+    const purchaseLine = await apiFetch<{ id: number; amount: number }>(`/purchase-contracts/${purchase.id}/lines`, {
+      method: 'POST',
+      body: JSON.stringify({
+        product_model_id: product.id,
+        quantity: 2,
+        unit_price: 100,
+      }),
+    });
+    const inboundSns = [`SN-IT-${randomUUID().slice(0, 6)}-1`, `SN-IT-${randomUUID().slice(0, 6)}-2`];
+    await apiFetch<{ success: boolean; count: number }>(`/purchase-contracts/${purchase.id}/inbound`, {
+      method: 'POST',
+      body: JSON.stringify({
+        contract_line_id: purchaseLine.id,
+        warehouse: '主仓库-A区',
+        serial_numbers: inboundSns,
+      }),
+    });
+
+    // Sanity: devices exist
+    const deviceList = await apiFetch<{ data: any[]; total: number; page: number; limit: number }>(
+      `/devices?status=STOCK&limit=50&product_model_id=${product.id}`
+    );
+    expect(deviceList.data.length).toBeGreaterThanOrEqual(2);
+
+    // 3) Sales contract + line + outbound (pick one SN from inbound)
+    const sales = await apiFetch<{ id: number }>('/sales-contracts', {
+      method: 'POST',
+      body: JSON.stringify({
+        contract_no: `SO-IT-${randomUUID().slice(0, 8)}`,
+        customer_id: customer.id,
+        project_name: '测试项目-1',
+        total_amount: 100,
+        signed_date: today,
+        warranty_start_date: today,
+        warranty_end_date: today,
+      }),
+    });
+    const salesLine = await apiFetch<{ id: number; amount: number }>(`/sales-contracts/${sales.id}/lines`, {
+      method: 'POST',
+      body: JSON.stringify({
+        product_model_id: product.id,
+        quantity: 1,
+        unit_price: 100,
+      }),
+    });
+    const outboundSn = inboundSns[0];
+    await apiFetch<{ success: boolean; count: number }>(`/sales-contracts/${sales.id}/outbound`, {
+      method: 'POST',
+      body: JSON.stringify({
+        contract_line_id: salesLine.id,
+        serial_numbers: [outboundSn],
+      }),
+    });
+
+    // 4) Finance: receipt + invoice
+    await apiFetch<{ id: number; received_amount: number; receipt_status: string }>(`/sales-contracts/${sales.id}/receipts`, {
+      method: 'POST',
+      body: JSON.stringify({
+        amount: 50,
+        receipt_date: today,
+        receipt_method: '银行转账',
+        operator: 'IT',
+      }),
+    });
+    await apiFetch<{ id: number; invoiced_amount: number; invoice_status: string }>(`/contracts/${sales.id}/invoices`, {
+      method: 'POST',
+      body: JSON.stringify({
+        contract_type: 'SALES',
+        invoice_no: `INV-IT-${randomUUID().slice(0, 8)}`,
+        amount: 100,
+        invoice_date: today,
+        invoice_type: '增值税专用发票',
+        operator: 'IT',
+      }),
+    });
+
+    // 5) Verify sales contract summary fields updated
+    const salesContracts = await apiFetch<any[]>('/sales-contracts');
+    const sc = salesContracts.find(c => c.id === sales.id);
+    expect(sc).toBeTruthy();
+    expect(sc.outbound_status).toContain('已完成');
+    expect(sc.outbound_status).toContain('1/1');
+    expect(Number(sc.received_amount || 0)).toBe(50);
+    expect(Number(sc.invoiced_amount || 0)).toBe(100);
+
+    // 6) Stock documents traceability (doc header -> detail -> SN list)
+    const docs = await apiFetch<any[]>(`/stock-documents?contractId=${sales.id}&contractType=SALES`);
+    expect(docs.length).toBeGreaterThanOrEqual(1);
+    const doc = docs[0];
+    const docDetail = await apiFetch<any>(`/stock-documents/${doc.id}`);
+    const allSns: string[] = (docDetail.lines || []).flatMap((l: any) => l.serial_numbers || []);
+    expect(allSns).toContain(outboundSn);
+
+    // 7) Operation logs include receipt + invoice
+    const logsRes = await apiFetch<{ data: any[]; total: number }>(`/operation-logs?entityType=SALES_CONTRACT&entityId=${sales.id}&limit=50&offset=0`);
+    const actions = new Set((logsRes.data || []).map(l => l.action));
+    expect(actions.has('RECEIPT')).toBe(true);
+    expect(actions.has('INVOICE_OUT')).toBe(true);
+  });
+});
+

@@ -1,0 +1,1648 @@
+
+// Enum Types
+export enum StockMovementType {
+  PURCHASE_IN = 'PURCHASE_IN',
+  SALES_OUT = 'SALES_OUT',
+  RETURN_IN = 'RETURN_IN', // Customer Return
+  REPAIR_OUT = 'REPAIR_OUT',
+  REPAIR_IN = 'REPAIR_IN',
+  LOAN_OUT = 'LOAN_OUT', // Lending/Demo out
+  LOAN_RETURN = 'LOAN_RETURN', // Lending return
+  REPLACE_OUT = 'REPLACE_OUT' // RMA Replacement sent out
+}
+
+export interface BOMItem {
+  material_id: number;
+  material_name: string;
+  quantity: number;
+}
+
+// Data Interfaces
+export interface ProductModel {
+  id: number;
+  model_code: string;
+  version: string;
+  model_name: string;
+  manufacturer?: string; 
+  specs?: string; 
+  description?: string; 
+  
+  // New: Costing
+  standard_price?: number; // 标准成本/单价
+
+  // Material Properties
+  material_attribute?: 'FINISHED' | 'PART'; // FINISHED=成品, PART=原材料/子件
+  bom?: BOMItem[]; // Only relevant if FINISHED
+}
+
+export interface Company {
+  id: number;
+  name: string;
+  unified_social_credit_code?: string;
+  contact_name?: string;
+  contact_phone?: string;
+  company_type_name?: string;  // 显示用的中文标签
+  type_code?: string;          // 枚举ID，用于过滤和业务逻辑
+  
+  // New Fields
+  qualification_pdf?: string; // Mock URL
+  picture?: string; // Mock URL
+  invoice_info?: string; // 开票信息
+  payment_info?: string; // 付款信息
+  notes?: string;
+
+  // Dynamic Fields
+  custom_fields?: Record<string, any>;
+}
+
+export interface PurchaseContract {
+  id: number;
+  contract_no: string;
+  supplier_id: number;
+  supplier_name: string; 
+  total_amount: number;
+  created_at: string; // 签订日期
+  contract_type_name?: string;
+  
+  // Financial Fields
+  paid_amount?: number; // 已付款
+  payment_progress_id?: string; // Enum code
+  invoiced_amount?: number; // 到票金额
+  
+  // Terms
+  warranty_start_date?: string;
+  warranty_end_date?: string;
+  notes?: string;
+
+  // Dynamic Fields
+  custom_fields?: Record<string, any>;
+
+  // Derived Inventory Info
+  planned_quantity?: number;  // 合同明细行计划总数
+  executed_quantity?: number; // 合同明细行执行总数（入库）
+  inbound_quantity?: number;
+  inbound_status?: string;
+}
+
+export interface SalesContract {
+  id: number;
+  contract_no: string;
+  customer_id: number; // 契约冻结：后端字段，前端创建/筛选必需
+  sign_company_name?: string;
+  end_customer_name?: string;
+  total_amount: number;
+  signed_date: string;
+  status_name?: string;
+  
+  // Enterprise Fields
+  project_name?: string;
+  
+  // Financial Fields
+  received_amount?: number; // 已收款
+  receivable_amount?: number; // 应收款 (Total)
+  invoiced_amount?: number; // 已开票
+  pending_invoice_amount?: number; // 待开票
+  invoice_progress_id?: string;
+  receive_progress_id?: string;
+  
+  // Logistics & Ops
+  shipment_status_id?: string;
+  delivery_deadline?: string;
+  operation_start_date?: string; // 运维开始
+  operation_end_date?: string;   // 运维结束
+  
+  // Terms
+  warranty_period?: string; 
+  warranty_start_date?: string;  // 维保开始日期 (R3.5)
+  warranty_end_date?: string;    // 维保结束日期 (R3.5)
+  currency?: string;
+  tax_rate?: number;
+  manager_name?: string;
+  remarks?: string;
+
+  // Dynamic Fields
+  custom_fields?: Record<string, any>;
+
+  // Derived Inventory Info
+  planned_quantity?: number;  // 合同明细行计划总数
+  executed_quantity?: number; // 合同明细行执行总数（出库）
+  outbound_quantity?: number;
+  outbound_status?: string;
+}
+
+export interface Device {
+  id: number;
+  serial_number: string;
+  product_model_id: number;
+  model_name: string; 
+  model_code?: string;
+  status_id?: string; // DEVICE_STATUS enum code, e.g. STOCK / SOLD / LOAN / REPAIR / RMA / SCRAP
+  status_name?: string; 
+  current_company_name?: string;
+  location?: string;
+  install_date?: string;
+  
+  // New: Warranty Tracking
+  warranty_end_date?: string;
+
+  // Relationships
+  purchase_contract_id?: number;
+  sales_contract_id?: number;
+
+  // Dynamic Fields
+  custom_fields?: Record<string, any>;
+}
+
+export interface DeviceTimelineEvent {
+    date: string;
+    title: string;
+    description: string;
+    type: 'INBOUND' | 'OUTBOUND' | 'REPAIR' | 'INFO' | 'LOAN' | 'RMA';
+}
+
+export interface StockMovement {
+  id: number;
+  product_model_id: number;
+  model_name?: string;
+  warehouse: string;
+  movement_date: string;
+  movement_type_id: string; // STOCK_MOVEMENT_TYPE enum code, e.g. PURCHASE_IN / SALES_OUT
+  movement_type_name?: string;
+  quantity: number;
+  
+  // New: Traceability
+  related_document_no?: string; // PO-001, SO-002, RMA-003
+  operator?: string;
+
+  // Relationships
+  contract_id?: number;
+  contract_type?: 'PURCHASE' | 'SALES';
+}
+
+export interface StockDocument {
+  id: number;
+  doc_no: string;
+  contract_id?: number;
+  contract_type?: 'PURCHASE' | 'SALES';
+  direction?: 'IN' | 'OUT';
+  business_type?: string; // PURCHASE_IN / SALES_OUT ...
+  warehouse?: string;
+  movement_date: string;
+  total_quantity?: number;
+  remarks?: string;
+}
+
+// 单据行（执行层，绑定合同明细行）
+export interface StockDocumentLine {
+  id: number;
+  document_id: number;
+  contract_line_id?: number;
+  product_model_id: number;
+  product_name?: string;
+  warehouse?: string;
+  quantity: number;
+}
+
+// 单据 SN 明细（追溯）
+export interface StockDocumentLineItem {
+  id: number;
+  document_line_id: number;
+  serial_number: string;
+}
+
+export interface StockDocumentDetail extends StockDocument {
+  lines: Array<StockDocumentLine & { serial_numbers: string[] }>;
+}
+
+export interface RepairTicket {
+  id: number;
+  ticket_no: string;
+  device_id: number;
+  device_sn?: string;
+  product_name?: string;
+  customer_id: number;
+  customer_name?: string;
+  issue_description: string;
+  status_id: string; // PENDING, PROCESSING, COMPLETED
+  status_name?: string;
+  created_at: string;
+  technician?: string;
+  
+  // Dynamic Fields
+  custom_fields?: Record<string, any>;
+}
+
+// --- NEW RMA & LOAN INTERFACES ---
+
+export interface ReturnOrder {
+    id: number;
+    rma_no: string;
+    customer_id: number;
+    customer_name: string;
+    device_sn: string; // The item being returned
+    product_model_name?: string;
+    reason: string;
+    type: 'REFUND' | 'REPLACEMENT'; // 退款 or 换货
+    status: 'PENDING' | 'RECEIVED' | 'COMPLETED' | 'CANCELLED';
+    created_at: string;
+    
+    // Financial
+    contract_deduction?: number; // 合同抵扣金额
+
+    // Processing details
+    inbound_date?: string;
+    inspection_result?: string; // e.g. "Good", "Damaged", "Scrap"
+    replacement_sn?: string; // If type is REPLACEMENT, this is the NEW device sent out
+
+    // Dynamic Fields
+    custom_fields?: Record<string, any>;
+}
+
+export interface LoanOrder {
+    id: number;
+    loan_no: string;
+    borrower_id: number; // Customer or Partner
+    borrower_name: string;
+    start_date: string;
+    due_date: string;
+    return_date?: string;
+    status: 'ACTIVE' | 'OVERDUE' | 'RETURNED';
+    device_sn_list: string[]; // List of SNs
+    device_model_names?: string; // Joined string for display
+    purpose?: string; // "Demo", "Temporary Use"
+
+    // Dynamic Fields
+    custom_fields?: Record<string, any>;
+}
+
+// --- NEW MODULES ---
+
+export interface OneTimePurchase {
+    id: number;
+    record_no: string;
+    sales_contract_id?: number; // Optional link
+    sales_contract_no?: string;
+    project_name: string;
+    consignee: string;
+    address: string;
+    expected_date: string;
+    item_name: string;
+    specification?: string;
+    unit?: string;
+    quantity: number;
+    unit_price: number;
+    amount: number;
+    notes?: string;
+}
+
+export interface ImprovementSuggestion {
+    id: number;
+    product_model_id: number;
+    product_model_name: string;
+    customer_id: number;
+    customer_name: string;
+    reporter: string;
+    defect_desc: string;
+    suggestion: string;
+    status_id: string; // PENDING, ACCEPTED, REJECTED, IMPLEMENTED
+    created_at: string;
+    handled_at?: string;
+}
+
+// Dictionary / Enum Types
+export interface EnumItem {
+    id: string; 
+    label: string; 
+    color?: string;
+}
+
+export interface EnumType {
+    code: string; 
+    name: string; 
+    items: EnumItem[];
+}
+
+// --- CUSTOM FIELDS ---
+export type FieldType = 'TEXT' | 'NUMBER' | 'DATE' | 'BOOLEAN' | 'SELECT';
+export type EntityType = 'PURCHASE_CONTRACT' | 'SALES_CONTRACT' | 'DEVICE' | 'COMPANY' | 'REPAIR' | 'RETURN' | 'LOAN';
+
+// ============================================
+// 自定义字段增强 - 展示位置和取值方式
+// Requirements: 1.1, 3.1
+// ============================================
+
+/**
+ * 展示位置枚举
+ * 定义字段可以显示的位置
+ * Requirements: 1.1
+ */
+export type DisplayLocation = 
+  | 'LIST'              // 列表页
+  | 'DETAIL_BASIC'      // 详情页-基本信息
+  | 'DETAIL_FINANCIAL'  // 详情页-财务记录
+  | 'DETAIL_EXTENDED'   // 详情页-扩展信息
+  | 'FORM_CREATE'       // 新建表单
+  | 'FORM_EDIT';        // 编辑表单
+
+/**
+ * 取值方式枚举
+ * 定义字段值的来源方式
+ * Requirements: 3.1
+ */
+export type ValueSource = 
+  | 'INPUT'      // 手动输入
+  | 'CONDITION'  // 条件判断
+  | 'FORMULA';   // 计算字段
+
+/**
+ * 比较运算符
+ * 用于条件规则的比较操作
+ * Requirements: 4.2
+ */
+export type CompareOperator = '=' | '!=' | '>' | '<' | '>=' | '<=' | 'contains';
+
+/**
+ * 条件规则接口
+ * 定义条件判断字段的规则
+ * Requirements: 4.1, 4.2, 4.3
+ */
+export interface ConditionRule {
+  condition_field: string;      // 条件字段key
+  operator: CompareOperator;    // 比较运算符
+  condition_value: string;      // 条件值
+  result_value: string;         // 满足条件时的结果值
+}
+
+export interface CustomFieldDefinition {
+    id: number;
+    entity_type: EntityType;
+    key: string; // Internal key, e.g., 'mac_address'
+    label: string; // Display label, e.g., 'MAC Address'
+    field_type: FieldType;
+    options_code?: string; // If type is SELECT, this is the EnumType code
+    required?: boolean;
+    
+    // 展示位置配置 (新增) - Requirements: 1.1
+    display_locations?: DisplayLocation[];  // 展示位置数组
+    
+    // 动态列增强字段 - Requirements: 1.1, 1.3, 3.1, 4.1, 5.1, 6.1
+    show_in_list?: boolean;      // 是否在列表显示（兼容旧配置）
+    display_order?: number;      // 显示顺序
+    sortable?: boolean;          // 是否可排序
+    filterable?: boolean;        // 是否可筛选
+    condition_field?: string;    // 条件显示字段key
+    condition_value?: string;    // 条件显示值
+    column_width?: number;       // 列宽(px)
+    
+    // 取值方式配置 (新增) - Requirements: 3.1
+    value_source?: ValueSource;           // 取值方式，默认为 INPUT
+    condition_rules?: ConditionRule[];    // 条件规则数组（CONDITION类型使用）
+    formula?: string;                     // 计算公式（FORMULA类型使用）
+    default_value?: string;               // 默认值
+}
+
+// ============================================
+// 动态列增强 - 类型定义
+// Requirements: 1.1, 2.1, 3.2, 4.5
+// ============================================
+
+/**
+ * 动态列配置
+ * 用于列表页渲染动态列
+ */
+export interface DynamicColumn {
+    key: string;
+    label: string;
+    field_type: FieldType;
+    options_code?: string;
+    sortable: boolean;
+    width?: number;
+}
+
+/**
+ * 动态筛选配置
+ * 用于列表页筛选面板
+ */
+export interface DynamicFilter {
+    key: string;
+    label: string;
+    field_type: FieldType;
+    options_code?: string;
+    value: any;
+}
+
+/**
+ * 排序状态
+ * 用于动态列排序
+ */
+export interface SortState {
+    field: string;
+    direction: 'asc' | 'desc';
+}
+
+/**
+ * 字段值格式化函数类型
+ * 根据字段类型格式化显示值
+ */
+export type FieldValueFormatter = (
+    value: any,
+    fieldType: FieldType,
+    enumItems?: EnumItem[]
+) => string;
+
+export interface InventorySummary {
+  product_model_id: number;
+  model_name: string;
+  model_code?: string;
+  warehouse: string;
+  quantity: number;
+  
+  // New: Financial
+  standard_price?: number; 
+  total_value?: number; 
+}
+
+export interface DashboardStats {
+  totalInventoryCount: number;
+  lowStockItems: number;
+  pendingReturns: number;
+  activeLoans: number;
+  monthlyMovement: { name: string; in: number; out: number }[];
+}
+
+// ============================================
+// 业务逻辑增强 - 新增类型定义
+// ============================================
+
+// 合同明细行
+export interface ContractLine {
+  id: number;
+  contract_id: number;
+  product_model_id: number;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
+  amount: number;
+  delivered_quantity?: number;  // 采购合同 - 已入库数量
+  shipped_quantity?: number;    // 销售合同 - 已发货数量
+}
+
+// 采购合同明细行
+export interface PurchaseContractLine extends ContractLine {
+  delivered_quantity: number;
+}
+
+// 销售合同明细行
+export interface SalesContractLine extends ContractLine {
+  shipped_quantity: number;
+}
+
+// 付款记录
+export interface PaymentRecord {
+  id: number;
+  contract_id: number;
+  amount: number;
+  payment_date: string;
+  payment_method: string;
+  bank_info?: string;
+  remarks?: string;
+  operator: string;
+  created_at: string;
+}
+
+// 收款记录
+export interface ReceiptRecord {
+  id: number;
+  contract_id: number;
+  amount: number;
+  receipt_date: string;
+  receipt_method: string;
+  bank_info?: string;
+  remarks?: string;
+  operator: string;
+  created_at: string;
+}
+
+// 发票记录
+export interface InvoiceRecord {
+  id: number;
+  contract_id: number;
+  contract_type: 'PURCHASE' | 'SALES';
+  invoice_no: string;
+  amount: number;
+  invoice_date: string;
+  invoice_type: string;
+  remarks?: string;
+  operator: string;
+  created_at: string;
+}
+
+// 操作日志
+export interface OperationLog {
+  id: number;
+  entity_type: string;
+  entity_id: number;
+  action: string;
+  field_name?: string;
+  old_value?: string;
+  new_value?: string;
+  description: string;
+  operator: string;
+  created_at: string;
+}
+
+// 维修问题分类
+export type RepairCategory = 'HARDWARE' | 'SOFTWARE' | 'HUMAN_DAMAGE' | 'OTHER';
+
+// 维修工单扩展
+export interface RepairTicketExtended extends RepairTicket {
+  problem_category: RepairCategory;
+  fault_reason?: string;
+  solution?: string;
+  parts_replaced?: string;
+  repair_cost?: number;
+  result_notes?: string;
+}
+
+// 设备维修历史返回体（/api/devices/:sn/repairs）
+export interface DeviceRepairHistory {
+  device: {
+    serial_number: string;
+    model_name: string;
+  };
+  repairs: RepairTicketExtended[];
+  total: number;
+}
+
+// Dashboard 增强统计
+export interface DashboardEnhancedStats {
+  // 采购执行概览
+  purchase: {
+    pendingDeliveryCount: number;    // 待入库合同数
+    pendingPaymentAmount: number;    // 待付款金额
+    pendingInvoiceAmount: number;    // 待到票金额
+  };
+  // 销售执行概览
+  sales: {
+    pendingShipmentCount: number;    // 待发货合同数
+    pendingReceiptAmount: number;    // 待收款金额
+    pendingInvoiceAmount: number;    // 待开票金额
+  };
+  // 维保预警
+  warrantyExpiring: Array<{
+    contract_id: number;
+    contract_no: string;
+    customer_name: string;
+    warranty_end_date: string;
+    days_remaining: number;
+  }>;
+  // 维修统计
+  repairStats: {
+    byCategory: Array<{ category: string; count: number }>;
+    topProducts: Array<{ product_name: string; count: number }>;
+  };
+}
+
+// ============================================
+// 工具函数类型
+// ============================================
+
+// 合同明细行金额计算函数
+export function calculateLineAmount(quantity: number, unitPrice: number): number {
+  return quantity * unitPrice;
+}
+
+// 进度状态颜色映射
+export type ProgressColor = 'green' | 'yellow' | 'gray';
+
+export function getProgressColor(percentage: number): ProgressColor {
+  if (percentage >= 100) return 'green';
+  if (percentage === 0) return 'gray';
+  return 'yellow';
+}
+
+// 计算进度百分比
+export function calculateProgress(current: number, total: number): number {
+  if (total === 0) return 0;
+  return Math.min(100, Math.round((current / total) * 100));
+}
+
+// 合同执行状态类型
+export type ExecutionStatus = 'NOT_STARTED' | 'PARTIAL' | 'COMPLETED';
+
+// 计算合同执行状态
+// 根据明细行的执行情况计算整体状态
+export function calculateExecutionStatus(
+  lines: Array<{ quantity: number; executed_quantity: number }>
+): ExecutionStatus {
+  if (lines.length === 0) return 'NOT_STARTED';
+  
+  const totalPlanned = lines.reduce((sum, line) => sum + line.quantity, 0);
+  const totalExecuted = lines.reduce((sum, line) => sum + line.executed_quantity, 0);
+  
+  if (totalPlanned === 0) return 'NOT_STARTED';
+  if (totalExecuted === 0) return 'NOT_STARTED';
+  if (totalExecuted >= totalPlanned) return 'COMPLETED';
+  return 'PARTIAL';
+}
+
+// 计算采购合同入库状态
+export function calculateDeliveryStatus(
+  lines: Array<{ quantity: number; delivered_quantity: number }>
+): ExecutionStatus {
+  return calculateExecutionStatus(
+    lines.map(l => ({ quantity: l.quantity, executed_quantity: l.delivered_quantity }))
+  );
+}
+
+// 计算销售合同发货状态
+export function calculateShipmentStatus(
+  lines: Array<{ quantity: number; shipped_quantity: number }>
+): ExecutionStatus {
+  return calculateExecutionStatus(
+    lines.map(l => ({ quantity: l.quantity, executed_quantity: l.shipped_quantity }))
+  );
+}
+
+// ============================================
+// 财务记录相关工具函数
+// ============================================
+
+// 财务状态类型
+export type FinancialStatus = 'NOT_STARTED' | 'PARTIAL' | 'COMPLETED';
+
+/**
+ * 计算财务记录金额累加
+ * Property 4: 财务记录累加一致性
+ * *For any* 合同，其已付款/已收款/已到票/已开票金额应等于对应记录表中该合同所有记录金额之和
+ */
+export function sumFinancialRecords(records: Array<{ amount: number }>): number {
+  return records.reduce((sum, record) => sum + record.amount, 0);
+}
+
+/**
+ * 计算付款状态
+ * Property 5: 财务状态自动计算
+ * *For any* 合同，当已付款金额等于合同总额时，财务状态应为"已结清"
+ */
+export function calculatePaymentStatus(paidAmount: number, totalAmount: number): FinancialStatus {
+  if (totalAmount <= 0) return 'NOT_STARTED';
+  if (paidAmount <= 0) return 'NOT_STARTED';
+  if (paidAmount >= totalAmount) return 'COMPLETED';
+  return 'PARTIAL';
+}
+
+/**
+ * 计算收款状态
+ * Property 5: 财务状态自动计算
+ * *For any* 合同，当已收款金额等于合同总额时，财务状态应为"已收齐"
+ */
+export function calculateReceiptStatus(receivedAmount: number, totalAmount: number): FinancialStatus {
+  if (totalAmount <= 0) return 'NOT_STARTED';
+  if (receivedAmount <= 0) return 'NOT_STARTED';
+  if (receivedAmount >= totalAmount) return 'COMPLETED';
+  return 'PARTIAL';
+}
+
+/**
+ * 验证财务记录是否按时间倒序排列
+ * Property 6: 财务记录时间排序
+ * *For any* 合同的付款/收款/发票记录列表，记录应按创建时间倒序排列
+ */
+export function isDescendingByCreatedAt(records: Array<{ created_at: string }>): boolean {
+  if (records.length <= 1) return true;
+  
+  for (let i = 0; i < records.length - 1; i++) {
+    const current = new Date(records[i].created_at).getTime();
+    const next = new Date(records[i + 1].created_at).getTime();
+    if (current < next) return false;
+  }
+  return true;
+}
+
+/**
+ * 对财务记录按创建时间倒序排序
+ */
+export function sortByCreatedAtDesc<T extends { created_at: string }>(records: T[]): T[] {
+  return [...records].sort((a, b) => 
+    new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+}
+
+// ============================================
+// 操作日志相关类型和工具函数
+// ============================================
+
+// 操作类型
+export type OperationAction = 
+  | 'CREATE'           // 创建
+  | 'UPDATE'           // 更新
+  | 'DELETE'           // 删除
+  | 'PAYMENT'          // 付款
+  | 'RECEIPT'          // 收款
+  | 'INVOICE_IN'       // 到票（采购）
+  | 'INVOICE_OUT'      // 开票（销售）
+  | 'STATUS_CHANGE'    // 状态变更
+  | 'INBOUND'          // 入库
+  | 'OUTBOUND';        // 出库
+
+// 实体类型（用于操作日志）
+export type OperationEntityType = 
+  | 'PURCHASE_CONTRACT'
+  | 'SALES_CONTRACT'
+  | 'DEVICE'
+  | 'REPAIR_TICKET';
+
+/**
+ * 验证操作日志是否包含必要字段
+ * Property 7: 操作自动留痕
+ * *For any* 付款、收款、到票、开票操作或合同关键字段变更，系统应自动创建包含操作时间、操作人、操作类型的日志记录
+ */
+export function isValidOperationLog(log: Partial<OperationLog>): boolean {
+  return !!(
+    log.entity_type &&
+    log.entity_id !== undefined &&
+    log.action &&
+    log.description &&
+    log.operator &&
+    log.created_at
+  );
+}
+
+/**
+ * 验证财务操作是否生成了对应的日志
+ * 用于属性测试验证
+ */
+export function hasOperationLogForFinancialAction(
+  logs: OperationLog[],
+  entityType: OperationEntityType,
+  entityId: number,
+  action: OperationAction
+): boolean {
+  return logs.some(log => 
+    log.entity_type === entityType &&
+    log.entity_id === entityId &&
+    log.action === action
+  );
+}
+
+/**
+ * 验证字段变更是否生成了对应的日志
+ * 用于属性测试验证
+ */
+export function hasOperationLogForFieldChange(
+  logs: OperationLog[],
+  entityType: OperationEntityType,
+  entityId: number,
+  fieldName: string
+): boolean {
+  return logs.some(log => 
+    log.entity_type === entityType &&
+    log.entity_id === entityId &&
+    log.action === 'UPDATE' &&
+    log.field_name === fieldName
+  );
+}
+
+
+// ============================================
+// 动态列增强 - 工具函数
+// Requirements: 2.1, 2.2, 2.3, 2.4
+// ============================================
+
+/**
+ * 格式化字段值
+ * Property 3: 字段值格式化正确性
+ * *For any* 字段类型和对应的值，格式化函数应返回符合规则的字符串
+ * 
+ * @param value - 字段值
+ * @param fieldType - 字段类型
+ * @param enumItems - 枚举项列表（SELECT类型需要）
+ * @returns 格式化后的字符串
+ */
+export function formatFieldValue(
+  value: any,
+  fieldType: FieldType,
+  enumItems?: EnumItem[]
+): string {
+  // 空值处理 - Requirements 2.2
+  if (value === null || value === undefined || value === '') {
+    return '-';
+  }
+
+  switch (fieldType) {
+    case 'TEXT':
+      // 文本直接显示 - Requirements 2.1
+      return String(value);
+
+    case 'NUMBER':
+      // 数字格式化（千分位） - Requirements 2.1
+      const num = Number(value);
+      if (isNaN(num)) return '-';
+      return num.toLocaleString('zh-CN', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2
+      });
+
+    case 'DATE':
+      // 日期格式化 YYYY-MM-DD - Requirements 2.4
+      const dateStr = String(value);
+      // 如果已经是 YYYY-MM-DD 格式，直接返回
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        return dateStr;
+      }
+      // 尝试解析日期
+      const date = new Date(value);
+      if (isNaN(date.getTime())) return '-';
+      const year = date.getFullYear();
+      const month = String(date.getMonth() + 1).padStart(2, '0');
+      const day = String(date.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+
+    case 'BOOLEAN':
+      // 布尔显示是/否 - Requirements 2.1
+      if (value === true || value === 1 || value === '1' || value === 'true') {
+        return '是';
+      }
+      if (value === false || value === 0 || value === '0' || value === 'false') {
+        return '否';
+      }
+      return '-';
+
+    case 'SELECT':
+      // SELECT显示枚举label - Requirements 2.3
+      if (!enumItems || enumItems.length === 0) {
+        return String(value);
+      }
+      const item = enumItems.find(e => e.id === value);
+      return item ? item.label : String(value);
+
+    default:
+      return String(value);
+  }
+}
+
+/**
+ * 动态列排序函数
+ * Property 5: 动态列排序正确性
+ * *For any* 数据集和排序字段，排序后的数据应满足：相邻元素按指定方向有序
+ * 
+ * @param data - 数据数组
+ * @param fieldKey - 排序字段key（在custom_fields中）
+ * @param fieldType - 字段类型
+ * @param direction - 排序方向
+ * @returns 排序后的数据数组
+ */
+export function sortByDynamicField<T extends { custom_fields?: Record<string, any> }>(
+  data: T[],
+  fieldKey: string,
+  fieldType: FieldType,
+  direction: 'asc' | 'desc'
+): T[] {
+  return [...data].sort((a, b) => {
+    const valueA = a.custom_fields?.[fieldKey];
+    const valueB = b.custom_fields?.[fieldKey];
+
+    // 空值处理：空值排在最后
+    if (valueA === null || valueA === undefined || valueA === '') {
+      return direction === 'asc' ? 1 : -1;
+    }
+    if (valueB === null || valueB === undefined || valueB === '') {
+      return direction === 'asc' ? -1 : 1;
+    }
+
+    let comparison = 0;
+
+    switch (fieldType) {
+      case 'TEXT':
+      case 'SELECT':
+        // 字符串字典序排序 - Requirements 3.3
+        comparison = String(valueA).localeCompare(String(valueB), 'zh-CN');
+        break;
+
+      case 'NUMBER':
+        // 数值大小排序 - Requirements 3.4
+        comparison = Number(valueA) - Number(valueB);
+        break;
+
+      case 'DATE':
+        // 日期先后排序 - Requirements 3.5
+        const dateA = new Date(valueA).getTime();
+        const dateB = new Date(valueB).getTime();
+        comparison = dateA - dateB;
+        break;
+
+      case 'BOOLEAN':
+        // 布尔排序：true > false
+        const boolA = valueA === true || valueA === 1 || valueA === '1' || valueA === 'true';
+        const boolB = valueB === true || valueB === 1 || valueB === '1' || valueB === 'true';
+        comparison = (boolA ? 1 : 0) - (boolB ? 1 : 0);
+        break;
+
+      default:
+        comparison = String(valueA).localeCompare(String(valueB));
+    }
+
+    return direction === 'asc' ? comparison : -comparison;
+  });
+}
+
+/**
+ * 动态列筛选函数
+ * Property 6: 文本筛选模糊匹配
+ * Property 7: 筛选结果完整性
+ * 
+ * @param data - 数据数组
+ * @param filters - 筛选条件
+ * @returns 筛选后的数据数组
+ */
+export function filterByDynamicFields<T extends { custom_fields?: Record<string, any> }>(
+  data: T[],
+  filters: Array<{
+    key: string;
+    field_type: FieldType;
+    value: any;
+    dateRange?: { start?: string; end?: string };
+  }>
+): T[] {
+  if (!filters || filters.length === 0) {
+    return data;
+  }
+
+  return data.filter(item => {
+    return filters.every(filter => {
+      const fieldValue = item.custom_fields?.[filter.key];
+
+      // 如果筛选值为空，不过滤
+      if (filter.value === null || filter.value === undefined || filter.value === '') {
+        // 检查日期范围
+        if (filter.field_type === 'DATE' && filter.dateRange) {
+          return matchDateRange(fieldValue, filter.dateRange);
+        }
+        return true;
+      }
+
+      switch (filter.field_type) {
+        case 'TEXT':
+          // 文本模糊匹配（不区分大小写） - Requirements 4.3
+          if (fieldValue === null || fieldValue === undefined) return false;
+          return String(fieldValue).toLowerCase().includes(String(filter.value).toLowerCase());
+
+        case 'SELECT':
+          // SELECT精确匹配 - Requirements 4.2
+          return fieldValue === filter.value;
+
+        case 'NUMBER':
+          // 数字精确匹配
+          return Number(fieldValue) === Number(filter.value);
+
+        case 'BOOLEAN':
+          // 布尔精确匹配
+          const boolValue = fieldValue === true || fieldValue === 1 || fieldValue === '1' || fieldValue === 'true';
+          const filterBool = filter.value === true || filter.value === 1 || filter.value === '1' || filter.value === 'true';
+          return boolValue === filterBool;
+
+        case 'DATE':
+          // 日期范围筛选 - Requirements 4.4
+          if (filter.dateRange) {
+            return matchDateRange(fieldValue, filter.dateRange);
+          }
+          // 单日期精确匹配
+          return fieldValue === filter.value;
+
+        default:
+          return true;
+      }
+    });
+  });
+}
+
+/**
+ * 日期范围匹配辅助函数
+ */
+function matchDateRange(
+  fieldValue: any,
+  dateRange: { start?: string; end?: string }
+): boolean {
+  if (!fieldValue) return false;
+  
+  const fieldDate = new Date(fieldValue).getTime();
+  if (isNaN(fieldDate)) return false;
+
+  if (dateRange.start) {
+    const startDate = new Date(dateRange.start).getTime();
+    if (!isNaN(startDate) && fieldDate < startDate) return false;
+  }
+
+  if (dateRange.end) {
+    const endDate = new Date(dateRange.end).getTime();
+    if (!isNaN(endDate) && fieldDate > endDate) return false;
+  }
+
+  return true;
+}
+
+/**
+ * 条件显示判断函数
+ * Property 8: 条件显示规则正确性
+ * *For any* 配置了条件显示的字段和数据记录，当条件字段值等于条件值时字段可见
+ * 
+ * @param fieldDef - 字段定义
+ * @param record - 数据记录（支持基础字段和 custom_fields）
+ * @returns 是否显示该字段
+ */
+export function shouldShowField(
+  fieldDef: { condition_field?: string; condition_value?: string },
+  record: Record<string, any> & { custom_fields?: Record<string, any> }
+): boolean {
+  // 如果没有配置条件显示规则，始终显示 - Requirements 5.4
+  if (!fieldDef.condition_field || fieldDef.condition_field === '') {
+    return true;
+  }
+
+  // 获取条件字段的值 - 支持基础字段和自定义字段
+  // 先从 record 直接获取（基础字段），再从 custom_fields 获取（自定义字段）
+  let conditionFieldValue = record[fieldDef.condition_field];
+  if (conditionFieldValue === undefined && record.custom_fields) {
+    conditionFieldValue = record.custom_fields[fieldDef.condition_field];
+  }
+
+  // 如果条件值为空，检查条件字段是否有值
+  if (!fieldDef.condition_value || fieldDef.condition_value === '') {
+    return conditionFieldValue !== null && conditionFieldValue !== undefined && conditionFieldValue !== '';
+  }
+
+  // 比较条件字段值与条件值 - Requirements 5.2
+  return String(conditionFieldValue) === String(fieldDef.condition_value);
+}
+
+/**
+ * 获取默认列宽
+ * Property 9: 默认列宽类型映射
+ * *For any* 字段类型，获取默认列宽时应返回对应类型的预设宽度值
+ * 
+ * @param fieldType - 字段类型
+ * @returns 默认列宽（px）
+ */
+export function getDefaultColumnWidth(fieldType: FieldType): number {
+  switch (fieldType) {
+    case 'TEXT':
+      return 150;
+    case 'NUMBER':
+      return 100;
+    case 'DATE':
+      return 120;
+    case 'BOOLEAN':
+      return 80;
+    case 'SELECT':
+      return 120;
+    default:
+      return 120;
+  }
+}
+
+
+// ============================================
+// 自定义字段增强 - 展示位置过滤工具函数
+// Requirements: 1.2, 1.3, 1.4, 1.5
+// ============================================
+
+/**
+ * 判断字段是否应在指定位置显示
+ * Property 1: 展示位置过滤正确性
+ * *For any* 字段定义和展示位置，shouldDisplayAt 函数应正确判断字段是否包含该位置
+ * 
+ * @param field - 字段定义
+ * @param location - 目标展示位置
+ * @returns 是否显示
+ * 
+ * **Validates: Requirements 1.2, 1.3, 1.4, 1.5**
+ */
+export function shouldDisplayAt(
+  field: CustomFieldDefinition,
+  location: DisplayLocation
+): boolean {
+  // 如果没有配置 display_locations，使用兼容逻辑
+  if (!field.display_locations || field.display_locations.length === 0) {
+    // 兼容旧的 show_in_list 配置
+    if (location === 'LIST') {
+      return field.show_in_list === true;
+    }
+    // 默认在表单中显示
+    if (location === 'FORM_CREATE' || location === 'FORM_EDIT') {
+      return true;
+    }
+    return false;
+  }
+  
+  // 检查 display_locations 数组是否包含目标位置
+  return field.display_locations.includes(location);
+}
+
+/**
+ * 根据展示位置过滤字段
+ * Property 1: 展示位置过滤正确性
+ * *For any* 字段定义数组和展示位置，filterFieldsByLocation 函数应仅返回 display_locations 包含该位置的字段
+ * 
+ * @param fields - 字段定义数组
+ * @param location - 目标展示位置
+ * @returns 过滤后的字段数组
+ * 
+ * **Validates: Requirements 1.2, 1.3, 1.4, 1.5**
+ */
+export function filterFieldsByLocation(
+  fields: CustomFieldDefinition[],
+  location: DisplayLocation
+): CustomFieldDefinition[] {
+  return fields.filter(field => shouldDisplayAt(field, location));
+}
+
+
+// ============================================
+// 自定义字段增强 - 比较运算符工具函数
+// Requirements: 4.2
+// ============================================
+
+/**
+ * 比较两个值
+ * Property 3: 比较运算符正确性
+ * *For any* 两个值和比较运算符，compareValues 函数应返回正确的比较结果
+ * 
+ * @param fieldValue - 字段值
+ * @param operator - 比较运算符
+ * @param conditionValue - 条件值
+ * @returns 比较结果
+ * 
+ * **Validates: Requirements 4.2**
+ */
+export function compareValues(
+  fieldValue: any,
+  operator: CompareOperator,
+  conditionValue: string
+): boolean {
+  // 处理空值情况
+  if (fieldValue === null || fieldValue === undefined) {
+    // 空值只能与空字符串相等
+    if (operator === '=') {
+      return conditionValue === '' || conditionValue === null || conditionValue === undefined;
+    }
+    if (operator === '!=') {
+      return conditionValue !== '' && conditionValue !== null && conditionValue !== undefined;
+    }
+    return false;
+  }
+
+  // 转换为字符串进行比较
+  const fieldStr = String(fieldValue);
+  const conditionStr = String(conditionValue);
+
+  switch (operator) {
+    case '=':
+      // 等于：字符串相等或数值相等
+      if (!isNaN(Number(fieldValue)) && !isNaN(Number(conditionValue))) {
+        return Number(fieldValue) === Number(conditionValue);
+      }
+      return fieldStr === conditionStr;
+
+    case '!=':
+      // 不等于
+      if (!isNaN(Number(fieldValue)) && !isNaN(Number(conditionValue))) {
+        return Number(fieldValue) !== Number(conditionValue);
+      }
+      return fieldStr !== conditionStr;
+
+    case '>':
+      // 大于：数值比较
+      const numA = Number(fieldValue);
+      const numB = Number(conditionValue);
+      if (isNaN(numA) || isNaN(numB)) return false;
+      return numA > numB;
+
+    case '<':
+      // 小于：数值比较
+      const numC = Number(fieldValue);
+      const numD = Number(conditionValue);
+      if (isNaN(numC) || isNaN(numD)) return false;
+      return numC < numD;
+
+    case '>=':
+      // 大于等于：数值比较
+      const numE = Number(fieldValue);
+      const numF = Number(conditionValue);
+      if (isNaN(numE) || isNaN(numF)) return false;
+      return numE >= numF;
+
+    case '<=':
+      // 小于等于：数值比较
+      const numG = Number(fieldValue);
+      const numH = Number(conditionValue);
+      if (isNaN(numG) || isNaN(numH)) return false;
+      return numG <= numH;
+
+    case 'contains':
+      // 包含：字符串包含（不区分大小写）
+      return fieldStr.toLowerCase().includes(conditionStr.toLowerCase());
+
+    default:
+      return false;
+  }
+}
+
+
+// ============================================
+// 自定义字段增强 - 条件规则评估工具函数
+// Requirements: 4.4, 4.5
+// ============================================
+
+/**
+ * 评估条件规则，返回匹配的结果值
+ * Property 2: 条件规则评估正确性
+ * *For any* 条件规则数组和数据记录，当记录满足某条规则时，evaluateConditionRules 应返回该规则的 result_value
+ * 
+ * @param rules - 条件规则数组
+ * @param record - 数据记录
+ * @param defaultValue - 默认值
+ * @returns 匹配的结果值或默认值
+ * 
+ * **Validates: Requirements 4.4**
+ */
+export function evaluateConditionRules(
+  rules: ConditionRule[],
+  record: Record<string, any>,
+  defaultValue?: string
+): string | undefined {
+  // 如果没有规则，返回默认值
+  if (!rules || rules.length === 0) {
+    return defaultValue;
+  }
+
+  // 按顺序评估每条规则
+  for (const rule of rules) {
+    // 获取条件字段的值
+    // 支持从 record 直接获取或从 custom_fields 获取
+    let fieldValue = record[rule.condition_field];
+    if (fieldValue === undefined && record.custom_fields) {
+      fieldValue = record.custom_fields[rule.condition_field];
+    }
+
+    // 特殊处理：条件值可能是另一个字段的引用
+    let conditionValue = rule.condition_value;
+    // 检查条件值是否是字段引用（不是纯数字且存在于record中）
+    if (conditionValue && isNaN(Number(conditionValue))) {
+      const refValue = record[conditionValue] ?? record.custom_fields?.[conditionValue];
+      if (refValue !== undefined) {
+        conditionValue = String(refValue);
+      }
+    }
+
+    // 使用 compareValues 进行比较
+    if (compareValues(fieldValue, rule.operator, conditionValue)) {
+      return rule.result_value;
+    }
+  }
+
+  // 所有规则都不匹配，返回默认值
+  return defaultValue;
+}
+
+
+// ============================================
+// 自定义字段增强 - 公式解析工具函数
+// Requirements: 5.2
+// ============================================
+
+/**
+ * 解析公式中的字段引用
+ * Property 5: 公式字段引用解析正确性
+ * *For any* 公式字符串，parseFormulaFields 应正确提取所有引用的字段名
+ * 
+ * 公式格式示例：
+ * - "total_amount - paid_amount"
+ * - "quantity * unit_price"
+ * - "price1 + price2 - discount"
+ * 
+ * @param formula - 公式字符串
+ * @returns 引用的字段key数组
+ * 
+ * **Validates: Requirements 5.2**
+ */
+export function parseFormulaFields(formula: string): string[] {
+  if (!formula || typeof formula !== 'string') {
+    return [];
+  }
+
+  // 移除空格后的公式
+  const cleanFormula = formula.trim();
+  if (cleanFormula === '') {
+    return [];
+  }
+
+  // 使用正则表达式提取字段名
+  // 字段名规则：以字母或下划线开头，后跟字母、数字或下划线
+  // 排除纯数字
+  const fieldPattern = /[a-zA-Z_][a-zA-Z0-9_]*/g;
+  const matches = cleanFormula.match(fieldPattern);
+
+  if (!matches) {
+    return [];
+  }
+
+  // 去重并返回
+  return [...new Set(matches)];
+}
+
+
+// ============================================
+// 自定义字段增强 - 公式计算工具函数
+// Requirements: 5.3, 5.5
+// ============================================
+
+/**
+ * 公式计算结果类型
+ */
+export interface FormulaResult {
+  value: number | null;
+  error?: string;
+}
+
+/**
+ * 评估计算公式
+ * Property 4: 公式计算正确性
+ * *For any* 包含加减乘除运算的公式和数据记录，evaluateFormula 应返回正确的计算结果
+ * 
+ * 支持的运算符：+ - * /
+ * 支持括号：( )
+ * 
+ * @param formula - 公式字符串，如 "total_amount - paid_amount"
+ * @param record - 数据记录
+ * @returns 计算结果或错误信息
+ * 
+ * **Validates: Requirements 5.3**
+ */
+export function evaluateFormula(
+  formula: string,
+  record: Record<string, any>
+): FormulaResult {
+  // 空公式检查
+  if (!formula || typeof formula !== 'string' || formula.trim() === '') {
+    return { value: null, error: '公式为空' };
+  }
+
+  try {
+    // 解析公式中的字段引用
+    const fields = parseFormulaFields(formula);
+    
+    // 替换字段引用为实际值
+    let expression = formula;
+    
+    for (const field of fields) {
+      // 从 record 或 custom_fields 获取字段值
+      let fieldValue = record[field];
+      if (fieldValue === undefined && record.custom_fields) {
+        fieldValue = record.custom_fields[field];
+      }
+      
+      // 检查字段是否存在
+      if (fieldValue === undefined || fieldValue === null) {
+        return { value: null, error: `字段 ${field} 不存在或为空` };
+      }
+      
+      // 转换为数字
+      const numValue = Number(fieldValue);
+      if (isNaN(numValue)) {
+        return { value: null, error: `字段 ${field} 的值不是有效数字` };
+      }
+      
+      // 替换字段名为数值（使用正则确保完整匹配字段名）
+      const fieldRegex = new RegExp(`\\b${field}\\b`, 'g');
+      expression = expression.replace(fieldRegex, String(numValue));
+    }
+    
+    // 验证表达式只包含合法字符（数字、运算符、括号、空格、小数点）
+    if (!/^[\d\s+\-*/().]+$/.test(expression)) {
+      return { value: null, error: '公式语法错误' };
+    }
+    
+    // 检查除以零的情况
+    // 匹配 / 后面跟着 0（可能有空格）
+    if (/\/\s*0(?![.\d])/.test(expression) || /\/\s*0\.0*(?!\d)/.test(expression)) {
+      return { value: null, error: '除数不能为零' };
+    }
+    
+    // 安全计算表达式
+    const result = safeEvaluate(expression);
+    
+    if (result === null || isNaN(result) || !isFinite(result)) {
+      return { value: null, error: '计算结果无效' };
+    }
+    
+    // 保留两位小数
+    return { value: Math.round(result * 100) / 100 };
+    
+  } catch (error) {
+    return { value: null, error: '公式计算错误' };
+  }
+}
+
+/**
+ * 安全计算数学表达式
+ * 使用简单的递归下降解析器，避免使用 eval
+ * 
+ * @param expression - 数学表达式字符串
+ * @returns 计算结果
+ */
+function safeEvaluate(expression: string): number | null {
+  // 移除空格
+  const expr = expression.replace(/\s+/g, '');
+  
+  let pos = 0;
+  
+  function parseExpression(): number {
+    let result = parseTerm();
+    
+    while (pos < expr.length) {
+      const op = expr[pos];
+      if (op === '+') {
+        pos++;
+        result += parseTerm();
+      } else if (op === '-') {
+        pos++;
+        result -= parseTerm();
+      } else {
+        break;
+      }
+    }
+    
+    return result;
+  }
+  
+  function parseTerm(): number {
+    let result = parseFactor();
+    
+    while (pos < expr.length) {
+      const op = expr[pos];
+      if (op === '*') {
+        pos++;
+        result *= parseFactor();
+      } else if (op === '/') {
+        pos++;
+        const divisor = parseFactor();
+        if (divisor === 0) {
+          throw new Error('除数不能为零');
+        }
+        result /= divisor;
+      } else {
+        break;
+      }
+    }
+    
+    return result;
+  }
+  
+  function parseFactor(): number {
+    // 处理负号
+    if (expr[pos] === '-') {
+      pos++;
+      return -parseFactor();
+    }
+    
+    // 处理正号
+    if (expr[pos] === '+') {
+      pos++;
+      return parseFactor();
+    }
+    
+    // 处理括号
+    if (expr[pos] === '(') {
+      pos++;
+      const result = parseExpression();
+      if (expr[pos] === ')') {
+        pos++;
+      }
+      return result;
+    }
+    
+    // 解析数字
+    let numStr = '';
+    while (pos < expr.length && (/\d/.test(expr[pos]) || expr[pos] === '.')) {
+      numStr += expr[pos];
+      pos++;
+    }
+    
+    if (numStr === '') {
+      throw new Error('语法错误');
+    }
+    
+    return parseFloat(numStr);
+  }
+  
+  try {
+    const result = parseExpression();
+    // 确保解析完整个表达式
+    if (pos < expr.length) {
+      return null;
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+
+// ============================================
+// 自定义字段增强 - 必填字段验证工具函数
+// Requirements: 7.1, 7.2
+// ============================================
+
+/**
+ * 字段验证结果
+ */
+export interface FieldValidationResult {
+  valid: boolean;
+  errors: Array<{
+    key: string;
+    label: string;
+    message: string;
+  }>;
+}
+
+/**
+ * 验证必填字段
+ * Property 7: 必填字段验证
+ * *For any* 配置为必填的字段，当值为空时验证应失败
+ * 
+ * @param fields - 字段定义数组
+ * @param values - 字段值对象
+ * @returns 验证结果
+ * 
+ * **Validates: Requirements 7.2**
+ */
+export function validateRequiredFields(
+  fields: CustomFieldDefinition[],
+  values: Record<string, any>
+): FieldValidationResult {
+  const errors: Array<{ key: string; label: string; message: string }> = [];
+  
+  for (const field of fields) {
+    // 只验证必填字段
+    if (!field.required) continue;
+    
+    // 计算字段和条件判断字段不需要用户输入，跳过验证
+    const valueSource = field.value_source || 'INPUT';
+    if (valueSource !== 'INPUT') continue;
+    
+    const value = values[field.key];
+    
+    // 检查值是否为空
+    if (isEmptyValue(value)) {
+      errors.push({
+        key: field.key,
+        label: field.label,
+        message: `${field.label}不能为空`
+      });
+    }
+  }
+  
+  return {
+    valid: errors.length === 0,
+    errors
+  };
+}
+
+/**
+ * 判断值是否为空
+ * 
+ * @param value - 要检查的值
+ * @returns 是否为空
+ */
+export function isEmptyValue(value: any): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === 'string' && value.trim() === '') return true;
+  return false;
+}
+
+/**
+ * 验证单个字段是否为空
+ * 
+ * @param field - 字段定义
+ * @param value - 字段值
+ * @returns 错误信息，如果验证通过则返回 undefined
+ */
+export function validateSingleField(
+  field: CustomFieldDefinition,
+  value: any
+): string | undefined {
+  // 非必填字段不验证
+  if (!field.required) return undefined;
+  
+  // 计算字段和条件判断字段不需要用户输入
+  const valueSource = field.value_source || 'INPUT';
+  if (valueSource !== 'INPUT') return undefined;
+  
+  // 检查值是否为空
+  if (isEmptyValue(value)) {
+    return `${field.label}不能为空`;
+  }
+  
+  return undefined;
+}

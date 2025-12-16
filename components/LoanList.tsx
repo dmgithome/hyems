@@ -1,0 +1,546 @@
+
+import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { api, generateCode } from '../services/api';
+import { LoanOrder, Company, Device, EnumItem, SortState, EntityType } from '../types';
+import { getColorMap } from './colorUtils';
+import { Search, Plus, Calendar, Clock, Undo2, Lock, X, Filter } from 'lucide-react';
+import { Modal } from './Modal';
+import { DynamicFieldRenderer } from './DynamicFieldRenderer';
+import { DetailCustomFields } from './DetailCustomFields';
+import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
+import { DynamicFilterPanel } from './DynamicFilterPanel';
+import { useDynamicColumns } from '../hooks/useDynamicColumns';
+import { toast } from 'sonner';
+
+// 扩展信息区块组件 - Requirements: 6.7, 6.8
+interface ExtendedInfoSectionProps {
+  entityType: EntityType;
+  record: Record<string, any>;
+}
+
+const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, record }) => {
+  // 使用 ref 来检测 DetailCustomFields 是否渲染了内容
+  const [hasContent, setHasContent] = useState<boolean | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  
+  // 检测子组件是否有内容
+  useEffect(() => {
+    // 延迟检测，等待子组件渲染完成
+    const timer = setTimeout(() => {
+      if (containerRef.current) {
+        const content = containerRef.current.querySelector('.grid');
+        setHasContent(content !== null && content.children.length > 0);
+      }
+    }, 100);
+    
+    return () => clearTimeout(timer);
+  }, [entityType, record]);
+  
+  // 如果确定没有内容，不渲染整个区块
+  if (hasContent === false) {
+    return null;
+  }
+  
+  return (
+    <div 
+      ref={containerRef}
+      className={`p-4 bg-slate-50 rounded-lg border border-slate-200 ${hasContent === null ? 'opacity-0' : ''}`}
+    >
+      <h4 className="text-sm font-bold text-slate-800 mb-3">扩展信息</h4>
+      <DetailCustomFields
+        entityType={entityType}
+        record={record}
+        location="DETAIL_EXTENDED"
+      />
+    </div>
+  );
+};
+
+export const LoanList: React.FC = () => {
+  const [loans, setLoans] = useState<LoanOrder[]>([]);
+  const [borrowers, setBorrowers] = useState<Company[]>([]);
+  const [inventory, setInventory] = useState<Device[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Enum dictionary for loan status
+  const [loanStatusMap, setLoanStatusMap] = useState<Record<string, EnumItem>>({});
+  const [enums, setEnums] = useState<Record<string, EnumItem[]>>({});
+
+  // 动态列相关状态 - Requirements: 1.2, 2.1, 3.2, 4.5
+  const { columns, filters, sortData, filterData } = useDynamicColumns({ entityType: 'LOAN' });
+  const [dynamicSort, setDynamicSort] = useState<SortState | null>(null);
+  const [dynamicFilterValues, setDynamicFilterValues] = useState<Record<string, any>>({});
+  const [showFilterPanel, setShowFilterPanel] = useState(false);
+
+  // Detail Modal
+  const [detailModalOpen, setDetailModalOpen] = useState(false);
+  const [selectedLoan, setSelectedLoan] = useState<LoanOrder | null>(null);
+
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createForm, setCreateForm] = useState({
+      loan_no: '',
+      borrowerId: 0,
+      duration: 7,
+      selectedDeviceIds: [] as number[],
+      purpose: '',
+      custom_fields: {} as Record<string, any>
+  });
+  
+  // Local search filter for the inventory selection modal
+  const [deviceFilter, setDeviceFilter] = useState('');
+
+  const loadData = () => {
+    setIsLoading(true);
+    Promise.all([
+        api.getLoanOrders(), 
+        api.getCompanies(),
+        // Get all available devices (In Stock)
+        // In a real huge app, we'd use a special search API for "available for loan", but filtered full list is fine for < 1000 items
+        api.getDevices({ status: 'STOCK', limit: 1000 }) 
+    ]).then(([loanList, comps, devRes]) => {
+      setLoans(loanList);
+      setBorrowers(comps);
+      setInventory(devRes.data); // Use .data from paginated response
+      setIsLoading(false);
+    });
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  // Load LOAN_STATUS enum dictionary
+  useEffect(() => {
+    api.getEnums()
+      .then(allEnums => {
+        const loanStatus = allEnums.find(e => e.code === 'LOAN_STATUS');
+        if (loanStatus) {
+          const map: Record<string, EnumItem> = {};
+          loanStatus.items.forEach(item => {
+            map[item.id] = item;
+          });
+          setLoanStatusMap(map);
+        }
+        // 构建枚举映射表供动态列使用
+        const enumMap: Record<string, EnumItem[]> = {};
+        allEnums.forEach(e => { enumMap[e.code] = e.items; });
+        setEnums(enumMap);
+      })
+      .catch(() => {
+        // ignore and use hard-coded badges as fallback
+      });
+  }, []);
+
+  const openCreate = () => {
+      setCreateForm({
+          loan_no: generateCode('JH'),
+          borrowerId: 0, duration: 7, selectedDeviceIds: [], purpose: '', custom_fields: {}
+      });
+      setDeviceFilter('');
+      setCreateModalOpen(true);
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if(createForm.selectedDeviceIds.length === 0) {
+          toast.error("请至少选择一台设备");
+          return;
+      }
+      try {
+          await api.createLoanOrder({
+              loan_no: createForm.loan_no,
+              borrowerId: createForm.borrowerId,
+              durationDays: createForm.duration,
+              deviceIds: createForm.selectedDeviceIds,
+              purpose: createForm.purpose,
+              custom_fields: createForm.custom_fields
+          });
+          toast.success("借出单创建成功");
+          setCreateModalOpen(false);
+          loadData();
+      } catch (e) {
+          toast.error("创建失败，请重试");
+      }
+  };
+
+  const handleReturn = async (id: number) => {
+      if (window.confirm("确认该借出单的所有设备均已完好归还入库?")) {
+          try {
+              await api.closeLoanOrder(id);
+              toast.success("归还入库成功");
+              loadData();
+          } catch(e) {
+              toast.error("操作失败");
+          }
+      }
+  };
+
+  const toggleDeviceSelection = (id: number) => {
+      setCreateForm(prev => {
+          if (prev.selectedDeviceIds.includes(id)) {
+              return { ...prev, selectedDeviceIds: prev.selectedDeviceIds.filter(d => d !== id) };
+          } else {
+              return { ...prev, selectedDeviceIds: [...prev.selectedDeviceIds, id] };
+          }
+      });
+  };
+  
+  const filteredInventory = useMemo(() => {
+      const lower = deviceFilter.toLowerCase();
+      return inventory.filter(d => 
+          d.serial_number.toLowerCase().includes(lower) || 
+          d.model_name.toLowerCase().includes(lower)
+      );
+  }, [inventory, deviceFilter]);
+
+  const selectedDevicesSummary = useMemo(() => {
+      return inventory.filter(d => createForm.selectedDeviceIds.includes(d.id));
+  }, [inventory, createForm.selectedDeviceIds]);
+
+  const renderStatusBadge = (item: LoanOrder) => {
+      const isOverdue = item.status === 'ACTIVE' && new Date(item.due_date) < new Date();
+      const code = item.status === 'RETURNED' ? 'RETURNED' : (isOverdue ? 'OVERDUE' : 'ACTIVE');
+      const dict = loanStatusMap[code];
+
+	      if (dict) {
+	          const base = dict.color || 'slate';
+	          const font = code === 'OVERDUE' ? 'font-bold' : 'font-medium';
+	          const c = getColorMap(base);
+	          return (
+	              <span
+	                  className={`px-2 py-1 rounded-full text-xs ${font} border`}
+	                  style={{ backgroundColor: c.bg100, color: c.text700, borderColor: c.border200 }}
+	              >
+	                  {dict.label}
+	              </span>
+	          );
+	      }
+
+      // Fallback to legacy badges
+      if (item.status === 'RETURNED') {
+          return <span className="bg-slate-100 text-slate-600 px-2 py-1 rounded-full text-xs border border-slate-200">已结单</span>;
+      }
+      if (isOverdue) {
+          return <span className="bg-red-100 text-red-700 px-2 py-1 rounded-full text-xs font-bold border border-red-200">已逾期</span>;
+      }
+      return <span className="bg-indigo-100 text-indigo-700 px-2 py-1 rounded-full text-xs font-medium border border-indigo-200">借出中</span>;
+  };
+
+  // 动态列排序处理 - Requirements: 3.2
+  const handleDynamicSort = (fieldKey: string) => {
+    setDynamicSort(prev => {
+      if (prev?.field === fieldKey) {
+        if (prev.direction === 'asc') return { field: fieldKey, direction: 'desc' };
+        return null;
+      }
+      return { field: fieldKey, direction: 'asc' };
+    });
+  };
+
+  // 动态筛选值变化处理 - Requirements: 4.5
+  const handleDynamicFilterChange = (key: string, value: any) => {
+    setDynamicFilterValues(prev => ({ ...prev, [key]: value }));
+  };
+
+  // 清空动态筛选
+  const handleClearDynamicFilters = () => {
+    setDynamicFilterValues({});
+  };
+
+  // 应用动态列排序和筛选后的数据 - Requirements: 3.2, 4.5
+  const processedLoans = useMemo(() => {
+    let result = [...loans];
+    result = filterData(result, dynamicFilterValues);
+    result = sortData(result, dynamicSort);
+    return result;
+  }, [loans, dynamicFilterValues, dynamicSort, filterData, sortData]);
+
+  return (
+    <div className="space-y-6">
+       <div className="flex justify-between items-center">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">借出管理 (Loan/Demo)</h1>
+          <p className="text-slate-500">管理样机、测试机借出流程，监控归还期限。</p>
+        </div>
+        <button 
+            onClick={openCreate}
+            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors shadow-sm"
+        >
+            <Plus size={18} />
+            新建借出
+        </button>
+      </div>
+
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        {/* 工具栏 - 动态筛选按钮 */}
+        <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center justify-end gap-4">
+          {filters.length > 0 && (
+            <button
+              onClick={() => setShowFilterPanel(!showFilterPanel)}
+              className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg border transition-colors ${
+                showFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k])
+                  ? 'bg-blue-50 border-blue-300 text-blue-700'
+                  : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Filter size={16} />
+              <span>筛选</span>
+              {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length > 0 && (
+                <span className="bg-blue-500 text-white text-xs px-1.5 py-0.5 rounded-full">
+                  {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+        
+        {/* 动态筛选面板 - Requirements: 4.2, 4.3, 4.4 */}
+        {showFilterPanel && filters.length > 0 && (
+          <div className="px-4 pb-4 border-b border-slate-200">
+            <DynamicFilterPanel
+              filters={filters}
+              values={dynamicFilterValues}
+              onChange={handleDynamicFilterChange}
+              onClear={handleClearDynamicFilters}
+            />
+          </div>
+        )}
+
+        {/* 表格容器 - 支持水平滚动 Requirements: 6.2 */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+              <tr>
+                <th className="px-6 py-4">借出单号</th>
+                <th className="px-6 py-4">借用方</th>
+                <th className="px-6 py-4">设备信息</th>
+                <th className="px-6 py-4">借出 / 归还日期</th>
+                <th className="px-6 py-4">状态</th>
+                {/* 动态列表头 - Requirements: 1.2, 1.4, 3.2 */}
+                {columns.map(column => (
+                  <DynamicColumnHeader
+                    key={column.key}
+                    column={column}
+                    sortState={dynamicSort}
+                    onSort={handleDynamicSort}
+                  />
+                ))}
+                <th className="px-6 py-4 text-right">操作</th>
+              </tr>
+            </thead>
+          <tbody className="divide-y divide-slate-100">
+            {isLoading ? (
+               <tr><td colSpan={6 + columns.length} className="px-6 py-8 text-center text-slate-400">加载数据中...</td></tr>
+            ) : processedLoans.length === 0 ? (
+               <tr><td colSpan={6 + columns.length} className="px-6 py-8 text-center text-slate-400">暂无借出记录。</td></tr>
+            ) : (
+              processedLoans.map((item) => {
+                  const isOverdue = item.status === 'ACTIVE' && new Date(item.due_date) < new Date();
+                  return (
+                    <tr key={item.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="px-6 py-4 font-mono font-medium text-slate-900">{item.loan_no}</td>
+                    <td className="px-6 py-4">
+                        <div className="font-medium text-slate-800">{item.borrower_name}</div>
+                        <div className="text-xs text-slate-500">{item.purpose}</div>
+                    </td>
+                    <td className="px-6 py-4">
+                        <div className="text-slate-700 max-w-xs truncate" title={item.device_model_names}>
+                            {item.device_model_names}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5">
+                            共 {item.device_sn_list.length} 台
+                        </div>
+                    </td>
+                    <td className="px-6 py-4 text-slate-600">
+                        <div className="flex items-center gap-2 text-xs">
+                            <Calendar size={12}/> {item.start_date}
+                        </div>
+                        <div className={`flex items-center gap-2 text-xs mt-1 ${isOverdue ? 'text-red-600 font-bold' : ''}`}>
+                            <Clock size={12}/> {item.status === 'RETURNED' ? `已归还 (${item.return_date})` : `应还: ${item.due_date}`}
+                        </div>
+                    </td>
+                    <td className="px-6 py-4">
+                        {renderStatusBadge(item)}
+                    </td>
+                    {/* 动态列单元格 - Requirements: 1.2, 2.1 */}
+                    {columns.map(column => (
+                      <td key={column.key} className="px-4 py-4">
+                        <DynamicColumnRenderer
+                          column={column}
+                          value={item.custom_fields?.[column.key]}
+                          enumItems={column.options_code ? enums[column.options_code] : undefined}
+                          maxWidth={column.width}
+                        />
+                      </td>
+                    ))}
+                    <td className="px-6 py-4 text-right">
+                        <div className="flex justify-end gap-2">
+                             <button 
+                                onClick={() => { setSelectedLoan(item); setDetailModalOpen(true); }}
+                                className="text-slate-500 hover:text-slate-800 font-medium text-xs px-2"
+                            >
+                                详情
+                            </button>
+                            {item.status === 'ACTIVE' && (
+                                <button 
+                                    onClick={() => handleReturn(item.id)}
+                                    className="flex items-center gap-1 text-emerald-600 hover:text-emerald-800 font-medium text-xs bg-emerald-50 px-3 py-1.5 rounded hover:bg-emerald-100 border border-emerald-200"
+                                >
+                                    <Undo2 size={12} /> 归还入库
+                                </button>
+                            )}
+                        </div>
+                    </td>
+                    </tr>
+                  );
+              })
+            )}
+          </tbody>
+        </table>
+        </div>
+      </div>
+
+      <Modal isOpen={createModalOpen} onClose={() => setCreateModalOpen(false)} title="新建设备借出">
+        <form id="createLoan" onSubmit={handleCreate} className="space-y-4">
+             <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">借出单号</label>
+                <div className="relative">
+                    <input 
+                        type="text" 
+                        value={createForm.loan_no}
+                        readOnly
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none font-mono bg-slate-100 text-slate-500 cursor-not-allowed"
+                    />
+                    <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
+                </div>
+            </div>
+            <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">借用方</label>
+                <select 
+                    required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    value={createForm.borrowerId} onChange={e => setCreateForm({...createForm, borrowerId: Number(e.target.value)})}
+                >
+                    <option value={0}>选择借用单位...</option>
+                    {borrowers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+            </div>
+            <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">借用用途</label>
+                <input 
+                    type="text" required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    placeholder="例如: 客户现场演示 / 临时周转"
+                    value={createForm.purpose} onChange={e => setCreateForm({...createForm, purpose: e.target.value})}
+                />
+            </div>
+            <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">预计时长 (天)</label>
+                <input 
+                    type="number" required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    value={createForm.duration} onChange={e => setCreateForm({...createForm, duration: Number(e.target.value)})}
+                />
+            </div>
+            
+            <DynamicFieldRenderer 
+                entityType="LOAN"
+                values={createForm.custom_fields}
+                onChange={(key, val) => setCreateForm(prev => ({...prev, custom_fields: {...prev.custom_fields, [key]: val}}))}
+                location="FORM_CREATE"
+                record={createForm}
+            />
+
+            <div className="border-t border-slate-200 pt-4 mt-2">
+                <label className="block text-sm font-medium text-slate-700 mb-2 flex justify-between">
+                    <span>选择设备</span>
+                    <span className="text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded text-xs font-bold">已选 {createForm.selectedDeviceIds.length} 台</span>
+                </label>
+                
+                {/* Search Box inside Modal */}
+                <div className="relative mb-2">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
+                    <input 
+                        type="text"
+                        placeholder="搜索SN或型号过滤..."
+                        className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900"
+                        value={deviceFilter}
+                        onChange={(e) => setDeviceFilter(e.target.value)}
+                    />
+                </div>
+
+                <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg bg-slate-50 p-2">
+                    {inventory.length === 0 ? (
+                        <p className="text-slate-400 text-xs p-2 text-center">库存中无可借出设备。</p>
+                    ) : filteredInventory.length === 0 ? (
+                        <p className="text-slate-400 text-xs p-2 text-center">未找到匹配的设备。</p>
+                    ) : (
+                        filteredInventory.map(dev => (
+                            <label key={dev.id} className="flex items-center p-2 bg-white border border-slate-100 rounded cursor-pointer hover:border-indigo-300 mb-1">
+                                <input 
+                                    type="checkbox" 
+                                    className="mr-3 h-4 w-4 text-indigo-600"
+                                    checked={createForm.selectedDeviceIds.includes(dev.id)}
+                                    onChange={() => toggleDeviceSelection(dev.id)}
+                                />
+                                <div className="text-sm">
+                                    <span className="font-mono text-slate-700 font-bold">{dev.serial_number}</span>
+                                    <span className="text-slate-400 mx-2">|</span>
+                                    <span className="text-slate-600">{dev.model_name}</span>
+                                </div>
+                            </label>
+                        ))
+                    )}
+                </div>
+
+                {/* Selected Summary Chips */}
+                {selectedDevicesSummary.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                        {selectedDevicesSummary.map(d => (
+                             <span key={d.id} className="flex items-center gap-1 bg-indigo-50 text-indigo-700 text-xs px-2 py-1 rounded border border-indigo-100">
+                                {d.serial_number}
+                                <button type="button" onClick={() => toggleDeviceSelection(d.id)} className="hover:text-red-500"><X size={12}/></button>
+                             </span>
+                        ))}
+                    </div>
+                )}
+            </div>
+        </form>
+        <div className="mt-6 flex justify-end gap-3">
+             <button type="button" onClick={() => setCreateModalOpen(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm">取消</button>
+             <button type="submit" form="createLoan" className="px-4 py-2 bg-indigo-600 text-white rounded-lg font-medium text-sm hover:bg-indigo-700">提交借出单</button>
+        </div>
+      </Modal>
+
+      {/* DETAIL MODAL */}
+      <Modal isOpen={detailModalOpen} onClose={() => setDetailModalOpen(false)} title="借出单详情">
+         {selectedLoan && (
+             <div className="space-y-4">
+                 <div className="bg-slate-50 p-4 rounded-lg space-y-2 text-sm border border-slate-200">
+                    <div className="flex justify-between"><span className="text-slate-500">单号:</span> <span className="font-mono">{selectedLoan.loan_no}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-500">借用方:</span> <span>{selectedLoan.borrower_name}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-500">到期日:</span> <span>{selectedLoan.due_date}</span></div>
+                 </div>
+                 
+                 {/* 基本信息区块 - Requirements: 6.5, 6.6 */}
+                 <DetailCustomFields
+                    entityType="LOAN"
+                    record={selectedLoan}
+                    location="DETAIL_BASIC"
+                 />
+                 
+                 {/* 扩展信息区块 - Requirements: 6.7, 6.8 */}
+                 <ExtendedInfoSection
+                    entityType="LOAN"
+                    record={selectedLoan}
+                 />
+                
+                <div>
+                    <h4 className="text-sm font-bold text-slate-700 mb-2">包含设备</h4>
+                    <ul className="list-disc pl-5 text-sm text-slate-600 max-h-40 overflow-y-auto">
+                        {selectedLoan.device_sn_list.map(sn => <li key={sn} className="font-mono">{sn}</li>)}
+                    </ul>
+                </div>
+             </div>
+         )}
+      </Modal>
+    </div>
+  );
+};

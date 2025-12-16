@@ -1,0 +1,5 @@
+{
+  "name": "EquipFlow EMS",
+  "description": "A comprehensive Equipment Management System with SQLite backend, featuring inventory tracking, contract management, and data visualization.",
+  "requestFramePermissions": []
+}

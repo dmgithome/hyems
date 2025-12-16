@@ -1,0 +1,200 @@
+import { z } from 'zod';
+
+// --------------------------------------------
+// 合同域 Shared Contracts (唯一事实来源 v0)
+// 说明：
+// - 先冻结现有接口“实际被前端使用的”字段。
+// - schema 同时可供前端表单校验与后端入参校验复用。
+// - 数值字段用 z.coerce.number()，前端表单/后端 JSON 都能稳妥解析。
+// --------------------------------------------
+
+// 公共：动态字段
+export const customFieldsSchema = z.record(z.any()).optional();
+
+// --------------------------------------------
+// Purchase Contracts
+// --------------------------------------------
+export const purchaseContractCreateSchema = z.object({
+  contract_no: z.string().min(1, '合同编号必填'),
+  supplier_id: z.coerce.number().min(1, '请选择供应商'),
+  supplier_name: z.string().optional(),
+  total_amount: z.coerce.number().min(0.01, '金额必须大于0'),
+  created_at: z.string().min(1, '签订日期必填'),
+  warranty_start_date: z.string().optional(),
+  warranty_end_date: z.string().optional(),
+  notes: z.string().optional(),
+  custom_fields: customFieldsSchema,
+});
+
+export const purchaseContractUpdateSchema = purchaseContractCreateSchema.partial();
+
+export const purchaseContractSchema = purchaseContractCreateSchema.extend({
+  id: z.number(),
+  // 财务金额由“财务登记子域”累加生成，创建/编辑合同不允许手填
+  paid_amount: z.number().optional(),
+  invoiced_amount: z.number().optional(),
+  payment_progress_id: z.string().optional(),
+  contract_type_name: z.string().optional(),
+  // 执行汇总：由合同明细行计划/执行汇总得出（用于列表筛选/展示）
+  planned_quantity: z.number().optional(),
+  executed_quantity: z.number().optional(),
+  inbound_quantity: z.number().optional(),
+  inbound_status: z.string().optional(),
+});
+
+// --------------------------------------------
+// Sales Contracts
+// --------------------------------------------
+export const salesContractCreateSchema = z.object({
+  contract_no: z.string().min(1, '合同编号必填'),
+  customer_id: z.coerce.number().min(1, '请选择客户'),
+  sign_company_name: z.string().optional(),
+  project_name: z.string().min(1, '项目名称必填'),
+  total_amount: z.coerce.number().min(0.01, '金额必须大于0'),
+  signed_date: z.string().min(1, '签约日期必填'),
+  // R3.5 维保日期（前端已必填）
+  warranty_start_date: z.string().min(1, '维保开始日期必填'),
+  warranty_end_date: z.string().min(1, '维保结束日期必填'),
+  delivery_deadline: z.string().optional(),
+  remarks: z.string().optional(),
+  custom_fields: customFieldsSchema,
+});
+
+export const salesContractUpdateSchema = salesContractCreateSchema.partial();
+
+export const salesContractSchema = salesContractCreateSchema.extend({
+  id: z.number(),
+  // 财务金额由“财务登记子域”累加生成，创建/编辑合同不允许手填
+  received_amount: z.number().optional(),
+  invoiced_amount: z.number().optional(),
+  receivable_amount: z.number().optional(),
+  pending_invoice_amount: z.number().optional(),
+  receive_progress_id: z.string().optional(),
+  invoice_progress_id: z.string().optional(),
+  // 执行汇总：由合同明细行计划/执行汇总得出（用于列表筛选/展示）
+  planned_quantity: z.number().optional(),
+  executed_quantity: z.number().optional(),
+  outbound_quantity: z.number().optional(),
+  outbound_status: z.string().optional(),
+});
+
+// --------------------------------------------
+// Contract Lines
+// --------------------------------------------
+export const contractLineCreateSchema = z.object({
+  product_model_id: z.coerce.number().min(1, '请选择产品型号'),
+  product_name: z.string().optional(),
+  quantity: z.coerce.number().min(1, '数量必须大于0'),
+  unit_price: z.coerce.number().min(0, '单价不能为负数'),
+});
+
+export const contractLineUpdateSchema = contractLineCreateSchema.partial();
+
+// --------------------------------------------
+// Stock Inbound / Outbound
+// --------------------------------------------
+export const purchaseInboundSchema = z.object({
+  contract_line_id: z.coerce.number().min(1),
+  warehouse: z.string().min(1),
+  serial_numbers: z.array(z.string().min(1)).min(1),
+});
+
+export const salesOutboundSchema = z.object({
+  contract_line_id: z.coerce.number().min(1),
+  serial_numbers: z.array(z.string().min(1)).min(1),
+});
+
+export const stockOperationResultSchema = z.object({
+  success: z.boolean(),
+  count: z.number().optional(),
+});
+
+// --------------------------------------------
+// Financial Records
+// --------------------------------------------
+export const paymentCreateSchema = z.object({
+  amount: z.coerce.number().min(0.01, '付款金额必须大于0'),
+  payment_date: z.string().min(1, '付款日期必填'),
+  payment_method: z.string().optional(),
+  bank_info: z.string().optional(),
+  remarks: z.string().optional(),
+  operator: z.string().optional(),
+});
+
+export const receiptCreateSchema = z.object({
+  amount: z.coerce.number().min(0.01, '收款金额必须大于0'),
+  receipt_date: z.string().min(1, '收款日期必填'),
+  receipt_method: z.string().optional(),
+  bank_info: z.string().optional(),
+  remarks: z.string().optional(),
+  operator: z.string().optional(),
+});
+
+export const invoiceCreateSchema = z.object({
+  contract_type: z.enum(['PURCHASE', 'SALES']),
+  invoice_no: z.string().min(1, '发票号必填'),
+  amount: z.coerce.number().min(0.01, '发票金额必须大于0'),
+  invoice_date: z.string().min(1, '开票/到票日期必填'),
+  invoice_type: z.string().optional(),
+  remarks: z.string().optional(),
+  operator: z.string().optional(),
+});
+
+// --------------------------------------------
+// Operation Results (Create/Update)
+// --------------------------------------------
+export const contractLineCreateResultSchema = z.object({
+  id: z.number(),
+  amount: z.number(),
+});
+
+export const contractLineUpdateResultSchema = z.object({
+  success: z.boolean(),
+  amount: z.number(),
+});
+
+export const paymentCreateResultSchema = z.object({
+  id: z.number(),
+  paid_amount: z.number(),
+  payment_status: z.string(),
+});
+
+export const receiptCreateResultSchema = z.object({
+  id: z.number(),
+  received_amount: z.number(),
+  receipt_status: z.string(),
+});
+
+export const invoiceCreateResultSchema = z.object({
+  id: z.number(),
+  invoiced_amount: z.number(),
+  invoice_status: z.string(),
+});
+
+// --------------------------------------------
+// Export Types
+// --------------------------------------------
+export type PurchaseContractCreateInput = z.infer<typeof purchaseContractCreateSchema>;
+export type PurchaseContractUpdateInput = z.infer<typeof purchaseContractUpdateSchema>;
+export type PurchaseContractDTO = z.infer<typeof purchaseContractSchema>;
+
+export type SalesContractCreateInput = z.infer<typeof salesContractCreateSchema>;
+export type SalesContractUpdateInput = z.infer<typeof salesContractUpdateSchema>;
+export type SalesContractDTO = z.infer<typeof salesContractSchema>;
+
+export type ContractLineCreateInput = z.infer<typeof contractLineCreateSchema>;
+export type ContractLineUpdateInput = z.infer<typeof contractLineUpdateSchema>;
+
+export type PurchaseInboundInput = z.infer<typeof purchaseInboundSchema>;
+export type SalesOutboundInput = z.infer<typeof salesOutboundSchema>;
+export type StockOperationResult = z.infer<typeof stockOperationResultSchema>;
+
+export type PaymentCreateInput = z.infer<typeof paymentCreateSchema>;
+export type ReceiptCreateInput = z.infer<typeof receiptCreateSchema>;
+export type InvoiceCreateInput = z.infer<typeof invoiceCreateSchema>;
+
+export type ContractLineCreateResult = z.infer<typeof contractLineCreateResultSchema>;
+export type ContractLineUpdateResult = z.infer<typeof contractLineUpdateResultSchema>;
+export type PaymentCreateResult = z.infer<typeof paymentCreateResultSchema>;
+export type ReceiptCreateResult = z.infer<typeof receiptCreateResultSchema>;
+export type InvoiceCreateResult = z.infer<typeof invoiceCreateResultSchema>;
