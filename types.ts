@@ -50,9 +50,84 @@ export interface Company {
   invoice_info?: string; // 开票信息
   payment_info?: string; // 付款信息
   notes?: string;
+  address?: string; // 地址（终端客户使用）
 
   // Dynamic Fields
   custom_fields?: Record<string, any>;
+
+  // 终端客户关联信息（仅 type_code='TERMINAL_CUSTOMER' 时有值）
+  // Requirements: 1.2, 2.3
+  linked_customers?: LinkedCustomer[];
+  primary_customer_name?: string;
+}
+
+/**
+ * 关联客户信息
+ * Requirements: 2.3
+ */
+export interface LinkedCustomer {
+  customer_id: number;
+  customer_name: string;
+  is_primary: boolean;
+}
+
+/**
+ * 合作伙伴创建/更新输入类型
+ * Requirements: 2.1, 2.3
+ */
+export interface CompanyInput {
+  name: string;
+  type_code?: string;
+  contact_name?: string;
+  contact_phone?: string;
+  unified_social_credit_code?: string;
+  invoice_info?: string;
+  payment_info?: string;
+  address?: string;
+  notes?: string;
+  custom_fields?: Record<string, any>;
+  // 终端客户关联字段
+  linked_customer_ids?: number[];
+  primary_customer_id?: number;
+}
+
+// 终端客户（合作伙伴/客户下属档案）
+export interface TerminalCustomer {
+  id: number;
+  company_id: number;
+  name: string;
+  contact_name?: string;
+  contact_phone?: string;
+  address?: string;
+  notes?: string;
+  created_at?: string;
+  is_linked?: boolean;
+}
+
+// 终端客户业务统计 - Requirements: 7.1, 7.2, 7.3, 7.4
+export interface TerminalCustomerStats {
+  terminal_customer_id: number;
+  terminal_customer_name: string;
+  sales_contracts: {
+    count: number;
+    amount: number;
+  };
+  repair_tickets: {
+    count: number;
+  };
+  return_orders: {
+    count: number;
+  };
+  loan_orders: {
+    count: number;
+  };
+  improvement_suggestions: {
+    count: number;
+  };
+  inventory: {
+    product_models: number;
+    total_quantity: number;
+  };
 }
 
 export interface PurchaseContract {
@@ -88,6 +163,8 @@ export interface SalesContract {
   id: number;
   contract_no: string;
   customer_id: number; // 契约冻结：后端字段，前端创建/筛选必需
+  terminal_customer_id: number;
+  terminal_customer_name?: string;
   sign_company_name?: string;
   end_customer_name?: string;
   total_amount: number;
@@ -169,6 +246,12 @@ export interface StockMovement {
   movement_type_id: string; // STOCK_MOVEMENT_TYPE enum code, e.g. PURCHASE_IN / SALES_OUT
   movement_type_name?: string;
   quantity: number;
+
+  // Customer / terminal-customer dimensions
+  company_id?: number;
+  company_name?: string;
+  terminal_customer_id?: number;
+  terminal_customer_name?: string;
   
   // New: Traceability
   related_document_no?: string; // PO-001, SO-002, RMA-003
@@ -184,6 +267,10 @@ export interface StockDocument {
   doc_no: string;
   contract_id?: number;
   contract_type?: 'PURCHASE' | 'SALES';
+  company_id?: number;
+  company_name?: string;
+  terminal_customer_id?: number;
+  terminal_customer_name?: string;
   direction?: 'IN' | 'OUT';
   business_type?: string; // PURCHASE_IN / SALES_OUT ...
   warehouse?: string;
@@ -222,6 +309,8 @@ export interface RepairTicket {
   product_name?: string;
   customer_id: number;
   customer_name?: string;
+  terminal_customer_id: number;
+  terminal_customer_name?: string;
   issue_description: string;
   status_id: string; // PENDING, PROCESSING, COMPLETED
   status_name?: string;
@@ -230,6 +319,14 @@ export interface RepairTicket {
   
   // Dynamic Fields
   custom_fields?: Record<string, any>;
+
+  // Repair extension fields
+  problem_category?: RepairCategory;
+  fault_reason?: string;
+  solution?: string;
+  parts_replaced?: string;
+  repair_cost?: number;
+  result_notes?: string;
 }
 
 // --- NEW RMA & LOAN INTERFACES ---
@@ -239,15 +336,28 @@ export interface ReturnOrder {
     rma_no: string;
     customer_id: number;
     customer_name: string;
+    terminal_customer_id: number;
+    terminal_customer_name?: string;
     device_sn: string; // The item being returned
     product_model_name?: string;
+    product_model_id?: number; // 产品型号ID（用于换货设备型号匹配）
     reason: string;
     type: 'REFUND' | 'REPLACEMENT'; // 退款 or 换货
     status: 'PENDING' | 'RECEIVED' | 'COMPLETED' | 'CANCELLED';
     created_at: string;
     
     // Financial
-    contract_deduction?: number; // 合同抵扣金额
+    contract_deduction?: number; // 合同抵扣金额（兼容旧字段）
+
+    // 销售合同关联字段 - Requirements: 1.4, 2.1
+    sales_contract_id?: number;      // 关联销售合同ID
+    sales_contract_no?: string;      // 关联销售合同编号
+    contract_line_id?: number;       // 关联合同明细行ID
+    return_quantity?: number;        // 退货数量
+    unit_price?: number;             // 单价（来自明细行）
+    suggested_deduction?: number;    // 建议抵扣金额
+    actual_deduction?: number;       // 实际抵扣金额
+    deduction_reason?: string;       // 抵扣调整原因
 
     // Processing details
     inbound_date?: string;
@@ -263,6 +373,8 @@ export interface LoanOrder {
     loan_no: string;
     borrower_id: number; // Customer or Partner
     borrower_name: string;
+    terminal_customer_id: number;
+    terminal_customer_name?: string;
     start_date: string;
     due_date: string;
     return_date?: string;
@@ -270,6 +382,10 @@ export interface LoanOrder {
     device_sn_list: string[]; // List of SNs
     device_model_names?: string; // Joined string for display
     purpose?: string; // "Demo", "Temporary Use"
+
+    // 出借合同关联字段 - Requirements: 5.4
+    loan_contract_id?: number;       // 关联出借合同ID
+    loan_contract_no?: string;       // 关联出借合同编号
 
     // Dynamic Fields
     custom_fields?: Record<string, any>;
@@ -301,6 +417,8 @@ export interface ImprovementSuggestion {
     product_model_name: string;
     customer_id: number;
     customer_name: string;
+    terminal_customer_id: number;
+    terminal_customer_name?: string;
     reporter: string;
     defect_desc: string;
     suggestion: string;
@@ -324,7 +442,7 @@ export interface EnumType {
 
 // --- CUSTOM FIELDS ---
 export type FieldType = 'TEXT' | 'NUMBER' | 'DATE' | 'BOOLEAN' | 'SELECT';
-export type EntityType = 'PURCHASE_CONTRACT' | 'SALES_CONTRACT' | 'DEVICE' | 'COMPANY' | 'REPAIR' | 'RETURN' | 'LOAN';
+export type EntityType = 'PURCHASE_CONTRACT' | 'SALES_CONTRACT' | 'DEVICE' | 'COMPANY' | 'REPAIR' | 'RETURN' | 'LOAN' | 'IMPROVEMENT';
 
 // ============================================
 // 自定义字段增强 - 展示位置和取值方式
@@ -600,6 +718,28 @@ export interface DashboardEnhancedStats {
   repairStats: {
     byCategory: Array<{ category: string; count: number }>;
     topProducts: Array<{ product_name: string; count: number }>;
+  };
+  // 退货统计 (Requirements: 7.1, 7.2)
+  returnStats?: {
+    pendingCount: number;           // 待处理退货数量
+    byType: Array<{                 // 按退货类型分类统计
+      type: string;                 // REFUND | REPLACEMENT
+      type_label: string;           // 退款 | 换货补发
+      count: number;                // 数量
+      total_amount: number;         // 金额（仅退款类型有意义）
+    }>;
+  };
+  // 借出统计 (Requirements: 7.3)
+  loanStats?: {
+    activeCount: number;            // 当前借出设备数量
+    overdueCount: number;           // 逾期借出数量
+    expiringContracts: Array<{      // 即将到期的出借合同（7天内）
+      contract_id: number;
+      contract_no: string;
+      customer_name: string;
+      end_date: string;
+      days_remaining: number;
+    }>;
   };
 }
 
@@ -1645,4 +1785,274 @@ export function validateSingleField(
   }
   
   return undefined;
+}
+
+
+// ============================================
+// 出借合同和押金管理 - 类型定义
+// Requirements: 4.1, 6.1
+// ============================================
+
+/**
+ * 出借合同状态枚举
+ * Requirements: 4.1
+ */
+export const LOAN_CONTRACT_STATUS = {
+  DRAFT: { id: 'DRAFT', label: '草稿', color: 'slate' },
+  ACTIVE: { id: 'ACTIVE', label: '生效中', color: 'emerald' },
+  COMPLETED: { id: 'COMPLETED', label: '已结束', color: 'blue' },
+  CANCELLED: { id: 'CANCELLED', label: '已取消', color: 'red' }
+} as const;
+
+export type LoanContractStatus = keyof typeof LOAN_CONTRACT_STATUS;
+
+/**
+ * 押金状态枚举
+ * Requirements: 6.1
+ */
+export const DEPOSIT_STATUS = {
+  NONE: { id: 'NONE', label: '免押金', color: 'slate' },
+  PENDING: { id: 'PENDING', label: '待收取', color: 'amber' },
+  RECEIVED: { id: 'RECEIVED', label: '已收取', color: 'emerald' },
+  RETURNED: { id: 'RETURNED', label: '已退还', color: 'blue' }
+} as const;
+
+export type DepositStatus = keyof typeof DEPOSIT_STATUS;
+
+/**
+ * 押金记录类型枚举
+ * Requirements: 6.1
+ */
+export type DepositRecordType = 'RECEIVE' | 'RETURN';
+
+/**
+ * 出借合同接口
+ * Requirements: 4.1, 4.2
+ */
+export interface LoanContract {
+  id: number;
+  contract_no: string;
+  customer_id: number;
+  customer_name: string;
+  terminal_customer_id: number;
+  terminal_customer_name?: string;
+  start_date: string;
+  end_date: string;
+  deposit_amount: number;
+  deposit_status: DepositStatus;
+  status: LoanContractStatus;
+  terms?: string;
+  remarks?: string;
+  created_at: string;
+  custom_fields?: Record<string, any>;
+  
+  // 关联数据（查询时填充）
+  loan_orders?: LoanOrder[];
+  active_loan_count?: number;
+}
+
+/**
+ * 押金记录接口
+ * Requirements: 6.1, 6.3, 6.5
+ */
+export interface DepositRecord {
+  id: number;
+  loan_contract_id: number;
+  type: DepositRecordType;
+  amount: number;
+  record_date: string;
+  payment_method: string;
+  remarks?: string;
+  operator: string;
+  created_at: string;
+}
+
+// ============================================
+// 出借合同和押金管理 - 工具函数
+// Requirements: 6.1, 6.2, 6.3, 6.5, 7.4, 7.5
+// ============================================
+
+/**
+ * 计算押金状态
+ * Property 15: 押金状态计算正确性
+ * *For any* 出借合同：
+ * - 若 deposit_amount = 0，押金状态应为 'NONE'
+ * - 若 deposit_amount > 0 且无押金收取记录，状态应为 'PENDING'
+ * - 若有押金收取记录且无退还记录，状态应为 'RECEIVED'
+ * - 若有押金退还记录，状态应为 'RETURNED'
+ * 
+ * @param depositAmount - 押金金额
+ * @param depositRecords - 押金记录列表
+ * @returns 押金状态
+ * 
+ * **Validates: Requirements 6.1, 6.2, 6.3, 6.5**
+ */
+export function calculateDepositStatus(
+  depositAmount: number,
+  depositRecords: DepositRecord[]
+): DepositStatus {
+  // 免押金情况
+  if (depositAmount <= 0) {
+    return 'NONE';
+  }
+  
+  // 检查是否有退还记录
+  const hasReturnRecord = depositRecords.some(r => r.type === 'RETURN');
+  if (hasReturnRecord) {
+    return 'RETURNED';
+  }
+  
+  // 检查是否有收取记录
+  const hasReceiveRecord = depositRecords.some(r => r.type === 'RECEIVE');
+  if (hasReceiveRecord) {
+    return 'RECEIVED';
+  }
+  
+  // 有押金但未收取
+  return 'PENDING';
+}
+
+/**
+ * 判断借出单是否逾期
+ * Property 16: 逾期借出判断正确性
+ * *For any* 借出单，若状态为 'ACTIVE' 且当前日期 > due_date，则应标记为逾期
+ * 
+ * @param loanOrder - 借出单
+ * @param currentDate - 当前日期（可选，默认为今天）
+ * @returns 是否逾期
+ * 
+ * **Validates: Requirements 7.4**
+ */
+export function isLoanOverdue(
+  loanOrder: { status: string; due_date: string },
+  currentDate?: Date
+): boolean {
+  // 只有 ACTIVE 状态的借出单才可能逾期
+  if (loanOrder.status !== 'ACTIVE') {
+    return false;
+  }
+  
+  const today = currentDate || new Date();
+  const dueDate = new Date(loanOrder.due_date);
+  
+  // 设置时间为当天开始，只比较日期
+  today.setHours(0, 0, 0, 0);
+  dueDate.setHours(0, 0, 0, 0);
+  
+  return today.getTime() > dueDate.getTime();
+}
+
+/**
+ * 判断出借合同是否即将到期
+ * Property 17: 合同到期预警判断正确性
+ * *For any* 出借合同，若状态为 'ACTIVE' 且 end_date 与当前日期相差 ≤ 7 天，则应显示预警
+ * 
+ * @param contract - 出借合同
+ * @param warningDays - 预警天数（默认7天）
+ * @param currentDate - 当前日期（可选，默认为今天）
+ * @returns 是否需要预警
+ * 
+ * **Validates: Requirements 7.5**
+ */
+export function isContractExpiringSoon(
+  contract: { status: LoanContractStatus; end_date: string },
+  warningDays: number = 7,
+  currentDate?: Date
+): boolean {
+  // 只有 ACTIVE 状态的合同才需要预警
+  if (contract.status !== 'ACTIVE') {
+    return false;
+  }
+  
+  const today = currentDate || new Date();
+  const endDate = new Date(contract.end_date);
+  
+  // 设置时间为当天开始，只比较日期
+  today.setHours(0, 0, 0, 0);
+  endDate.setHours(0, 0, 0, 0);
+  
+  // 计算剩余天数
+  const diffTime = endDate.getTime() - today.getTime();
+  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+  
+  // 剩余天数 <= warningDays 且 >= 0（未过期）
+  return diffDays >= 0 && diffDays <= warningDays;
+}
+
+/**
+ * 生成出借合同编号
+ * Property 10: 出借合同编号格式正确性
+ * *For any* 创建的出借合同，合同编号应符合格式 LC-YYYYMMDD-XXX（LC-日期-序号）
+ * 
+ * @param date - 日期
+ * @param sequence - 序号
+ * @returns 合同编号
+ * 
+ * **Validates: Requirements 4.3**
+ */
+export function generateLoanContractNo(date: Date, sequence: number): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const seq = String(sequence).padStart(3, '0');
+  
+  return `LC-${year}${month}${day}-${seq}`;
+}
+
+/**
+ * 验证出借合同编号格式
+ * 
+ * @param contractNo - 合同编号
+ * @returns 是否符合格式
+ */
+export function isValidLoanContractNo(contractNo: string): boolean {
+  // 格式：LC-YYYYMMDD-XXX
+  const pattern = /^LC-\d{8}-\d{3}$/;
+  return pattern.test(contractNo);
+}
+
+
+// ============================================
+// 退货管理 - 工具函数
+// Requirements: 1.3, 2.1, 3.2
+// ============================================
+
+/**
+ * 计算退货建议抵扣金额
+ * Property 3: 退货抵扣金额计算正确性
+ * *For any* 合同明细行（包含单价）和退货数量，建议抵扣金额应等于 单价 × 退货数量
+ * 
+ * @param unitPrice - 单价
+ * @param returnQuantity - 退货数量
+ * @returns 建议抵扣金额
+ * 
+ * **Validates: Requirements 1.3, 2.1**
+ */
+export function calculateSuggestedDeduction(
+  unitPrice: number,
+  returnQuantity: number
+): number {
+  if (unitPrice < 0 || returnQuantity < 0) {
+    return 0;
+  }
+  // 保留两位小数
+  return Math.round(unitPrice * returnQuantity * 100) / 100;
+}
+
+/**
+ * 验证换货设备型号是否匹配
+ * Property 6: 换货设备型号一致性
+ * *For any* 退货换货操作，换货设备的 product_model_id 应等于退回设备的 product_model_id
+ * 
+ * @param returnDeviceModelId - 退回设备的产品型号ID
+ * @param replacementDeviceModelId - 换货设备的产品型号ID
+ * @returns 是否匹配
+ * 
+ * **Validates: Requirements 3.2**
+ */
+export function isReplacementDeviceModelMatch(
+  returnDeviceModelId: number,
+  replacementDeviceModelId: number
+): boolean {
+  return returnDeviceModelId === replacementDeviceModelId;
 }

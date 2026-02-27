@@ -1,9 +1,10 @@
 
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { api, generateCode } from '../services/api';
-import { ReturnOrder, Company, Device, EnumItem, SortState, EntityType } from '../types';
+import { ReturnOrder, Company, Device, EnumItem, SortState, EntityType, TerminalCustomer, SalesContract, SalesContractLine, calculateSuggestedDeduction } from '../types';
 import { getColorMap } from './colorUtils';
-import { Search, Plus, RotateCcw, CheckSquare, ArrowRightLeft, FileCheck, Lock, Filter } from 'lucide-react';
+import { Search, Plus, RotateCcw, CheckSquare, ArrowRightLeft, FileCheck, Lock, Filter, FileText, Package } from 'lucide-react';
+import { toast } from 'sonner';
 import { Modal } from './Modal';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DetailCustomFields } from './DetailCustomFields';
@@ -58,6 +59,8 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
 export const ReturnList: React.FC = () => {
   const [returns, setReturns] = useState<ReturnOrder[]>([]);
   const [customers, setCustomers] = useState<Company[]>([]);
+  const [terminalCustomers, setTerminalCustomers] = useState<TerminalCustomer[]>([]);
+  const [terminalCustomersLoading, setTerminalCustomersLoading] = useState(false);
   const [availableDevices, setAvailableDevices] = useState<Device[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -78,18 +81,33 @@ export const ReturnList: React.FC = () => {
   const [selectedReturn, setSelectedReturn] = useState<ReturnOrder | null>(null);
 
   // Forms
+  // 销售合同关联状态 - Requirements: 1.1, 1.2
+  const [customerSalesContracts, setCustomerSalesContracts] = useState<SalesContract[]>([]);
+  const [contractLines, setContractLines] = useState<SalesContractLine[]>([]);
+  const [contractsLoading, setContractsLoading] = useState(false);
+  const [linesLoading, setLinesLoading] = useState(false);
+
   const [createForm, setCreateForm] = useState({
       rma_no: '',
       customerId: 0,
+      terminalCustomerId: 0,
       deviceSn: '',
       type: 'REFUND' as 'REFUND' | 'REPLACEMENT',
       reason: '',
-      custom_fields: {} as Record<string, any>
+      custom_fields: {} as Record<string, any>,
+      // 合同关联字段 - Requirements: 1.1, 1.2, 1.3
+      sales_contract_id: 0,
+      contract_line_id: 0,
+      return_quantity: 1,
+      suggested_deduction: 0
   });
 
   const [processForm, setProcessForm] = useState({
       result: 'OK' as 'OK' | 'DAMAGED',
-      replacementSn: ''
+      replacementSn: '',
+      // 抵扣金额调整字段 - Requirements: 2.2
+      actual_deduction: 0,
+      deduction_reason: ''
   });
 
   const loadData = () => {
@@ -147,43 +165,136 @@ export const ReturnList: React.FC = () => {
   const openCreate = () => {
       setCreateForm({
           rma_no: generateCode('TH'),
-          customerId: 0, deviceSn: '', type: 'REFUND', reason: '', custom_fields: {}
+          customerId: 0, terminalCustomerId: 0, deviceSn: '', type: 'REFUND', reason: '', custom_fields: {},
+          sales_contract_id: 0, contract_line_id: 0, return_quantity: 1, suggested_deduction: 0
       });
+      setCustomerSalesContracts([]);
+      setContractLines([]);
       setCreateModalOpen(true);
   }
+
+  useEffect(() => {
+    if (!createModalOpen) return;
+    if (!createForm.customerId) {
+      setTerminalCustomers([]);
+      setCustomerSalesContracts([]);
+      return;
+    }
+    setTerminalCustomersLoading(true);
+    api.getTerminalCustomers(createForm.customerId)
+      .then(list => setTerminalCustomers(list))
+      .catch(() => setTerminalCustomers([]))
+      .finally(() => setTerminalCustomersLoading(false));
+    
+    // 加载客户的销售合同列表 - Requirements: 1.1
+    setContractsLoading(true);
+    api.getCustomerSalesContracts(createForm.customerId)
+      .then(list => setCustomerSalesContracts(list))
+      .catch(() => setCustomerSalesContracts([]))
+      .finally(() => setContractsLoading(false));
+  }, [createModalOpen, createForm.customerId]);
+
+  // 加载销售合同明细行 - Requirements: 1.2
+  useEffect(() => {
+    if (!createModalOpen) return;
+    if (!createForm.sales_contract_id) {
+      setContractLines([]);
+      return;
+    }
+    setLinesLoading(true);
+    api.getContractLinesForReturn(createForm.sales_contract_id)
+      .then(list => setContractLines(list))
+      .catch(() => setContractLines([]))
+      .finally(() => setLinesLoading(false));
+  }, [createModalOpen, createForm.sales_contract_id]);
+
+  // 自动计算建议抵扣金额 - Requirements: 1.3
+  useEffect(() => {
+    if (!createForm.contract_line_id || !createForm.return_quantity) {
+      setCreateForm(prev => ({ ...prev, suggested_deduction: 0 }));
+      return;
+    }
+    const selectedLine = contractLines.find(l => l.id === createForm.contract_line_id);
+    if (selectedLine) {
+      const deduction = calculateSuggestedDeduction(selectedLine.unit_price, createForm.return_quantity);
+      setCreateForm(prev => ({ ...prev, suggested_deduction: deduction }));
+    }
+  }, [createForm.contract_line_id, createForm.return_quantity, contractLines]);
 
   const handleCreate = async (e: React.FormEvent) => {
       e.preventDefault();
       try {
-          await api.createReturnOrder(createForm);
+          if (!createForm.customerId) return toast.error('请选择客户');
+          if (!createForm.terminalCustomerId) return toast.error('请选择终端客户');
+          
+          // 构建请求数据，包含合同关联字段 - Requirements: 1.4
+          const requestData: any = {
+            rma_no: createForm.rma_no,
+            customerId: createForm.customerId,
+            terminalCustomerId: createForm.terminalCustomerId,
+            deviceSn: createForm.deviceSn,
+            type: createForm.type,
+            reason: createForm.reason,
+            custom_fields: createForm.custom_fields
+          };
+          
+          // 添加合同关联字段（如果选择了合同）
+          if (createForm.sales_contract_id) {
+            requestData.sales_contract_id = createForm.sales_contract_id;
+            if (createForm.contract_line_id) {
+              requestData.contract_line_id = createForm.contract_line_id;
+              requestData.return_quantity = createForm.return_quantity;
+            }
+          }
+          
+          await api.createReturnOrder(requestData);
           setCreateModalOpen(false);
           loadData();
-      } catch (err) {
-          alert("Error: Ensure Device SN exists.");
+          toast.success('退货单创建成功');
+      } catch (err: any) {
+          toast.error(err?.message || '创建失败：请确认设备 SN 存在且状态允许退货');
       }
   };
 
   const handleProcess = async () => {
       if (!selectedReturn) return;
       if (selectedReturn.type === 'REPLACEMENT' && !processForm.replacementSn) {
-          alert("Please select a replacement device to ship out.");
+          toast.error('请选择换货发出的新设备');
           return;
       }
       try {
-          await api.processReturn(selectedReturn.id, {
+          // 构建请求数据 - Requirements: 2.2, 3.1, 3.2
+          const requestData: any = {
               result: processForm.result,
               replacementDeviceSn: processForm.replacementSn
-          });
+          };
+          
+          // 退货退款类型：添加抵扣金额和调整原因 - Requirements: 2.2
+          if (selectedReturn.type === 'REFUND' && selectedReturn.sales_contract_id) {
+              requestData.actual_deduction = processForm.actual_deduction;
+              if (processForm.deduction_reason) {
+                  requestData.deduction_reason = processForm.deduction_reason;
+              }
+          }
+          
+          await api.processReturn(selectedReturn.id, requestData);
           setProcessModalOpen(false);
           loadData();
-      } catch (err) {
-          alert("Processing failed.");
+          toast.success('退货处理完成');
+      } catch (err: any) {
+          toast.error(err?.message || '处理失败');
       }
   };
 
   const openProcess = (item: ReturnOrder) => {
       setSelectedReturn(item);
-      setProcessForm({ result: 'OK', replacementSn: '' });
+      // 初始化处理表单，使用建议抵扣金额作为默认值 - Requirements: 2.2
+      setProcessForm({ 
+          result: 'OK', 
+          replacementSn: '',
+          actual_deduction: item.suggested_deduction || 0,
+          deduction_reason: ''
+      });
       setProcessModalOpen(true);
   };
 
@@ -310,7 +421,8 @@ export const ReturnList: React.FC = () => {
             <tr>
               <th className="px-6 py-4">RMA 编号</th>
               <th className="px-6 py-4">类型</th>
-              <th className="px-6 py-4">客户</th>
+                <th className="px-6 py-4">客户</th>
+                <th className="px-6 py-4">终端客户</th>
               <th className="px-6 py-4">退回设备 (SN)</th>
               <th className="px-6 py-4">申请原因</th>
               <th className="px-6 py-4">状态</th>
@@ -328,15 +440,16 @@ export const ReturnList: React.FC = () => {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {isLoading ? (
-               <tr><td colSpan={7 + columns.length} className="px-6 py-8 text-center text-slate-400">加载退货单中...</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">加载退货单中...</td></tr>
             ) : processedReturns.length === 0 ? (
-               <tr><td colSpan={7 + columns.length} className="px-6 py-8 text-center text-slate-400">暂无退货记录。</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">暂无退货记录。</td></tr>
             ) : (
               processedReturns.map((item) => (
                 <tr key={item.id} className="hover:bg-slate-50 transition-colors">
                   <td className="px-6 py-4 font-mono font-medium text-slate-900">{item.rma_no}</td>
                   <td className="px-6 py-4">{getTypeBadge(item.type)}</td>
                   <td className="px-6 py-4">{item.customer_name}</td>
+                  <td className="px-6 py-4">{(item as any).terminal_customer_name || '-'}</td>
                   <td className="px-6 py-4 font-mono text-slate-600">{item.device_sn}</td>
                   <td className="px-6 py-4 text-slate-500 max-w-xs truncate">{item.reason}</td>
                   <td className="px-6 py-4">{getStatusBadge(item.status)}</td>
@@ -425,10 +538,26 @@ export const ReturnList: React.FC = () => {
                 <label className="block text-sm font-medium text-slate-700 mb-1">客户</label>
                 <select 
                     required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
-                    value={createForm.customerId} onChange={e => setCreateForm({...createForm, customerId: Number(e.target.value)})}
+                    value={createForm.customerId} onChange={e => setCreateForm({...createForm, customerId: Number(e.target.value), terminalCustomerId: 0})}
                 >
                     <option value={0}>选择客户...</option>
                     {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+            </div>
+
+            <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
+                <select
+                    required
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    value={createForm.terminalCustomerId}
+                    disabled={!createForm.customerId || terminalCustomersLoading}
+                    onChange={e => setCreateForm({ ...createForm, terminalCustomerId: Number(e.target.value) })}
+                >
+                    <option value={0} disabled>
+                        {terminalCustomersLoading ? '加载中...' : (createForm.customerId ? '选择终端客户...' : '请先选择客户')}
+                    </option>
+                    {terminalCustomers.map(tc => <option key={tc.id} value={tc.id}>{tc.name}</option>)}
                 </select>
             </div>
             <div>
@@ -444,6 +573,96 @@ export const ReturnList: React.FC = () => {
                     required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900" rows={3}
                     value={createForm.reason} onChange={e => setCreateForm({...createForm, reason: e.target.value})}
                 />
+            </div>
+
+            {/* 销售合同关联区块 - Requirements: 1.1, 1.2, 1.3, 1.5 */}
+            <div className="border-t border-slate-200 pt-4 mt-4">
+                <div className="flex items-center gap-2 mb-3">
+                    <FileText size={16} className="text-blue-600" />
+                    <span className="text-sm font-medium text-slate-700">关联销售合同（可选）</span>
+                </div>
+                
+                {/* 销售合同选择 - Requirements: 1.1 */}
+                <div className="mb-3">
+                    <label className="block text-sm font-medium text-slate-600 mb-1">销售合同</label>
+                    <select
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                        value={createForm.sales_contract_id}
+                        disabled={!createForm.customerId || contractsLoading}
+                        onChange={e => setCreateForm({
+                            ...createForm, 
+                            sales_contract_id: Number(e.target.value),
+                            contract_line_id: 0,
+                            return_quantity: 1,
+                            suggested_deduction: 0
+                        })}
+                    >
+                        <option value={0}>
+                            {contractsLoading ? '加载中...' : (createForm.customerId ? '选择销售合同（可选）...' : '请先选择客户')}
+                        </option>
+                        {customerSalesContracts.map(c => (
+                            <option key={c.id} value={c.id}>
+                                {c.contract_no} - {c.project_name || c.terminal_customer_name || '未命名项目'} (¥{c.total_amount?.toLocaleString()})
+                            </option>
+                        ))}
+                    </select>
+                </div>
+
+                {/* 合同明细行选择 - Requirements: 1.2 */}
+                {createForm.sales_contract_id > 0 && (
+                    <div className="mb-3">
+                        <label className="block text-sm font-medium text-slate-600 mb-1">合同明细行</label>
+                        <select
+                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                            value={createForm.contract_line_id}
+                            disabled={linesLoading}
+                            onChange={e => setCreateForm({
+                                ...createForm, 
+                                contract_line_id: Number(e.target.value),
+                                return_quantity: 1
+                            })}
+                        >
+                            <option value={0}>
+                                {linesLoading ? '加载中...' : '选择明细行（可选）...'}
+                            </option>
+                            {contractLines.map(line => (
+                                <option key={line.id} value={line.id}>
+                                    {line.product_name} - 单价: ¥{line.unit_price?.toLocaleString()} / 已发货: {line.shipped_quantity}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
+
+                {/* 退货数量和建议抵扣金额 - Requirements: 1.3 */}
+                {createForm.contract_line_id > 0 && (
+                    <div className="grid grid-cols-2 gap-4">
+                        <div>
+                            <label className="block text-sm font-medium text-slate-600 mb-1">退货数量</label>
+                            <input
+                                type="number"
+                                min={1}
+                                max={contractLines.find(l => l.id === createForm.contract_line_id)?.shipped_quantity || 1}
+                                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                                value={createForm.return_quantity}
+                                onChange={e => setCreateForm({...createForm, return_quantity: Math.max(1, Number(e.target.value))})}
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium text-slate-600 mb-1">建议抵扣金额</label>
+                            <div className="relative">
+                                <input
+                                    type="text"
+                                    readOnly
+                                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-slate-100 text-slate-700 font-mono cursor-not-allowed"
+                                    value={`¥ ${createForm.suggested_deduction.toLocaleString()}`}
+                                />
+                                <Package size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
+                            </div>
+                            <p className="text-xs text-slate-500 mt-1">= 单价 × 退货数量（处理时可调整）</p>
+                        </div>
+                    </div>
+                )}
             </div>
 
             <DynamicFieldRenderer 
@@ -470,6 +689,37 @@ export const ReturnList: React.FC = () => {
                      <p><span className="text-slate-500">退回设备:</span> {selectedReturn.product_model_name} (SN: {selectedReturn.device_sn})</p>
                      <p><span className="text-slate-500">处理类型:</span> <span className="font-bold text-blue-600">{selectedReturn.type === 'REFUND' ? '退款' : '换货补发'}</span></p>
                  </div>
+
+                 {/* 关联合同信息显示 - Requirements: 1.5, 2.5 */}
+                 {selectedReturn.sales_contract_id && (
+                     <div className="bg-blue-50 p-4 rounded-lg text-sm border border-blue-200">
+                         <div className="flex items-center gap-2 mb-2">
+                             <FileText size={16} className="text-blue-600" />
+                             <span className="font-medium text-blue-800">关联销售合同</span>
+                         </div>
+                         <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+                             <p><span className="text-blue-600">合同编号:</span> <span className="font-mono font-medium text-blue-900">{selectedReturn.sales_contract_no}</span></p>
+                             {selectedReturn.return_quantity && (
+                                 <p><span className="text-blue-600">退货数量:</span> <span className="font-medium text-blue-900">{selectedReturn.return_quantity}</span></p>
+                             )}
+                             {selectedReturn.unit_price !== undefined && selectedReturn.unit_price !== null && (
+                                 <p><span className="text-blue-600">单价:</span> <span className="font-mono font-medium text-blue-900">¥ {selectedReturn.unit_price.toLocaleString()}</span></p>
+                             )}
+                             {selectedReturn.suggested_deduction !== undefined && selectedReturn.suggested_deduction !== null && (
+                                 <p><span className="text-blue-600">建议抵扣:</span> <span className="font-mono font-medium text-blue-900">¥ {selectedReturn.suggested_deduction.toLocaleString()}</span></p>
+                             )}
+                         </div>
+                         {/* 已处理的退货单显示实际抵扣金额 - Requirements: 2.5 */}
+                         {selectedReturn.status === 'COMPLETED' && selectedReturn.actual_deduction !== undefined && selectedReturn.actual_deduction !== null && (
+                             <div className="mt-2 pt-2 border-t border-blue-200">
+                                 <p><span className="text-blue-600">实际抵扣金额:</span> <span className="font-mono font-bold text-blue-900">¥ {selectedReturn.actual_deduction.toLocaleString()}</span></p>
+                                 {selectedReturn.deduction_reason && (
+                                     <p className="text-xs text-blue-600 mt-1">调整原因: {selectedReturn.deduction_reason}</p>
+                                 )}
+                             </div>
+                         )}
+                     </div>
+                 )}
 
                  {/* 基本信息区块 - Requirements: 6.4, 6.6 */}
                  <DetailCustomFields
@@ -499,9 +749,63 @@ export const ReturnList: React.FC = () => {
                              </select>
                          </div>
 
+                         {/* 退货退款类型：抵扣金额调整 - Requirements: 2.2 */}
+                         {selectedReturn.type === 'REFUND' && selectedReturn.sales_contract_id && (
+                             <div className="pt-4 border-t border-slate-100">
+                                <label className="block text-sm font-medium text-slate-700 mb-2">2. 财务抵扣金额调整</label>
+                                <div className="bg-blue-50 p-3 rounded-lg border border-blue-200 mb-3">
+                                    <div className="flex items-center justify-between text-sm">
+                                        <span className="text-blue-700">关联合同:</span>
+                                        <span className="font-mono font-medium text-blue-900">{selectedReturn.sales_contract_no}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between text-sm mt-1">
+                                        <span className="text-blue-700">建议抵扣金额:</span>
+                                        <span className="font-mono font-medium text-blue-900">¥ {(selectedReturn.suggested_deduction || 0).toLocaleString()}</span>
+                                    </div>
+                                    {selectedReturn.unit_price && selectedReturn.return_quantity && (
+                                        <div className="text-xs text-blue-600 mt-1">
+                                            = 单价 ¥{selectedReturn.unit_price.toLocaleString()} × 退货数量 {selectedReturn.return_quantity}
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div>
+                                        <label className="block text-sm font-medium text-slate-600 mb-1">实际抵扣金额</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            step={0.01}
+                                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                                            value={processForm.actual_deduction}
+                                            onChange={e => setProcessForm({...processForm, actual_deduction: Number(e.target.value)})}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-sm font-medium text-slate-600 mb-1">调整原因（可选）</label>
+                                        <input
+                                            type="text"
+                                            placeholder="如：折旧、损耗等"
+                                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                                            value={processForm.deduction_reason}
+                                            onChange={e => setProcessForm({...processForm, deduction_reason: e.target.value})}
+                                        />
+                                    </div>
+                                </div>
+                                {processForm.actual_deduction !== (selectedReturn.suggested_deduction || 0) && (
+                                    <p className="text-xs text-amber-600 mt-2">
+                                        ⚠️ 实际抵扣金额与建议金额不同，差额: ¥ {Math.abs(processForm.actual_deduction - (selectedReturn.suggested_deduction || 0)).toLocaleString()}
+                                    </p>
+                                )}
+                             </div>
+                         )}
+
+                         {/* 退货换货类型：换货设备选择 - Requirements: 3.1, 3.2 */}
                          {selectedReturn.type === 'REPLACEMENT' && (
                              <div className="pt-4 border-t border-slate-100">
                                 <label className="block text-sm font-medium text-slate-700 mb-2">2. 选择换货发出的新设备 (Outbound)</label>
+                                <p className="text-xs text-slate-500 mb-2">
+                                    仅显示同型号（{selectedReturn.product_model_name}）且在库的设备
+                                </p>
                                 {availableDevices.length > 0 ? (
                                     <select 
                                         className="w-full px-3 py-2 border border-blue-300 rounded-lg outline-none bg-blue-50 text-blue-900"

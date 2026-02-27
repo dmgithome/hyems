@@ -1,0 +1,417 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
+import { api, generateCode } from '../services/api';
+import { PurchaseContract, PurchaseContractLine, StockDocument } from '../types';
+import { Modal } from './Modal';
+import { ArrowDownToLine, ChevronDown, ChevronRight, FileText, Search } from 'lucide-react';
+import { EnumSelect } from './EnumSelect';
+
+type CreateStep = 'SELECT_CONTRACT' | 'SELECT_LINE' | 'FILL_SN';
+
+export const PurchaseInboundList: React.FC = () => {
+  const [isLoading, setIsLoading] = useState(true);
+  const [docs, setDocs] = useState<StockDocument[]>([]);
+  const [contracts, setContracts] = useState<PurchaseContract[]>([]);
+
+  const [search, setSearch] = useState('');
+
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createStep, setCreateStep] = useState<CreateStep>('SELECT_CONTRACT');
+  const [selectedContract, setSelectedContract] = useState<PurchaseContract | null>(null);
+  const [lines, setLines] = useState<PurchaseContractLine[]>([]);
+  const [isLoadingLines, setIsLoadingLines] = useState(false);
+  const [selectedLine, setSelectedLine] = useState<PurchaseContractLine | null>(null);
+
+  const [warehouse, setWarehouse] = useState('主仓库-A区');
+  const [serialInput, setSerialInput] = useState('');
+
+  const [expandedDocIds, setExpandedDocIds] = useState<Set<number>>(() => new Set());
+  const [docDetailsMap, setDocDetailsMap] = useState<Record<number, any>>({});
+  const [docDetailsLoadingMap, setDocDetailsLoadingMap] = useState<Record<number, boolean>>({});
+
+  const loadData = async () => {
+    setIsLoading(true);
+    try {
+      const [docList, contractList] = await Promise.all([
+        api.getStockDocumentsByFilters({ direction: 'IN', businessType: 'PURCHASE_IN' }),
+        api.getPurchaseContracts(),
+      ]);
+      setDocs(docList);
+      setContracts(contractList);
+    } catch (err: any) {
+      toast.error(err?.message || '加载采购入库数据失败');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const contractMap = useMemo(() => {
+    const map: Record<number, PurchaseContract> = {};
+    contracts.forEach(c => { map[c.id] = c; });
+    return map;
+  }, [contracts]);
+
+  const filteredDocs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return docs;
+    return docs.filter(d => {
+      const c = d.contract_id ? contractMap[d.contract_id] : undefined;
+      return String(d.doc_no || '').toLowerCase().includes(q) ||
+        String(d.movement_date || '').toLowerCase().includes(q) ||
+        String(d.warehouse || '').toLowerCase().includes(q) ||
+        String(c?.contract_no || '').toLowerCase().includes(q) ||
+        String(c?.supplier_name || '').toLowerCase().includes(q);
+    });
+  }, [docs, search, contractMap]);
+
+  const openCreate = () => {
+    setCreateModalOpen(true);
+    setCreateStep('SELECT_CONTRACT');
+    setSelectedContract(null);
+    setLines([]);
+    setSelectedLine(null);
+    setWarehouse('主仓库-A区');
+    setSerialInput('');
+  };
+
+  const parseSerialInput = (raw: string): string[] => {
+    return raw
+      .split(/\r?\n/)
+      .flatMap(l => l.split(/[,\s]+/))
+      .map(sn => sn.trim())
+      .filter(Boolean);
+  };
+
+  const getRemaining = (line: PurchaseContractLine): number => {
+    return Math.max(0, (line.quantity || 0) - (line.delivered_quantity || 0));
+  };
+
+  const loadLines = async (contract: PurchaseContract) => {
+    setIsLoadingLines(true);
+    try {
+      const data = await api.getPurchaseContractLines(contract.id);
+      setLines(data);
+    } catch (err: any) {
+      toast.error(err?.message || '加载合同明细失败');
+      setLines([]);
+    } finally {
+      setIsLoadingLines(false);
+    }
+  };
+
+  const selectContract = async (contract: PurchaseContract) => {
+    setSelectedContract(contract);
+    setSelectedLine(null);
+    setCreateStep('SELECT_LINE');
+    await loadLines(contract);
+  };
+
+  const selectLine = (line: PurchaseContractLine) => {
+    setSelectedLine(line);
+    setCreateStep('FILL_SN');
+  };
+
+  const submitInbound = async () => {
+    if (!selectedContract) {
+      toast.error('请先选择采购合同');
+      return;
+    }
+    if (!selectedLine) {
+      toast.error('请先选择合同明细行');
+      return;
+    }
+    const sns = parseSerialInput(serialInput);
+    if (sns.length === 0) {
+      toast.error('请至少输入一个设备 SN');
+      return;
+    }
+    const unique = Array.from(new Set(sns));
+    if (unique.length !== sns.length) {
+      toast.error('SN 列表中存在重复值，请检查');
+      return;
+    }
+
+    const remaining = getRemaining(selectedLine);
+    if (unique.length > remaining) {
+      toast.error(`入库数量超过剩余数量（剩余 ${remaining} 台）`);
+      return;
+    }
+
+    try {
+      await api.purchaseContractInbound(selectedContract.id, {
+        contract_line_id: selectedLine.id,
+        warehouse: warehouse || '主仓库-A区',
+        serial_numbers: unique,
+      });
+      toast.success(`入库成功：${unique.length} 台`);
+      setCreateModalOpen(false);
+      await loadData();
+    } catch (err: any) {
+      toast.error(err?.message || '入库失败');
+    }
+  };
+
+  const toggleDocDetail = async (docId: number) => {
+    const isExpanded = expandedDocIds.has(docId);
+    setExpandedDocIds(prev => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+
+    if (!isExpanded && !docDetailsMap[docId] && !docDetailsLoadingMap[docId]) {
+      setDocDetailsLoadingMap(prev => ({ ...prev, [docId]: true }));
+      try {
+        const detail = await api.getStockDocumentDetail(docId);
+        setDocDetailsMap(prev => ({ ...prev, [docId]: detail }));
+      } catch {
+        toast.error('加载单据明细失败');
+      } finally {
+        setDocDetailsLoadingMap(prev => ({ ...prev, [docId]: false }));
+      }
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">采购入库</h1>
+          <p className="text-slate-500">独立录入采购入库单（必须关联合同）。</p>
+        </div>
+        <div className="flex gap-3">
+          <button
+            onClick={openCreate}
+            className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700"
+          >
+            <ArrowDownToLine size={16} />
+            新建入库
+          </button>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-200">
+          <div className="relative">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
+              placeholder="搜索单号/日期/仓库"
+            />
+          </div>
+        </div>
+
+        <table className="w-full text-sm text-left">
+          <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+            <tr>
+              <th className="px-6 py-4">单号</th>
+              <th className="px-6 py-4">关联合同</th>
+              <th className="px-6 py-4">供应商</th>
+              <th className="px-6 py-4">日期</th>
+              <th className="px-6 py-4">仓库</th>
+              <th className="px-6 py-4 text-right">数量</th>
+              <th className="px-6 py-4">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {isLoading ? (
+              <tr><td colSpan={7} className="px-6 py-8 text-center text-slate-400">加载中...</td></tr>
+            ) : filteredDocs.length === 0 ? (
+              <tr><td colSpan={7} className="px-6 py-8 text-center text-slate-400">暂无入库单据</td></tr>
+            ) : (
+              filteredDocs.map(doc => (
+                <React.Fragment key={doc.id}>
+                  {(() => {
+                    const c = doc.contract_id ? contractMap[doc.contract_id] : undefined;
+                    return (
+                  <tr className="hover:bg-slate-50 transition-colors">
+                    <td className="px-6 py-4 font-mono text-slate-700">{doc.doc_no}</td>
+                    <td className="px-6 py-4 text-slate-700 font-mono text-xs">{c?.contract_no || '-'}</td>
+                    <td className="px-6 py-4 text-slate-600">{c?.supplier_name || '-'}</td>
+                    <td className="px-6 py-4 text-slate-600">{doc.movement_date}</td>
+                    <td className="px-6 py-4 text-slate-600">{doc.warehouse || '-'}</td>
+                    <td className="px-6 py-4 text-right font-mono font-bold text-emerald-600">+{doc.total_quantity ?? '-'}</td>
+                    <td className="px-6 py-4">
+                      <button
+                        onClick={() => toggleDocDetail(doc.id)}
+                        className="px-2 py-1 text-xs rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 flex items-center gap-1"
+                      >
+                        {expandedDocIds.has(doc.id) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        明细
+                      </button>
+                    </td>
+                  </tr>
+
+                    );
+                  })()}
+
+                  {expandedDocIds.has(doc.id) && (
+                    <tr>
+                      <td colSpan={7} className="px-6 py-3 bg-slate-50">
+                        {docDetailsLoadingMap[doc.id] ? (
+                          <div className="text-xs text-slate-400">加载单据明细中...</div>
+                        ) : (
+                          <div className="space-y-2">
+                            {(docDetailsMap[doc.id]?.lines || []).length === 0 ? (
+                              <div className="text-xs text-slate-400">暂无单据行</div>
+                            ) : (
+                              (docDetailsMap[doc.id]?.lines || []).map((line: any) => (
+                                <div key={line.id} className="p-2 bg-white border border-slate-100 rounded">
+                                  <div className="flex justify-between text-xs text-slate-600">
+                                    <div className="font-medium text-slate-800">{line.product_name || `型号#${line.product_model_id}`}</div>
+                                    <div>仓位: {line.warehouse || '-'} · 数量: {line.quantity}</div>
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-500">
+                                    SN（{line.serial_numbers?.length || 0}）: <span className="font-mono break-all">{(line.serial_numbers || []).join(', ') || '-'}</span>
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <Modal
+        isOpen={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        title="新建采购入库"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(false)}
+              className="px-4 py-2 text-slate-600 bg-slate-100 rounded-lg text-sm"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={submitInbound}
+              disabled={createStep !== 'FILL_SN'}
+              className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700 disabled:opacity-40"
+            >
+              确认入库
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 space-y-1">
+            <div className="flex items-center justify-between">
+              <div className="font-medium">入库单号</div>
+              <div className="font-mono text-xs text-slate-500">{generateCode('PI')}</div>
+            </div>
+            <div className="text-xs text-slate-500">说明：采购入库必须关联合同与合同明细行，确认后立即影响库存。</div>
+          </div>
+
+          {/* Step 1: Select contract */}
+          <div className="space-y-2">
+            <div className="text-sm font-bold text-slate-800">1) 选择采购合同</div>
+            <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg bg-white">
+              {contracts.length === 0 ? (
+                <div className="p-3 text-sm text-slate-400">暂无采购合同</div>
+              ) : (
+                contracts.map(c => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => selectContract(c)}
+                    className={`w-full text-left px-3 py-2 border-b border-slate-100 hover:bg-slate-50 text-sm ${selectedContract?.id === c.id ? 'bg-emerald-50' : ''}`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="font-mono text-slate-800">{c.contract_no}</div>
+                      <div className="text-xs text-slate-500">{c.created_at}</div>
+                    </div>
+                    <div className="text-xs text-slate-500">供应商：{c.supplier_name || '-'}</div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Step 2: Select line */}
+          <div className="space-y-2">
+            <div className="text-sm font-bold text-slate-800">2) 选择合同明细行</div>
+            {!selectedContract ? (
+              <div className="p-3 text-sm text-slate-400 border border-dashed border-slate-200 rounded-lg">请先选择采购合同</div>
+            ) : isLoadingLines ? (
+              <div className="p-3 text-sm text-slate-400">加载明细中...</div>
+            ) : (
+              <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg bg-white">
+                {lines.length === 0 ? (
+                  <div className="p-3 text-sm text-slate-400">该合同暂无明细</div>
+                ) : (
+                  lines.map(l => {
+                    const remaining = getRemaining(l);
+                    return (
+                      <button
+                        key={l.id}
+                        type="button"
+                        onClick={() => selectLine(l)}
+                        className={`w-full text-left px-3 py-2 border-b border-slate-100 hover:bg-slate-50 text-sm ${selectedLine?.id === l.id ? 'bg-emerald-50' : ''}`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="font-medium text-slate-800">{l.product_name}</div>
+                          <div className="text-xs text-slate-500">剩余 {remaining} / {l.quantity}</div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Step 3: Fill SN */}
+          <div className="space-y-2">
+            <div className="text-sm font-bold text-slate-800">3) 录入仓库与 SN</div>
+            {!selectedLine ? (
+              <div className="p-3 text-sm text-slate-400 border border-dashed border-slate-200 rounded-lg">请先选择合同明细行</div>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">入库仓库/库位</label>
+                  <EnumSelect
+                    typeCode="WAREHOUSE"
+                    value={warehouse}
+                    onChange={setWarehouse}
+                    required
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">设备 SN（每行一个，或用逗号/空格分隔）</label>
+                  <textarea
+                    value={serialInput}
+                    onChange={(e) => setSerialInput(e.target.value)}
+                    className="w-full h-28 px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 font-mono"
+                    placeholder="SN001\nSN002\nSN003"
+                  />
+                  <div className="mt-1 text-xs text-slate-500 flex items-center gap-2">
+                    <FileText size={12} />
+                    预计入库 {Array.from(new Set(parseSerialInput(serialInput))).length} 台
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};

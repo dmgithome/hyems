@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Modal } from './Modal';
-import { RepairTicket, RepairCategory, EntityType } from '../types';
+import { RepairTicketExtended, RepairCategory, EntityType } from '../types';
 import { api } from '../services/api';
 import { Wrench, FileCheck, HardDrive, Code, UserX, HelpCircle, DollarSign, Package, FileText, Save } from 'lucide-react';
 import { DetailCustomFields } from './DetailCustomFields';
+import { toast } from 'sonner';
 
 // 问题分类选项
 const PROBLEM_CATEGORIES: { value: RepairCategory; label: string; icon: React.ElementType }[] = [
@@ -60,11 +61,13 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
 interface RepairDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
-  ticket: RepairTicket | null;
+  ticket: RepairTicketExtended | null;
   onUpdate: () => void;
 }
 
 interface RepairFormData {
+  technician: string;
+  issue_description: string;
   problem_category: RepairCategory | '';
   fault_reason: string;
   solution: string;
@@ -79,7 +82,10 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
   ticket,
   onUpdate,
 }) => {
+  const [currentTicket, setCurrentTicket] = useState<RepairTicketExtended | null>(null);
   const [formData, setFormData] = useState<RepairFormData>({
+    technician: '',
+    issue_description: '',
     problem_category: '',
     fault_reason: '',
     solution: '',
@@ -88,56 +94,147 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
     result_notes: '',
   });
   const [isSaving, setIsSaving] = useState(false);
+  const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+
+  // Keep a local ticket snapshot so status updates reflect immediately
+  useEffect(() => {
+    setCurrentTicket(ticket);
+  }, [ticket]);
+
+  const activeTicket = currentTicket;
+
 
   // 当 ticket 变化时，初始化表单数据
   useEffect(() => {
-    if (ticket) {
-      const extTicket = ticket as any;
+    if (activeTicket) {
       setFormData({
-        problem_category: extTicket.problem_category || '',
-        fault_reason: extTicket.fault_reason || '',
-        solution: extTicket.solution || '',
-        parts_replaced: extTicket.parts_replaced || '',
-        repair_cost: extTicket.repair_cost ?? '',
-        result_notes: extTicket.result_notes || '',
+        technician: activeTicket.technician || '',
+        issue_description: activeTicket.issue_description || '',
+        problem_category: activeTicket.problem_category || '',
+        fault_reason: activeTicket.fault_reason || '',
+        solution: activeTicket.solution || '',
+        parts_replaced: activeTicket.parts_replaced || '',
+        repair_cost: activeTicket.repair_cost ?? '',
+        result_notes: activeTicket.result_notes || '',
       });
     }
-  }, [ticket]);
+  }, [activeTicket]);
 
 
   const handleSave = async () => {
-    if (!ticket) return;
+    if (!activeTicket) return;
+
+    const issueDescription = formData.issue_description.trim();
+    if (!issueDescription) {
+      toast.error('请填写故障描述');
+      return;
+    }
+    if (!formData.problem_category) {
+      toast.error('请选择问题分类');
+      return;
+    }
     
     setIsSaving(true);
     try {
-      await api.updateRepair(ticket.id, {
-        problem_category: formData.problem_category || undefined,
+      const updated = await api.updateRepair(activeTicket.id, {
+        issue_description: issueDescription,
+        technician: formData.technician.trim() || undefined,
+        problem_category: formData.problem_category,
         fault_reason: formData.fault_reason || undefined,
         solution: formData.solution || undefined,
         parts_replaced: formData.parts_replaced || undefined,
         repair_cost: formData.repair_cost !== '' ? Number(formData.repair_cost) : undefined,
         result_notes: formData.result_notes || undefined,
-      });
+        operator: 'CurrentUser',
+      } as any);
+      setCurrentTicket(updated);
       onUpdate();
+      toast.success('保存成功');
       onClose();
-    } catch (e) {
-      alert('保存失败，请重试');
+    } catch (e: any) {
+      toast.error(e?.message || '保存失败，请重试');
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleStatusUpdate = async (status: string) => {
-    if (!ticket) return;
+  const handleStartRepair = async () => {
+    if (!activeTicket) return;
+    const issueDescription = formData.issue_description.trim();
+    if (!issueDescription) {
+      toast.error('请填写故障描述');
+      return;
+    }
+
+    setIsUpdatingStatus(true);
     try {
-      await api.updateRepairStatus(ticket.id, status, status === '维修中' ? 'CurrentUser' : undefined);
+      const technician = formData.technician.trim() || activeTicket.technician || 'CurrentUser';
+      const updated = await api.updateRepair(activeTicket.id, {
+        status_name: '维修中',
+        technician,
+        issue_description: issueDescription,
+        operator: 'CurrentUser',
+      } as any);
+      setCurrentTicket(updated);
       onUpdate();
-    } catch (e) {
-      alert('状态更新失败');
+      toast.success('已标记为维修中');
+    } catch (e: any) {
+      toast.error(e?.message || '状态更新失败');
+    } finally {
+      setIsUpdatingStatus(false);
     }
   };
 
-  if (!ticket) return null;
+  const handleCompleteRepair = async () => {
+    if (!activeTicket) return;
+
+    const issueDescription = formData.issue_description.trim();
+    if (!issueDescription) {
+      toast.error('请填写故障描述');
+      return;
+    }
+    const solution = formData.solution.trim();
+    const resultNotes = formData.result_notes.trim();
+    if (!formData.problem_category) {
+      toast.error('请先选择问题分类');
+      return;
+    }
+    if (!solution) {
+      toast.error('维修完成前请填写处理方案');
+      return;
+    }
+    if (!resultNotes) {
+      toast.error('维修完成前请填写维修结果说明');
+      return;
+    }
+
+    setIsUpdatingStatus(true);
+    try {
+      const technician = formData.technician.trim() || activeTicket.technician || 'CurrentUser';
+      const updated = await api.updateRepair(activeTicket.id, {
+        status_name: '已完成',
+        technician,
+        issue_description: issueDescription,
+        problem_category: formData.problem_category,
+        fault_reason: formData.fault_reason || undefined,
+        solution,
+        parts_replaced: formData.parts_replaced || undefined,
+        repair_cost: formData.repair_cost !== '' ? Number(formData.repair_cost) : undefined,
+        result_notes: resultNotes,
+        operator: 'CurrentUser',
+      } as any);
+
+      setCurrentTicket(updated);
+      onUpdate();
+      toast.success('工单已完成');
+    } catch (e: any) {
+      toast.error(e?.message || '状态更新失败');
+    } finally {
+      setIsUpdatingStatus(false);
+    }
+  };
+
+  if (!activeTicket) return null;
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="维修工单详情">
@@ -146,28 +243,28 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         <div className="bg-slate-50 p-4 rounded-lg space-y-2 text-sm border border-slate-200">
           <div className="flex justify-between">
             <span className="text-slate-500">工单号:</span>
-            <span className="font-mono font-medium">{ticket.ticket_no}</span>
+            <span className="font-mono font-medium">{activeTicket.ticket_no}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-slate-500">设备:</span>
-            <span>{ticket.product_name} ({ticket.device_sn})</span>
+            <span>{activeTicket.product_name} ({activeTicket.device_sn})</span>
           </div>
           <div className="flex justify-between">
             <span className="text-slate-500">客户:</span>
-            <span>{ticket.customer_name || 'N/A'}</span>
+            <span>{activeTicket.customer_name || 'N/A'}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">故障描述:</span>
-            <span className="max-w-xs text-right">{ticket.issue_description}</span>
+            <span className="text-slate-500">创建日期:</span>
+            <span>{activeTicket.created_at || 'N/A'}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-slate-500">当前状态:</span>
-            <span className="font-medium">{ticket.status_name}</span>
+            <span className="font-medium">{activeTicket.status_name}</span>
           </div>
           {/* 基本信息区块自定义字段 - Requirements: 6.3, 6.6 */}
           <DetailCustomFields 
             entityType="REPAIR"
-            record={ticket}
+            record={activeTicket}
             location="DETAIL_BASIC"
             className="mt-4 pt-4 border-t border-slate-200"
           />
@@ -176,11 +273,36 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         {/* 扩展信息区块 - Requirements: 6.7, 6.8 */}
         <ExtendedInfoSection
           entityType="REPAIR"
-          record={ticket}
+          record={activeTicket}
         />
 
         {/* 维修详情表单 */}
         <div className="space-y-4">
+          {/* 技术员 */}
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">技术员</label>
+            <input
+              type="text"
+              value={formData.technician}
+              onChange={e => setFormData({ ...formData, technician: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+              placeholder="例如：张三"
+            />
+          </div>
+
+          {/* 故障描述 */}
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">
+              <span className="text-red-500">*</span> 故障描述
+            </label>
+            <textarea
+              value={formData.issue_description}
+              onChange={e => setFormData({ ...formData, issue_description: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none h-20 bg-white text-slate-900"
+              placeholder="请详细描述故障现象..."
+            />
+          </div>
+
           {/* 问题分类 */}
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-2">
@@ -284,10 +406,10 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         {/* 状态操作按钮 */}
         <div className="grid grid-cols-2 gap-4 pt-4 border-t border-slate-100">
           <button
-            onClick={() => handleStatusUpdate('维修中')}
-            disabled={ticket.status_name === '维修中'}
+            onClick={handleStartRepair}
+            disabled={isUpdatingStatus || activeTicket.status_name === '维修中' || activeTicket.status_name === '已完成'}
             className={`flex flex-col items-center justify-center p-4 border-2 rounded-xl transition-all
-              ${ticket.status_name === '维修中'
+              ${activeTicket.status_name === '维修中'
                 ? 'border-amber-500 bg-amber-50 text-amber-700 cursor-default ring-2 ring-amber-200'
                 : 'border-slate-200 hover:border-amber-400 hover:bg-amber-50 text-slate-600 hover:text-amber-700'
               }`}
@@ -297,8 +419,8 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
           </button>
 
           <button
-            onClick={() => handleStatusUpdate('已完成')}
-            disabled={ticket.status_name === '已完成'}
+            onClick={handleCompleteRepair}
+            disabled={isUpdatingStatus || activeTicket.status_name === '已完成'}
             className="flex flex-col items-center justify-center p-4 border-2 border-slate-200 rounded-xl hover:border-emerald-400 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 transition-all"
           >
             <FileCheck size={24} className="mb-1" />

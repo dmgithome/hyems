@@ -56,6 +56,7 @@ const ENTITY_BASE_FIELDS: Record<EntityType, Array<{ key: string; label: string;
     SALES_CONTRACT: [
         // 基本信息
         { key: 'contract_no', label: '合同编号', field_type: 'TEXT' },
+        { key: 'terminal_customer_name', label: '终端客户', field_type: 'TEXT' },
         { key: 'sign_company_name', label: '签约公司', field_type: 'TEXT' },
         { key: 'end_customer_name', label: '最终客户', field_type: 'TEXT' },
         { key: 'project_name', label: '项目名称', field_type: 'TEXT' },
@@ -125,6 +126,7 @@ const ENTITY_BASE_FIELDS: Record<EntityType, Array<{ key: string; label: string;
         { key: 'device_sn', label: '设备序列号', field_type: 'TEXT' },
         { key: 'product_name', label: '产品名称', field_type: 'TEXT' },
         { key: 'customer_name', label: '客户名称', field_type: 'TEXT' },
+        { key: 'terminal_customer_name', label: '终端客户', field_type: 'TEXT' },
         { key: 'technician', label: '维修技师', field_type: 'TEXT' },
         { key: 'issue_description', label: '问题描述', field_type: 'TEXT' },
         // 状态
@@ -136,6 +138,7 @@ const ENTITY_BASE_FIELDS: Record<EntityType, Array<{ key: string; label: string;
         // 基本信息
         { key: 'rma_no', label: 'RMA编号', field_type: 'TEXT' },
         { key: 'customer_name', label: '客户名称', field_type: 'TEXT' },
+        { key: 'terminal_customer_name', label: '终端客户', field_type: 'TEXT' },
         { key: 'device_sn', label: '设备序列号', field_type: 'TEXT' },
         { key: 'product_model_name', label: '产品型号', field_type: 'TEXT' },
         { key: 'reason', label: '退货原因', field_type: 'TEXT' },
@@ -154,6 +157,7 @@ const ENTITY_BASE_FIELDS: Record<EntityType, Array<{ key: string; label: string;
         // 基本信息
         { key: 'loan_no', label: '借出单号', field_type: 'TEXT' },
         { key: 'borrower_name', label: '借用方', field_type: 'TEXT' },
+        { key: 'terminal_customer_name', label: '终端客户', field_type: 'TEXT' },
         { key: 'device_model_names', label: '设备型号', field_type: 'TEXT' },
         { key: 'purpose', label: '借出用途', field_type: 'TEXT' },
         // 状态
@@ -162,6 +166,14 @@ const ENTITY_BASE_FIELDS: Record<EntityType, Array<{ key: string; label: string;
         { key: 'start_date', label: '借出日期', field_type: 'DATE' },
         { key: 'due_date', label: '预计归还', field_type: 'DATE' },
         { key: 'return_date', label: '实际归还', field_type: 'DATE' },
+    ],
+    IMPROVEMENT: [
+        { key: 'product_model_name', label: '产品型号', field_type: 'TEXT' },
+        { key: 'customer_name', label: '客户名称', field_type: 'TEXT' },
+        { key: 'terminal_customer_name', label: '终端客户', field_type: 'TEXT' },
+        { key: 'reporter', label: '反馈人', field_type: 'TEXT' },
+        { key: 'status_id', label: '状态', field_type: 'SELECT', options_code: 'IMPROVEMENT_STATUS' },
+        { key: 'created_at', label: '创建日期', field_type: 'DATE' },
     ],
 };
 

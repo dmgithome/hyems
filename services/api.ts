@@ -2,7 +2,7 @@
 
 
 import { 
-    PurchaseContract, Company, ProductModel, SalesContract, Device, InventorySummary, 
+    PurchaseContract, Company, CompanyInput, ProductModel, SalesContract, Device, InventorySummary, 
     DeviceTimelineEvent, RepairTicket, ReturnOrder, LoanOrder, OneTimePurchase, 
     ImprovementSuggestion, EnumType, CustomFieldDefinition, StockMovement, StockDocument,
     StockDocumentDetail,
@@ -11,7 +11,11 @@ import {
     PaymentRecord, ReceiptRecord, InvoiceRecord, OperationLog,
     DashboardEnhancedStats, RepairTicketExtended, DeviceRepairHistory,
     // 动态列增强类型
-    DynamicColumn, DynamicFilter
+    DynamicColumn, DynamicFilter,
+    TerminalCustomer,
+    TerminalCustomerStats,
+    // 出借合同和押金管理类型
+    LoanContract, DepositRecord, LoanContractStatus, DepositRecordType
 } from '../types';
 import type {
     PurchaseContractCreateInput,
@@ -33,7 +37,7 @@ import type {
     InvoiceCreateResult,
 } from '../shared/schemas/contract';
 
-const API_URL = 'http://localhost:3001/api';
+const API_URL = import.meta.env.PROD ? '/api' : 'http://localhost:3001/api';
 
 // --- MOCK STORAGE HELPERS (Fallback) ---
 const STORAGE_KEYS = {
@@ -97,6 +101,37 @@ async function handleMockRequest(endpoint: string, method: string, body?: any) {
         if (method === 'DELETE') return mockStore.delete(STORAGE_KEYS.COMPANIES, id);
     }
 
+    // 1.1 TERMINAL CUSTOMERS
+    if (endpoint.match(/^\/companies\/(\d+)\/terminal-customers$/)) {
+        const companyId = Number(endpoint.split('/')[2]);
+        const key = `ems_terminal_customers_${companyId}`;
+        if (method === 'GET') return mockStore.get(key);
+        if (method === 'POST') return mockStore.add(key, { ...body, company_id: companyId });
+    }
+    if (endpoint.match(/^\/companies\/(\d+)\/terminal-customers\/(\d+)$/)) {
+        const parts = endpoint.split('/');
+        const companyId = Number(parts[2]);
+        const terminalId = Number(parts[4]);
+        const key = `ems_terminal_customers_${companyId}`;
+        if (method === 'PUT') return mockStore.update(key, terminalId, body);
+        if (method === 'DELETE') return mockStore.delete(key, terminalId);
+    }
+
+    // Terminal customer stats (终端客户业务统计)
+    if (endpoint.match(/^\/terminal-customers\/(\d+)\/stats$/) && method === 'GET') {
+        const terminalCustomerId = Number(endpoint.split('/')[2]);
+        return {
+            terminal_customer_id: terminalCustomerId,
+            terminal_customer_name: '',
+            sales_contracts: { count: 0, amount: 0 },
+            repair_tickets: { count: 0 },
+            return_orders: { count: 0 },
+            loan_orders: { count: 0 },
+            improvement_suggestions: { count: 0 },
+            inventory: { product_models: 0, total_quantity: 0 }
+        };
+    }
+
     // 2. PRODUCTS
     if (endpoint === '/products') {
         if (method === 'GET') return mockStore.get(STORAGE_KEYS.PRODUCTS);
@@ -152,9 +187,25 @@ async function handleMockRequest(endpoint: string, method: string, body?: any) {
             // Seed defaults if empty
             if (data.length === 0) {
                  const defaults = [
-                     { code: 'COMPANY_TYPE', name: '企业类型', items: [{id: 'SUPPLIER', label: '供应商', color: 'blue'}, {id: 'CUSTOMER', label: '客户', color: 'green'}] },
+                     { code: 'COMPANY_TYPE', name: '企业类型', items: [
+                         {id: 'SUPPLIER', label: '供应商', color: 'blue'},
+                         {id: 'CUSTOMER', label: '客户', color: 'green'},
+                         {id: 'LOGISTICS', label: '物流商', color: 'orange'},
+                         {id: 'MANUFACTURER', label: '生产商', color: 'purple'},
+                         {id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'purple'}
+                     ] },
                      { code: 'MATERIAL_ATTRIBUTE', name: '物料属性', items: [{id: 'FINISHED', label: '成品', color: 'indigo'}, {id: 'PART', label: '原材料', color: 'slate'}] }
                  ];
+                 // Multi-warehouse base data (enum)
+                 defaults.push({
+                     code: 'WAREHOUSE',
+                     name: '仓库',
+                     items: [
+                         { id: '主仓库-A区', label: '主仓库-A区', color: 'blue' },
+                         { id: '主仓库-B区', label: '主仓库-B区', color: 'indigo' },
+                         { id: '备件仓库', label: '备件仓库', color: 'emerald' },
+                     ],
+                 } as any);
                  mockStore.set(STORAGE_KEYS.ENUMS, defaults);
                  return defaults;
             }
@@ -165,21 +216,73 @@ async function handleMockRequest(endpoint: string, method: string, body?: any) {
     // 6. MODULES (Repairs, Loans, etc)
     if (endpoint === '/repairs') {
         if (method === 'GET') return mockStore.get(STORAGE_KEYS.REPAIRS);
-        if (method === 'POST') return mockStore.add(STORAGE_KEYS.REPAIRS, body);
+        if (method === 'POST') {
+            // Frontend expects repair_tickets shape
+            const now = new Date().toISOString().split('T')[0];
+            const newItem = {
+                id: Date.now(),
+                ticket_no: body.ticket_no,
+                device_sn: body.deviceSn,
+                device_id: 0,
+                product_name: '',
+                customer_id: body.customerId,
+                customer_name: '',
+                issue_description: body.issue,
+                status_id: 'PENDING',
+                status_name: '待处理',
+                created_at: now,
+                technician: body.technician || '',
+                problem_category: body.problem_category,
+                fault_reason: body.fault_reason,
+                solution: body.solution,
+                parts_replaced: body.parts_replaced,
+                repair_cost: body.repair_cost,
+                result_notes: body.result_notes,
+                custom_fields: body.custom_fields || {},
+            };
+            const list = mockStore.get(STORAGE_KEYS.REPAIRS);
+            list.push(newItem);
+            mockStore.set(STORAGE_KEYS.REPAIRS, list);
+            return { id: newItem.id };
+        }
     }
     if (endpoint.startsWith('/repairs/')) {
         const id = Number(endpoint.split('/')[2]); // /repairs/123/status
-        return mockStore.update(STORAGE_KEYS.REPAIRS, id, { status_name: body.status });
+        // Supports both /repairs/:id/status and /repairs/:id
+        if (endpoint.endsWith('/status')) {
+            const statusName = body.status;
+            const statusId = statusName === '维修中' ? 'PROCESSING' : statusName === '已完成' ? 'COMPLETED' : 'PENDING';
+            return mockStore.update(STORAGE_KEYS.REPAIRS, id, {
+                status_name: statusName,
+                status_id: statusId,
+                technician: body.technician,
+            });
+        }
+        return mockStore.update(STORAGE_KEYS.REPAIRS, id, body);
     }
 
-    if (endpoint === '/returns') {
-        if (method === 'GET') return mockStore.get(STORAGE_KEYS.RETURNS);
-        if (method === 'POST') return mockStore.add(STORAGE_KEYS.RETURNS, body);
+    if (endpoint.startsWith('/returns')) {
+        const [path, query] = endpoint.split('?');
+        if (path === '/returns') {
+            if (method === 'GET') {
+                const list = mockStore.get(STORAGE_KEYS.RETURNS);
+                if (query) {
+                    const params = new URLSearchParams(query);
+                    const salesContractId = params.get('sales_contract_id');
+                    if (salesContractId) {
+                        const id = Number(salesContractId);
+                        return list.filter((r: any) => Number(r.sales_contract_id) === id);
+                    }
+                }
+                return list;
+            }
+            if (method === 'POST') return mockStore.add(STORAGE_KEYS.RETURNS, body);
+        }
+        if (path.startsWith('/returns/')) {
+            const id = Number(path.split('/')[2]);
+            return mockStore.update(STORAGE_KEYS.RETURNS, id, { status: 'COMPLETED', ...body });
+        }
     }
-     if (endpoint.startsWith('/returns/')) {
-         const id = Number(endpoint.split('/')[2]);
-         return mockStore.update(STORAGE_KEYS.RETURNS, id, { status: 'COMPLETED', ...body });
-     }
 
     if (endpoint === '/loans') {
         if (method === 'GET') return mockStore.get(STORAGE_KEYS.LOANS);
@@ -330,9 +433,51 @@ export interface PaginatedResponse<T> {
 export const api = {
     // Companies
     getCompanies: () => request('/companies'),
-    createCompany: (data: Partial<Company>) => request('/companies', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
-    updateCompany: (id: number, data: Partial<Company>) => request(`/companies/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
+    // 创建合作伙伴 - Requirements: 2.1, 2.3
+    // 当 type_code='TERMINAL_CUSTOMER' 时，需要传递 linked_customer_ids 和 primary_customer_id
+    createCompany: (data: CompanyInput) => request('/companies', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
+    // 更新合作伙伴 - Requirements: 2.1, 2.3
+    // 当 type_code='TERMINAL_CUSTOMER' 时，需要传递 linked_customer_ids 和 primary_customer_id
+    updateCompany: (id: number, data: CompanyInput) => request(`/companies/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
     deleteCompany: (id: number) => request(`/companies/${id}`, { method: 'DELETE' }),
+
+    // Terminal customers
+    getTerminalCustomers: (companyId: number) =>
+        request(`/companies/${companyId}/terminal-customers`) as Promise<TerminalCustomer[]>,
+    createTerminalCustomer: (companyId: number, data: Partial<TerminalCustomer> & { name: string }) =>
+        request(`/companies/${companyId}/terminal-customers`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data),
+        }) as Promise<{ id: number }>,
+    updateTerminalCustomer: (companyId: number, terminalId: number, data: Partial<TerminalCustomer>) =>
+        request(`/companies/${companyId}/terminal-customers/${terminalId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data),
+        }) as Promise<{ success: boolean }>,
+    deleteTerminalCustomer: (companyId: number, terminalId: number) =>
+        request(`/companies/${companyId}/terminal-customers/${terminalId}`, { method: 'DELETE' }) as Promise<{ success: boolean }>,
+    
+    // 客户关联终端客户 API - Requirements: 5.3, 5.4
+    // 获取所有终端客户列表（用于关联选择器）
+    getAllTerminalCustomers: () =>
+        request('/terminal-customers') as Promise<TerminalCustomer[]>,
+    // 终端客户业务统计 - Requirements: 7.1, 7.2, 7.3, 7.4
+    getTerminalCustomerStats: (terminalCustomerId: number) =>
+        request(`/terminal-customers/${terminalCustomerId}/stats`) as Promise<TerminalCustomerStats>,
+    // 关联终端客户到客户
+    linkTerminalCustomer: (customerId: number, terminalCustomerId: number) =>
+        request(`/customers/${customerId}/link-terminal-customer`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ terminal_customer_id: terminalCustomerId }),
+        }) as Promise<{ success: boolean; is_primary: boolean }>,
+    // 解除客户与终端客户的关联
+    unlinkTerminalCustomer: (customerId: number, terminalCustomerId: number) =>
+        request(`/customers/${customerId}/unlink-terminal-customer/${terminalCustomerId}`, {
+            method: 'DELETE',
+        }) as Promise<{ success: boolean }>,
 
     // Products
     getProducts: () => request('/products'),
@@ -375,12 +520,55 @@ export const api = {
     // Inventory & Stats
     getInventory: () => request('/inventory'),
     getMovements: () => request('/movements'),
+
+    // Customer + terminal customer inventory
+    getCustomerTerminalConsumableInventory: (params: { companyId: number; terminalCustomerId: number; productModelId?: number }) => {
+        const qs = new URLSearchParams();
+        qs.append('companyId', String(params.companyId));
+        qs.append('terminalCustomerId', String(params.terminalCustomerId));
+        if (params.productModelId) qs.append('productModelId', String(params.productModelId));
+        return request(`/customer-terminal-consumables/inventory?${qs.toString()}`) as Promise<any[]>;
+    },
+    getCustomerTerminalConsumableMovements: (params: { companyId: number; terminalCustomerId: number; productModelId?: number; from?: string; to?: string }) => {
+        const qs = new URLSearchParams();
+        qs.append('companyId', String(params.companyId));
+        qs.append('terminalCustomerId', String(params.terminalCustomerId));
+        if (params.productModelId) qs.append('productModelId', String(params.productModelId));
+        if (params.from) qs.append('from', params.from);
+        if (params.to) qs.append('to', params.to);
+        return request(`/customer-terminal-consumables/movements?${qs.toString()}`) as Promise<any[]>;
+    },
+    getCustomerTerminalWarrantyStatus: (params: { companyId: number; terminalCustomerId: number }) => {
+        const qs = new URLSearchParams();
+        qs.append('companyId', String(params.companyId));
+        qs.append('terminalCustomerId', String(params.terminalCustomerId));
+        return request(`/customer-terminal-warranty/status?${qs.toString()}`) as Promise<{ today: string; data: any[] }>;
+    },
     getStats: () => request('/stats'),
     getStockDocuments: (contractId: number, contractType: 'PURCHASE' | 'SALES') => {
         const qs = new URLSearchParams();
         qs.append('contractId', contractId.toString());
         qs.append('contractType', contractType);
         return request(`/stock-documents?${qs.toString()}`) as Promise<StockDocument[]>;
+    },
+    // 全局查询出入库单据（支持方向/业务类型筛选）
+    getStockDocumentsByFilters: (filters: {
+        contractId?: number;
+        contractType?: 'PURCHASE' | 'SALES';
+        direction?: 'IN' | 'OUT';
+        businessType?: string;
+        companyId?: number;
+        terminalCustomerId?: number;
+    }) => {
+        const qs = new URLSearchParams();
+        if (filters.contractId) qs.append('contractId', filters.contractId.toString());
+        if (filters.contractType) qs.append('contractType', filters.contractType);
+        if (filters.companyId) qs.append('companyId', String(filters.companyId));
+        if (filters.terminalCustomerId) qs.append('terminalCustomerId', String(filters.terminalCustomerId));
+        if (filters.direction) qs.append('direction', filters.direction);
+        if (filters.businessType) qs.append('businessType', filters.businessType);
+        const queryString = qs.toString();
+        return request(`/stock-documents${queryString ? '?' + queryString : ''}`) as Promise<StockDocument[]>;
     },
     getStockDocumentDetail: (docId: number) =>
         request(`/stock-documents/${docId}`) as Promise<StockDocumentDetail>,
@@ -411,6 +599,8 @@ export const api = {
     updateRepairStatus: (id: number, status: string, technician?: string) => request(`/repairs/${id}/status`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ status, technician }) }),
     
     getReturnOrders: () => request('/returns'),
+    getReturnOrdersBySalesContract: (salesContractId: number) =>
+        request(`/returns?sales_contract_id=${salesContractId}`) as Promise<ReturnOrder[]>,
     createReturnOrder: (data: any) => request('/returns', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
     processReturn: (id: number, data: any) => request(`/returns/${id}/process`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
     
@@ -550,4 +740,73 @@ export const api = {
     // 获取设备维修历史
     getDeviceRepairHistory: (sn: string) => 
         request(`/devices/${encodeURIComponent(sn)}/repairs`) as Promise<DeviceRepairHistory>,
+
+    // ============================================
+    // 出借合同 API
+    // Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 6.1
+    // ============================================
+    
+    // 获取出借合同列表
+    getLoanContracts: () => 
+        request('/loan-contracts') as Promise<LoanContract[]>,
+    
+    // 创建出借合同
+    createLoanContract: (data: {
+        customer_id: number;
+        terminal_customer_id: number;
+        start_date: string;
+        end_date: string;
+        deposit_amount?: number;
+        terms?: string;
+        remarks?: string;
+        custom_fields?: Record<string, any>;
+    }) => 
+        request('/loan-contracts', { 
+            method: 'POST', 
+            headers: {'Content-Type': 'application/json'}, 
+            body: JSON.stringify(data) 
+        }) as Promise<{ id: number; contract_no: string }>,
+    
+    // 获取出借合同详情（含关联借出单）
+    getLoanContractDetail: (id: number) => 
+        request(`/loan-contracts/${id}`) as Promise<LoanContract & { loan_orders: LoanOrder[] }>,
+    
+    // 更新出借合同状态
+    updateLoanContractStatus: (id: number, status: LoanContractStatus) => 
+        request(`/loan-contracts/${id}/status`, { 
+            method: 'PUT', 
+            headers: {'Content-Type': 'application/json'}, 
+            body: JSON.stringify({ status }) 
+        }) as Promise<{ success: boolean }>,
+    
+    // 记录押金收取/退还
+    recordDeposit: (contractId: number, data: {
+        type: DepositRecordType;
+        amount: number;
+        payment_method: string;
+        remarks?: string;
+    }) => 
+        request(`/loan-contracts/${contractId}/deposit`, { 
+            method: 'POST', 
+            headers: {'Content-Type': 'application/json'}, 
+            body: JSON.stringify(data) 
+        }) as Promise<{ id: number }>,
+    
+    // 获取押金记录列表
+    getDepositRecords: (contractId: number) => 
+        request(`/loan-contracts/${contractId}/deposits`) as Promise<DepositRecord[]>,
+
+    // ============================================
+    // 退货合同关联 API
+    // Requirements: 1.1, 1.2
+    // ============================================
+    
+    // 获取客户的销售合同列表（用于退货关联）
+    getCustomerSalesContracts: (customerId: number) => 
+        request(`/customers/${customerId}/sales-contracts`) as Promise<SalesContract[]>,
+    
+    // 获取销售合同明细行（用于退货关联）
+    // 注意：此方法与 getSalesContractLines 功能相同，但语义更明确用于退货场景
+    getContractLinesForReturn: (contractId: number) => 
+        request(`/sales-contracts/${contractId}/lines`) as Promise<SalesContractLine[]>,
 };

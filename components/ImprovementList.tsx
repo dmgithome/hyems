@@ -1,7 +1,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
-import { ImprovementSuggestion, ProductModel, Company, EnumItem } from '../types';
+import { ImprovementSuggestion, ProductModel, Company, EnumItem, TerminalCustomer } from '../types';
 import { Lightbulb, Plus, MessageSquare } from 'lucide-react';
 import { Modal } from './Modal';
 import { getColorMap } from './colorUtils';
@@ -10,12 +10,15 @@ export const ImprovementList: React.FC = () => {
     const [list, setList] = useState<ImprovementSuggestion[]>([]);
     const [products, setProducts] = useState<ProductModel[]>([]);
     const [customers, setCustomers] = useState<Company[]>([]);
+    const [terminalCustomers, setTerminalCustomers] = useState<TerminalCustomer[]>([]);
+    const [terminalCustomersLoading, setTerminalCustomersLoading] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
     const [isModalOpen, setIsModalOpen] = useState(false);
     
     const [form, setForm] = useState({
         product_model_id: 0,
         customer_id: 0,
+        terminal_customer_id: 0,
         reporter: '',
         defect_desc: '',
         suggestion: ''
@@ -29,7 +32,7 @@ export const ImprovementList: React.FC = () => {
         Promise.all([api.getImprovements(), api.getProducts(), api.getCompanies()]).then(([l, p, c]) => {
             setList(l);
             setProducts(p);
-            setCustomers(c.filter(co => co.company_type_name === 'CUSTOMER'));
+            setCustomers(c.filter(co => co.type_code === 'CUSTOMER'));
             setIsLoading(false);
         });
     };
@@ -55,12 +58,33 @@ export const ImprovementList: React.FC = () => {
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         try {
+            if (!form.customer_id) {
+                alert('请选择客户');
+                return;
+            }
+            if (!form.terminal_customer_id) {
+                alert('请选择终端客户');
+                return;
+            }
             await api.createImprovement(form);
             setIsModalOpen(false);
-            setForm({ product_model_id: 0, customer_id: 0, reporter: '', defect_desc: '', suggestion: '' });
+            setForm({ product_model_id: 0, customer_id: 0, terminal_customer_id: 0, reporter: '', defect_desc: '', suggestion: '' });
             loadData();
         } catch (e) { alert("Error"); }
     };
+
+    useEffect(() => {
+        if (!isModalOpen) return;
+        if (!form.customer_id) {
+            setTerminalCustomers([]);
+            return;
+        }
+        setTerminalCustomersLoading(true);
+        api.getTerminalCustomers(form.customer_id)
+          .then(list => setTerminalCustomers(list))
+          .catch(() => setTerminalCustomers([]))
+          .finally(() => setTerminalCustomersLoading(false));
+    }, [isModalOpen, form.customer_id]);
 
     return (
         <div className="space-y-6">
@@ -123,9 +147,24 @@ export const ImprovementList: React.FC = () => {
                     </div>
                     <div>
                         <label className="block text-sm font-medium text-slate-700 mb-1">提出客户</label>
-                        <select required className="w-full px-3 py-2 border rounded-lg bg-white text-slate-900" value={form.customer_id} onChange={e => setForm({...form, customer_id: Number(e.target.value)})}>
+                        <select required className="w-full px-3 py-2 border rounded-lg bg-white text-slate-900" value={form.customer_id} onChange={e => setForm({...form, customer_id: Number(e.target.value), terminal_customer_id: 0})}>
                             <option value={0}>选择客户...</option>
                             {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        </select>
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
+                        <select
+                            required
+                            className="w-full px-3 py-2 border rounded-lg bg-white text-slate-900"
+                            value={form.terminal_customer_id}
+                            disabled={!form.customer_id || terminalCustomersLoading}
+                            onChange={e => setForm({ ...form, terminal_customer_id: Number(e.target.value) })}
+                        >
+                            <option value={0} disabled>
+                                {terminalCustomersLoading ? '加载中...' : (form.customer_id ? '选择终端客户...' : '请先选择客户')}
+                            </option>
+                            {terminalCustomers.map(tc => <option key={tc.id} value={tc.id}>{tc.name}</option>)}
                         </select>
                     </div>
                     <div>

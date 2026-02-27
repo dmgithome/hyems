@@ -75,6 +75,13 @@ describe('Contracts API (E2E)', () => {
         type_code: 'CUSTOMER',
       }),
     });
+
+    const terminal = await apiFetch<{ id: number }>(`/companies/${customer.id}/terminal-customers`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name: '终端客户A-1',
+      }),
+    });
     const product = await apiFetch<{ id: number }>('/products', {
       method: 'POST',
       body: JSON.stringify({
@@ -126,6 +133,7 @@ describe('Contracts API (E2E)', () => {
       body: JSON.stringify({
         contract_no: `SO-IT-${randomUUID().slice(0, 8)}`,
         customer_id: customer.id,
+        terminal_customer_id: terminal.id,
         project_name: '测试项目-1',
         total_amount: 100,
         signed_date: today,
@@ -189,6 +197,23 @@ describe('Contracts API (E2E)', () => {
     const allSns: string[] = (docDetail.lines || []).flatMap((l: any) => l.serial_numbers || []);
     expect(allSns).toContain(outboundSn);
 
+    // 6.1) Stock documents filter API (for independent inbound/outbound modules)
+    const inboundDocs = await apiFetch<any[]>(`/stock-documents?direction=IN&businessType=PURCHASE_IN`);
+    expect(inboundDocs.length).toBeGreaterThanOrEqual(1);
+    expect(inboundDocs[0].direction).toBe('IN');
+    expect(inboundDocs[0].business_type).toBe('PURCHASE_IN');
+
+    // 6.2) Filter by customer + terminal customer
+    const outboundDocsByTerminal = await apiFetch<any[]>(
+      `/stock-documents?direction=OUT&businessType=SALES_OUT&companyId=${customer.id}&terminalCustomerId=${terminal.id}`
+    );
+    expect(outboundDocsByTerminal.length).toBeGreaterThanOrEqual(1);
+
+    const outboundDocs = await apiFetch<any[]>(`/stock-documents?direction=OUT&businessType=SALES_OUT`);
+    expect(outboundDocs.length).toBeGreaterThanOrEqual(1);
+    expect(outboundDocs[0].direction).toBe('OUT');
+    expect(outboundDocs[0].business_type).toBe('SALES_OUT');
+
     // 7) Operation logs include receipt + invoice
     const logsRes = await apiFetch<{ data: any[]; total: number }>(`/operation-logs?entityType=SALES_CONTRACT&entityId=${sales.id}&limit=50&offset=0`);
     const actions = new Set((logsRes.data || []).map(l => l.action));
@@ -196,4 +221,3 @@ describe('Contracts API (E2E)', () => {
     expect(actions.has('INVOICE_OUT')).toBe(true);
   });
 });
-

@@ -10,11 +10,14 @@ import { ContractList } from './components/ContractList';
 import { RepairList } from './components/RepairList';
 import { ReturnList } from './components/ReturnList';
 import { LoanList } from './components/LoanList';
+import { LoanContractList } from './components/LoanContractList';
 import { ProductList } from './components/ProductList';
 import { EnumList } from './components/EnumList';
 import { OneTimePurchaseList } from './components/OneTimePurchaseList';
 import { ImprovementList } from './components/ImprovementList';
 import { CustomFieldManager } from './components/CustomFieldManager';
+import { PurchaseInboundList } from './components/PurchaseInboundList';
+import { SalesOutboundList } from './components/SalesOutboundList';
 
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -23,9 +26,9 @@ const App: React.FC = () => {
   const handleDashboardNavigate = (tab: string, params?: any) => {
     // 根据目标 tab 切换视图
     if (tab === 'purchase-contracts' || tab === 'sales-contracts') {
-      setActiveTab('contracts');
+      setActiveTab(tab);
       // 可以通过 URL 参数或状态管理传递筛选条件
-      // 这里简化处理，直接切换到合同页面
+      // 这里简化处理，直接切换到对应合同页面
     } else {
       setActiveTab(tab);
     }
@@ -35,12 +38,16 @@ const App: React.FC = () => {
     switch (activeTab) {
       case 'dashboard': return <Dashboard onNavigate={handleDashboardNavigate} />;
       case 'inventory': return <InventoryTable />;
+      case 'purchase-inbounds': return <PurchaseInboundList />;
+      case 'sales-outbounds': return <SalesOutboundList />;
       case 'devices': return <DeviceList />;
       case 'movements': return <StockMovementList />;
       case 'partners': return <CompanyList />;
-      case 'contracts': return <ContractManager />;
+      case 'purchase-contracts': return <ContractList type="purchase" />;
+      case 'sales-contracts': return <ContractList type="sales" />;
       case 'repairs': return <RepairList />;
       case 'returns': return <ReturnList />;
+      case 'loan-contracts': return <LoanContractList />;
       case 'loans': return <LoanList />;
       case 'onetime': return <OneTimePurchaseList />;
       case 'improvements': return <ImprovementList />;
@@ -66,31 +73,5 @@ const App: React.FC = () => {
     </>
   );
 };
-
-const ContractManager = () => {
-    const [type, setType] = useState<'purchase' | 'sales'>('purchase');
-    
-    return (
-        <div className="h-full flex flex-col space-y-6">
-            <div className="flex justify-between items-end border-b border-slate-200">
-                <div className="flex gap-6">
-                    <button 
-                        onClick={() => setType('purchase')}
-                        className={`pb-3 text-sm font-medium transition-colors border-b-2 ${type === 'purchase' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
-                    >
-                        采购合同
-                    </button>
-                    <button 
-                        onClick={() => setType('sales')}
-                        className={`pb-3 text-sm font-medium transition-colors border-b-2 ${type === 'sales' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
-                    >
-                        销售合同
-                    </button>
-                </div>
-            </div>
-            <ContractList type={type} />
-        </div>
-    )
-}
 
 export default App;

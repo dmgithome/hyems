@@ -5,7 +5,7 @@ import {
   PieChart, Pie, Cell, Legend
 } from 'recharts';
 import { ArrowUpRight, ArrowDownRight, Package, AlertTriangle, RefreshCcw, Briefcase, 
-  ShoppingCart, TrendingUp, Clock, Wrench } from 'lucide-react';
+  ShoppingCart, TrendingUp, Clock, Wrench, RotateCcw, FileText } from 'lucide-react';
 import { api } from '../services/api';
 import { DashboardStats, DashboardEnhancedStats } from '../types';
 
@@ -46,6 +46,14 @@ const REPAIR_CATEGORY_LABELS: Record<string, string> = {
   'SOFTWARE': '软件问题',
   'HUMAN_DAMAGE': '人为损坏',
   'OTHER': '其他'
+};
+
+// 退货类型颜色映射
+const RETURN_TYPE_COLORS: Record<string, string> = {
+  'REFUND': '#f97316',      // 橙色 - 退款
+  'REPLACEMENT': '#3b82f6', // 蓝色 - 换货补发
+  '退款': '#f97316',
+  '换货补发': '#3b82f6'
 };
 
 export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => void }> = ({ onNavigate }) => {
@@ -224,6 +232,161 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
           </div>
         </div>
       </div>
+
+      {/* 退货和借出统计概览 - Requirements: 7.1, 7.2, 7.3 */}
+      {enhancedStats && (enhancedStats.returnStats || enhancedStats.loanStats) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* 退货统计 - Requirements: 7.1, 7.2 */}
+          {enhancedStats.returnStats && (
+            <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+              <div className="flex items-center gap-3 mb-4">
+                <div className="p-2 rounded-lg bg-purple-100">
+                  <RotateCcw size={20} className="text-purple-600" />
+                </div>
+                <h3 className="text-lg font-bold text-slate-900">退货统计</h3>
+              </div>
+              <div className="grid grid-cols-3 gap-4 mb-4">
+                <div 
+                  className="text-center p-3 bg-slate-50 rounded-lg cursor-pointer hover:bg-slate-100 transition-colors"
+                  onClick={() => onNavigate?.('returns', { filter: 'pending' })}
+                >
+                  <div className="text-2xl font-bold text-purple-600">{enhancedStats.returnStats.pendingCount}</div>
+                  <div className="text-xs text-slate-500 mt-1">待处理退货</div>
+                </div>
+                {enhancedStats.returnStats.byType.map((item, index) => (
+                  <div 
+                    key={index}
+                    className="text-center p-3 bg-slate-50 rounded-lg cursor-pointer hover:bg-slate-100 transition-colors"
+                    onClick={() => onNavigate?.('returns', { filter: item.type.toLowerCase() })}
+                  >
+                    <div className="text-2xl font-bold" style={{ color: RETURN_TYPE_COLORS[item.type] || '#6b7280' }}>
+                      {item.count}
+                    </div>
+                    <div className="text-xs text-slate-500 mt-1">{item.type_label}</div>
+                  </div>
+                ))}
+              </div>
+              {/* 退货类型分布饼图 */}
+              {enhancedStats.returnStats.byType.length > 0 && (
+                <div className="w-full" style={{ height: 180 }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={enhancedStats.returnStats.byType.map(item => ({
+                          ...item,
+                          name: item.type_label
+                        }))}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={40}
+                        outerRadius={70}
+                        paddingAngle={2}
+                        dataKey="count"
+                        nameKey="name"
+                        label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                        labelLine={false}
+                      >
+                        {enhancedStats.returnStats.byType.map((entry, index) => (
+                          <Cell 
+                            key={`cell-${index}`} 
+                            fill={RETURN_TYPE_COLORS[entry.type] || '#6b7280'} 
+                          />
+                        ))}
+                      </Pie>
+                      <Tooltip 
+                        formatter={(value: number, name: string, props: any) => {
+                          const item = props.payload;
+                          if (item.type === 'REFUND' && item.total_amount > 0) {
+                            return [`${value} 件 (¥${item.total_amount.toLocaleString()})`, '数量'];
+                          }
+                          return [`${value} 件`, '数量'];
+                        }}
+                        contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                      />
+                      <Legend />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 借出统计 - Requirements: 7.3 */}
+          {enhancedStats.loanStats && (
+            <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+              <div className="flex items-center gap-3 mb-4">
+                <div className="p-2 rounded-lg bg-indigo-100">
+                  <FileText size={20} className="text-indigo-600" />
+                </div>
+                <h3 className="text-lg font-bold text-slate-900">借出统计</h3>
+              </div>
+              <div className="grid grid-cols-3 gap-4 mb-4">
+                <div 
+                  className="text-center p-3 bg-slate-50 rounded-lg cursor-pointer hover:bg-slate-100 transition-colors"
+                  onClick={() => onNavigate?.('loans', { filter: 'active' })}
+                >
+                  <div className="text-2xl font-bold text-indigo-600">{enhancedStats.loanStats.activeCount}</div>
+                  <div className="text-xs text-slate-500 mt-1">当前借出</div>
+                </div>
+                <div 
+                  className="text-center p-3 bg-slate-50 rounded-lg cursor-pointer hover:bg-slate-100 transition-colors"
+                  onClick={() => onNavigate?.('loans', { filter: 'overdue' })}
+                >
+                  <div className="text-2xl font-bold text-red-600">{enhancedStats.loanStats.overdueCount}</div>
+                  <div className="text-xs text-slate-500 mt-1">逾期借出</div>
+                </div>
+                <div 
+                  className="text-center p-3 bg-slate-50 rounded-lg cursor-pointer hover:bg-slate-100 transition-colors"
+                  onClick={() => onNavigate?.('loan-contracts', { filter: 'expiring' })}
+                >
+                  <div className="text-2xl font-bold text-amber-600">{enhancedStats.loanStats.expiringContracts.length}</div>
+                  <div className="text-xs text-slate-500 mt-1">即将到期合同</div>
+                </div>
+              </div>
+              {/* 即将到期的出借合同列表 */}
+              {enhancedStats.loanStats.expiringContracts.length > 0 && (
+                <div className="mt-4">
+                  <div className="text-sm font-medium text-slate-600 mb-2">即将到期的出借合同（7天内）</div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200">
+                          <th className="text-left py-2 px-2 font-medium text-slate-600">合同编号</th>
+                          <th className="text-left py-2 px-2 font-medium text-slate-600">客户</th>
+                          <th className="text-left py-2 px-2 font-medium text-slate-600">到期日</th>
+                          <th className="text-left py-2 px-2 font-medium text-slate-600">剩余</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {enhancedStats.loanStats.expiringContracts.slice(0, 5).map((item, index) => (
+                          <tr 
+                            key={index} 
+                            className="border-b border-slate-100 hover:bg-slate-50 cursor-pointer"
+                            onClick={() => onNavigate?.('loan-contracts', { contractId: item.contract_id })}
+                          >
+                            <td className="py-2 px-2 text-blue-600">{item.contract_no}</td>
+                            <td className="py-2 px-2">{item.customer_name}</td>
+                            <td className="py-2 px-2">{item.end_date}</td>
+                            <td className="py-2 px-2">
+                              <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
+                                item.days_remaining <= 3 
+                                  ? 'bg-red-100 text-red-700' 
+                                  : 'bg-amber-100 text-amber-700'
+                              }`}>
+                                {item.days_remaining}天
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 维保预警列表 - Requirements: 7.3, 7.5 */}
       {enhancedStats && enhancedStats.warrantyExpiring.length > 0 && (

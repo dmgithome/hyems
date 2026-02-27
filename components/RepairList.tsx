@@ -1,15 +1,17 @@
 
 import React, { useEffect, useState, useMemo } from 'react';
 import { api, generateCode } from '../services/api';
-import { RepairTicket, Company, EnumItem, RepairCategory, SortState } from '../types';
+import { RepairTicketExtended, Company, EnumItem, RepairCategory, SortState, TerminalCustomer } from '../types';
 import { Search, PenTool, Wrench, Clock, CheckCircle, AlertCircle, PlayCircle, FileCheck, Lock, Filter, HardDrive, Code, UserX, HelpCircle } from 'lucide-react';
 import { Modal } from './Modal';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
 import { DynamicFilterPanel } from './DynamicFilterPanel';
 import { RepairDetailModal } from './RepairDetailModal';
+import { RepairLogsModal } from './RepairLogsModal';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
 import { getColorMap } from './colorUtils';
+import { toast } from 'sonner';
 
 // 问题分类映射
 const PROBLEM_CATEGORY_MAP: Record<RepairCategory, { label: string; icon: React.ElementType; color: string }> = {
@@ -20,8 +22,10 @@ const PROBLEM_CATEGORY_MAP: Record<RepairCategory, { label: string; icon: React.
 };
 
 export const RepairList: React.FC = () => {
-  const [tickets, setTickets] = useState<RepairTicket[]>([]);
+  const [tickets, setTickets] = useState<RepairTicketExtended[]>([]);
   const [customers, setCustomers] = useState<Company[]>([]);
+  const [terminalCustomers, setTerminalCustomers] = useState<TerminalCustomer[]>([]);
+  const [terminalCustomersLoading, setTerminalCustomersLoading] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   // 问题分类筛选
@@ -41,14 +45,17 @@ export const RepairList: React.FC = () => {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [processModalOpen, setProcessModalOpen] = useState(false);
   const [detailModalOpen, setDetailModalOpen] = useState(false);
-  const [selectedTicket, setSelectedTicket] = useState<RepairTicket | null>(null);
+  const [logsModalOpen, setLogsModalOpen] = useState(false);
+  const [selectedTicket, setSelectedTicket] = useState<RepairTicketExtended | null>(null);
 
   // New Ticket Form
   const [newTicket, setNewTicket] = useState({
       ticket_no: '',
       deviceSn: '',
       customerId: 0,
+      terminalCustomerId: 0,
       issue: '',
+      problem_category: '' as RepairCategory | '',
       custom_fields: {} as Record<string, any>
   });
 
@@ -138,19 +145,47 @@ export const RepairList: React.FC = () => {
   const openCreate = () => {
       setNewTicket({
           ticket_no: generateCode('WX'),
-          deviceSn: '', customerId: 0, issue: '', custom_fields: {}
+          deviceSn: '', customerId: 0, terminalCustomerId: 0, issue: '', problem_category: '', custom_fields: {}
       });
       setCreateModalOpen(true);
   };
 
+  useEffect(() => {
+    if (!createModalOpen) return;
+    if (!newTicket.customerId) {
+      setTerminalCustomers([]);
+      return;
+    }
+    setTerminalCustomersLoading(true);
+    api.getTerminalCustomers(newTicket.customerId)
+      .then(list => setTerminalCustomers(list))
+      .catch(() => setTerminalCustomers([]))
+      .finally(() => setTerminalCustomersLoading(false));
+  }, [createModalOpen, newTicket.customerId]);
+
   const handleCreateTicket = async (e: React.FormEvent) => {
       e.preventDefault();
+
+      if (!newTicket.problem_category) {
+          toast.error('请选择问题分类');
+          return;
+      }
+
       try {
+          if (!newTicket.customerId) {
+              toast.error('请选择客户');
+              return;
+          }
+          if (!newTicket.terminalCustomerId) {
+              toast.error('请选择终端客户');
+              return;
+          }
           await api.createRepair(newTicket);
           setCreateModalOpen(false);
           loadData();
-      } catch (e) {
-          alert("创建失败，请确认 SN 是否正确。");
+          toast.success('创建成功');
+      } catch (e: any) {
+          toast.error(e?.message || '创建失败');
       }
   };
 
@@ -160,19 +195,24 @@ export const RepairList: React.FC = () => {
           await api.updateRepairStatus(selectedTicket.id, status, status === '维修中' ? 'CurrentUser' : undefined);
           setProcessModalOpen(false);
           loadData();
-      } catch (e) {
-          alert("状态更新失败");
+      } catch (e: any) {
+          toast.error(e?.message || '状态更新失败');
       }
   };
 
-  const openProcessModal = (ticket: RepairTicket) => {
+  const openProcessModal = (ticket: RepairTicketExtended) => {
       setSelectedTicket(ticket);
       setProcessModalOpen(true);
   };
 
-  const openDetailModal = (ticket: RepairTicket) => {
+  const openDetailModal = (ticket: RepairTicketExtended) => {
       setSelectedTicket(ticket);
       setDetailModalOpen(true);
+  };
+
+  const openLogsModal = (ticket: RepairTicketExtended) => {
+      setSelectedTicket(ticket);
+      setLogsModalOpen(true);
   };
 
 	  const getStatusStyle = (statusName?: string, statusId?: string) => {
@@ -287,7 +327,7 @@ export const RepairList: React.FC = () => {
               <th className="px-6 py-4">设备信息</th>
               <th className="px-6 py-4">问题分类</th>
               <th className="px-6 py-4">故障描述</th>
-              <th className="px-6 py-4">客户/报修人</th>
+              <th className="px-6 py-4">客户/终端客户</th>
               <th className="px-6 py-4">当前状态</th>
               <th className="px-6 py-4">技术员</th>
               {/* 动态列表头 - Requirements: 1.2, 1.4, 3.2 */}
@@ -334,7 +374,10 @@ export const RepairList: React.FC = () => {
                       {item.issue_description}
                     </td>
                     <td className="px-6 py-4 text-slate-700">
-                      {item.customer_name || 'N/A'}
+                      <div className="flex flex-col">
+                        <span>{item.customer_name || 'N/A'}</span>
+                        <span className="text-xs text-slate-500">{(item as any).terminal_customer_name || '-'}</span>
+                      </div>
                     </td>
 	                    <td className="px-6 py-4">
 	                      <span
@@ -359,18 +402,26 @@ export const RepairList: React.FC = () => {
                         />
                       </td>
                     ))}
-                    <td className="px-6 py-4 text-right">
-                        <button 
-                            onClick={() => openDetailModal(item)}
-                            className="text-blue-600 hover:text-blue-800 font-medium text-xs border border-blue-200 px-2 py-1 rounded bg-blue-50 hover:bg-blue-100"
-                        >
-                            详情/处理
-                        </button>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
+					<td className="px-6 py-4 text-right">
+						<div className="flex items-center justify-end gap-2">
+							<button 
+								onClick={() => openDetailModal(item)}
+								className="text-blue-600 hover:text-blue-800 font-medium text-xs border border-blue-200 px-2 py-1 rounded bg-blue-50 hover:bg-blue-100"
+							>
+								处理
+							</button>
+							<button 
+								onClick={() => openLogsModal(item)}
+								className="text-slate-700 hover:text-slate-900 font-medium text-xs border border-slate-200 px-2 py-1 rounded bg-white hover:bg-slate-50"
+							>
+								记录
+							</button>
+						</div>
+					</td>
+				</tr>
+				);
+			})
+		)}
             </tbody>
           </table>
         </div>
@@ -407,11 +458,44 @@ export const RepairList: React.FC = () => {
                 <select 
                     required
                     value={newTicket.customerId}
-                    onChange={e => setNewTicket({...newTicket, customerId: Number(e.target.value)})}
+                    onChange={e => setNewTicket({...newTicket, customerId: Number(e.target.value), terminalCustomerId: 0})}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
                 >
                     <option value={0} disabled>选择客户...</option>
                     {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+            </div>
+
+            <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
+                <select
+                    required
+                    value={newTicket.terminalCustomerId}
+                    disabled={!newTicket.customerId || terminalCustomersLoading}
+                    onChange={e => setNewTicket({ ...newTicket, terminalCustomerId: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                >
+                    <option value={0} disabled>
+                        {terminalCustomersLoading ? '加载中...' : (newTicket.customerId ? '选择终端客户...' : '请先选择客户')}
+                    </option>
+                    {terminalCustomers.map(tc => <option key={tc.id} value={tc.id}>{tc.name}</option>)}
+                </select>
+            </div>
+            <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                  <span className="text-red-500">*</span> 问题分类
+                </label>
+                <select
+                    required
+                    value={newTicket.problem_category}
+                    onChange={e => setNewTicket({ ...newTicket, problem_category: e.target.value as RepairCategory })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                >
+                    <option value="" disabled>选择问题分类...</option>
+                    <option value="HARDWARE">硬件故障</option>
+                    <option value="SOFTWARE">软件问题</option>
+                    <option value="HUMAN_DAMAGE">人为损坏</option>
+                    <option value="OTHER">其他</option>
                 </select>
             </div>
             <div>
@@ -507,6 +591,13 @@ export const RepairList: React.FC = () => {
         onClose={() => setDetailModalOpen(false)}
         ticket={selectedTicket}
         onUpdate={loadData}
+      />
+
+      {/* Repair Logs Modal - 操作记录独立展示 */}
+      <RepairLogsModal
+        isOpen={logsModalOpen}
+        onClose={() => setLogsModalOpen(false)}
+        ticket={selectedTicket}
       />
     </div>
   );

@@ -96,13 +96,42 @@ const initSchema = () => {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             company_type_name TEXT,
-            type_code TEXT, 
+            type_code TEXT,
             contact_name TEXT,
             contact_phone TEXT,
             unified_social_credit_code TEXT,
             invoice_info TEXT,
             payment_info TEXT,
-            custom_fields TEXT
+            custom_fields TEXT,
+            address TEXT,
+            notes TEXT,
+            created_at TEXT
+        );
+
+        -- Terminal customers (customer sub-entity)
+        CREATE TABLE IF NOT EXISTS terminal_customers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            contact_name TEXT,
+            contact_phone TEXT,
+            address TEXT,
+            notes TEXT,
+            created_at TEXT,
+            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+        );
+
+        -- Terminal customer links (终端客户与客户的多对多关联表)
+        -- Requirements: 2.3
+        CREATE TABLE IF NOT EXISTS terminal_customer_links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            terminal_customer_id INTEGER NOT NULL,
+            customer_id INTEGER NOT NULL,
+            is_primary INTEGER DEFAULT 0,
+            created_at TEXT,
+            FOREIGN KEY (terminal_customer_id) REFERENCES companies(id) ON DELETE CASCADE,
+            FOREIGN KEY (customer_id) REFERENCES companies(id) ON DELETE CASCADE,
+            UNIQUE(terminal_customer_id, customer_id)
         );
 
         CREATE TABLE IF NOT EXISTS products (
@@ -121,6 +150,19 @@ const initSchema = () => {
 
     // MIGRATION: Add standard_price if missing
     try { db.prepare("ALTER TABLE products ADD COLUMN standard_price REAL DEFAULT 0").run(); } catch(e) {}
+
+    // MIGRATION: Add address field to companies for terminal customers
+    // Requirements: 1.2 (终端客户地址字段)
+    try { db.prepare("ALTER TABLE companies ADD COLUMN address TEXT").run(); } catch(e) {}
+    // MIGRATION: Add notes field to companies
+    try { db.prepare("ALTER TABLE companies ADD COLUMN notes TEXT").run(); } catch(e) {}
+    // MIGRATION: Add created_at field to companies
+    try { db.prepare("ALTER TABLE companies ADD COLUMN created_at TEXT").run(); } catch(e) {}
+
+    // Create indexes for terminal_customer_links
+    // Requirements: 2.3
+    try { db.exec("CREATE INDEX IF NOT EXISTS idx_tcl_terminal ON terminal_customer_links(terminal_customer_id)"); } catch(e) {}
+    try { db.exec("CREATE INDEX IF NOT EXISTS idx_tcl_customer ON terminal_customer_links(customer_id)"); } catch(e) {}
 
     // 3. Contracts
     db.exec(`
@@ -145,7 +187,9 @@ const initSchema = () => {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             contract_no TEXT UNIQUE,
             customer_id INTEGER,
-            sign_company_name TEXT, 
+            terminal_customer_id INTEGER,
+            terminal_customer_name TEXT,
+            sign_company_name TEXT,
             project_name TEXT,
             total_amount REAL,
             signed_date TEXT,
@@ -176,7 +220,9 @@ const initSchema = () => {
         );
     `);
 
-    // MIGRATION: Add warranty dates to sales_contracts if missing
+    // MIGRATION: Add missing columns to sales_contracts
+    try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN terminal_customer_id INTEGER").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN terminal_customer_name TEXT").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN warranty_start_date TEXT").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN warranty_end_date TEXT").run(); } catch(e) {}
 
@@ -211,6 +257,13 @@ const initSchema = () => {
             movement_type_id TEXT,
             movement_type_name TEXT,
             quantity INTEGER,
+
+            -- Customer / terminal-customer dimensions
+            company_id INTEGER,
+            company_name TEXT,
+            terminal_customer_id INTEGER,
+            terminal_customer_name TEXT,
+
 	            contract_id INTEGER,
 	            contract_type TEXT,
 	            related_document_no TEXT, -- NEW
@@ -222,6 +275,13 @@ const initSchema = () => {
 	            doc_no TEXT UNIQUE,
 	            contract_id INTEGER,
 	            contract_type TEXT,
+
+	            -- Customer / terminal-customer dimensions
+	            company_id INTEGER,
+	            company_name TEXT,
+	            terminal_customer_id INTEGER,
+	            terminal_customer_name TEXT,
+
 	            direction TEXT,
 	            business_type TEXT,
 	            warehouse TEXT,
@@ -253,8 +313,20 @@ const initSchema = () => {
 
 	    // MIGRATION: Add new fields
 	    try { db.prepare("ALTER TABLE devices ADD COLUMN warranty_end_date TEXT").run(); } catch(e) {}
+
+	    // stock_movements: customer/terminal dimensions + traceability
+	    try { db.prepare("ALTER TABLE stock_movements ADD COLUMN company_id INTEGER").run(); } catch(e) {}
+	    try { db.prepare("ALTER TABLE stock_movements ADD COLUMN company_name TEXT").run(); } catch(e) {}
+	    try { db.prepare("ALTER TABLE stock_movements ADD COLUMN terminal_customer_id INTEGER").run(); } catch(e) {}
+	    try { db.prepare("ALTER TABLE stock_movements ADD COLUMN terminal_customer_name TEXT").run(); } catch(e) {}
 	    try { db.prepare("ALTER TABLE stock_movements ADD COLUMN related_document_no TEXT").run(); } catch(e) {}
 	    try { db.prepare("ALTER TABLE stock_movements ADD COLUMN operator TEXT").run(); } catch(e) {}
+
+	    // stock_documents: customer/terminal dimensions
+	    try { db.prepare("ALTER TABLE stock_documents ADD COLUMN company_id INTEGER").run(); } catch(e) {}
+	    try { db.prepare("ALTER TABLE stock_documents ADD COLUMN company_name TEXT").run(); } catch(e) {}
+	    try { db.prepare("ALTER TABLE stock_documents ADD COLUMN terminal_customer_id INTEGER").run(); } catch(e) {}
+	    try { db.prepare("ALTER TABLE stock_documents ADD COLUMN terminal_customer_name TEXT").run(); } catch(e) {}
 
     // 5. Service Modules
     db.exec(`
@@ -266,6 +338,8 @@ const initSchema = () => {
             product_name TEXT,
             customer_id INTEGER,
             customer_name TEXT,
+            terminal_customer_id INTEGER,
+            terminal_customer_name TEXT,
             issue_description TEXT,
             status_id TEXT,
             status_name TEXT,
@@ -285,6 +359,8 @@ const initSchema = () => {
             rma_no TEXT UNIQUE,
             customer_id INTEGER,
             customer_name TEXT,
+            terminal_customer_id INTEGER,
+            terminal_customer_name TEXT,
             device_sn TEXT,
             product_model_name TEXT,
             reason TEXT,
@@ -302,6 +378,8 @@ const initSchema = () => {
             loan_no TEXT UNIQUE,
             borrower_id INTEGER,
             borrower_name TEXT,
+            terminal_customer_id INTEGER,
+            terminal_customer_name TEXT,
             start_date TEXT,
             due_date TEXT,
             return_date TEXT,
@@ -334,6 +412,8 @@ const initSchema = () => {
             product_model_name TEXT,
             customer_id INTEGER,
             customer_name TEXT,
+            terminal_customer_id INTEGER,
+            terminal_customer_name TEXT,
             reporter TEXT,
             defect_desc TEXT,
             suggestion TEXT,
@@ -341,6 +421,16 @@ const initSchema = () => {
             created_at TEXT
         );
     `);
+
+    // MIGRATION: Service modules - add terminal customer columns
+    try { db.prepare("ALTER TABLE repair_tickets ADD COLUMN terminal_customer_id INTEGER").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE repair_tickets ADD COLUMN terminal_customer_name TEXT").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN terminal_customer_id INTEGER").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN terminal_customer_name TEXT").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE loan_orders ADD COLUMN terminal_customer_id INTEGER").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE loan_orders ADD COLUMN terminal_customer_name TEXT").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE improvement_suggestions ADD COLUMN terminal_customer_id INTEGER").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE improvement_suggestions ADD COLUMN terminal_customer_name TEXT").run(); } catch(e) {}
 
     // 6. Contract Lines (合同明细行)
     db.exec(`
@@ -465,6 +555,59 @@ const initSchema = () => {
     try { db.prepare("ALTER TABLE custom_field_definitions ADD COLUMN formula TEXT").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE custom_field_definitions ADD COLUMN default_value TEXT").run(); } catch(e) {}
 
+    // 9. 出借合同和押金记录表 (Loan Contracts & Deposit Records)
+    // Requirements: 4.1, 4.2, 6.1
+    db.exec(`
+        CREATE TABLE IF NOT EXISTS loan_contracts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            contract_no TEXT UNIQUE NOT NULL,
+            customer_id INTEGER NOT NULL,
+            customer_name TEXT,
+            terminal_customer_id INTEGER,
+            terminal_customer_name TEXT,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            deposit_amount REAL DEFAULT 0,
+            deposit_status TEXT DEFAULT 'NONE',
+            status TEXT DEFAULT 'DRAFT',
+            terms TEXT,
+            remarks TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            custom_fields TEXT,
+            FOREIGN KEY (customer_id) REFERENCES companies(id),
+            FOREIGN KEY (terminal_customer_id) REFERENCES terminal_customers(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS deposit_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            loan_contract_id INTEGER NOT NULL,
+            type TEXT NOT NULL,
+            amount REAL NOT NULL,
+            record_date TEXT NOT NULL,
+            payment_method TEXT,
+            remarks TEXT,
+            operator TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (loan_contract_id) REFERENCES loan_contracts(id) ON DELETE CASCADE
+        );
+    `);
+
+    // MIGRATION: 扩展退货单表 (return_orders) 添加合同关联字段
+    // Requirements: 1.4, 2.1
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN sales_contract_id INTEGER").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN sales_contract_no TEXT").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN contract_line_id INTEGER").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN return_quantity INTEGER").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN unit_price REAL").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN suggested_deduction REAL").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN actual_deduction REAL").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE return_orders ADD COLUMN deduction_reason TEXT").run(); } catch(e) {}
+
+    // MIGRATION: 扩展借出单表 (loan_orders) 添加出借合同关联字段
+    // Requirements: 5.4
+    try { db.prepare("ALTER TABLE loan_orders ADD COLUMN loan_contract_id INTEGER").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE loan_orders ADD COLUMN loan_contract_no TEXT").run(); } catch(e) {}
+
     // Demo data seeding is destructive for real testing; enable explicitly when needed.
     // Set EMS_SEED_DEMO_DATA=1 to seed a fresh database with comprehensive demo records.
     if (process.env.EMS_SEED_DEMO_DATA === '1') {
@@ -490,7 +633,8 @@ const seedData = () => {
         { code: 'COMPANY_TYPE', name: '企业类型', items: [
             { id: 'SUPPLIER', label: '供应商', color: 'blue' },
             { id: 'CUSTOMER', label: '客户', color: 'green' },
-            { id: 'LOGISTICS', label: '物流商', color: 'orange' }
+            { id: 'LOGISTICS', label: '物流商', color: 'orange' },
+            { id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'purple' }
         ]},
         { code: 'MATERIAL_ATTRIBUTE', name: '物料属性', items: [
             { id: 'FINISHED', label: '成品', color: 'indigo' },
@@ -642,7 +786,8 @@ const ensureEnumSeed = () => {
         { code: 'COMPANY_TYPE', name: '企业类型', items: [
             { id: 'SUPPLIER', label: '供应商', color: 'blue' },
             { id: 'CUSTOMER', label: '客户', color: 'green' },
-            { id: 'LOGISTICS', label: '物流商', color: 'orange' }
+            { id: 'LOGISTICS', label: '物流商', color: 'orange' },
+            { id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'purple' }
         ]},
         { code: 'MATERIAL_ATTRIBUTE', name: '物料属性', items: [
             { id: 'FINISHED', label: '成品', color: 'indigo' },
@@ -779,7 +924,11 @@ const createMovement = (
     qty: number,
     docNo?: string,
     contractId?: number | null,
-    contractType?: 'PURCHASE' | 'SALES' | null
+    contractType?: 'PURCHASE' | 'SALES' | null,
+    companyId?: number | null,
+    companyName?: string | null,
+    terminalCustomerId?: number | null,
+    terminalCustomerName?: string | null
 ) => {
     try {
         db.prepare(`
@@ -791,12 +940,16 @@ const createMovement = (
                 movement_type_id,
                 movement_type_name,
                 quantity,
+                company_id,
+                company_name,
+                terminal_customer_id,
+                terminal_customer_name,
                 contract_id,
                 contract_type,
                 related_document_no,
                 operator
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
             model_id,
             model_name,
@@ -805,12 +958,54 @@ const createMovement = (
             type_id,
             type_name,
             qty,
+            companyId || null,
+            companyName || null,
+            terminalCustomerId || null,
+            terminalCustomerName || null,
             contractId || null,
             contractType || null,
             docNo || '',
             'Admin'
         );
     } catch(e) { console.error("Movement Log Error", e); }
+};
+
+// Helpers: customer/terminal customer lookups
+const getCustomerCompany = (companyId: number): { id: number; name: string } | null => {
+    const row = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(companyId) as any;
+    if (!row) return null;
+    if (String(row.type_code || '').toUpperCase() !== 'CUSTOMER') return null;
+    return { id: Number(row.id), name: String(row.name || '') };
+};
+
+const getTerminalCustomerOfCompany = (
+    companyId: number,
+    terminalCustomerId: number
+): { id: number; company_id: number; name: string } | null => {
+    // New model: terminal customer is a company (type_code='TERMINAL_CUSTOMER') linked via terminal_customer_links
+    try {
+        const tc = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(terminalCustomerId) as any;
+        if (tc && String(tc.type_code || '').toUpperCase() === 'TERMINAL_CUSTOMER') {
+            const link = db.prepare(
+                'SELECT id FROM terminal_customer_links WHERE terminal_customer_id=? AND customer_id=?'
+            ).get(terminalCustomerId, companyId) as any;
+            if (!link) return null;
+            return { id: Number(tc.id), company_id: Number(companyId), name: String(tc.name || '') };
+        }
+    } catch (e) {
+        // ignore and fall back to legacy table
+    }
+
+    // Legacy model: terminal customer is a sub-entity under one customer (terminal_customers.company_id)
+    try {
+        const row = db
+            .prepare('SELECT id, company_id, name FROM terminal_customers WHERE id=? AND company_id=?')
+            .get(terminalCustomerId, companyId) as any;
+        if (!row) return null;
+        return { id: Number(row.id), company_id: Number(row.company_id), name: String(row.name || '') };
+    } catch (e) {
+        return null;
+    }
 };
 
 // ============================================
@@ -1007,10 +1202,81 @@ const logDeviceStatusChange = (
 // 1. COMPANIES
 app.get('/api/companies', (req, res) => {
     const rows = db.prepare('SELECT * FROM companies ORDER BY id DESC').all();
-    res.json(rows.map((r: any) => ({...r, custom_fields: JSON.parse(r.custom_fields || '{}')})));
+    
+    // 为终端客户类型附带关联客户信息 - Requirements: 1.2
+    const result = rows.map((r: any) => {
+        const company = {
+            ...r,
+            custom_fields: JSON.parse(r.custom_fields || '{}')
+        };
+        
+        // 如果是终端客户类型，查询关联客户信息
+        if (r.type_code === 'TERMINAL_CUSTOMER') {
+            const linkedCustomers = db.prepare(`
+                SELECT 
+                    tcl.customer_id,
+                    c.name as customer_name,
+                    tcl.is_primary
+                FROM terminal_customer_links tcl
+                JOIN companies c ON tcl.customer_id = c.id
+                WHERE tcl.terminal_customer_id = ?
+                ORDER BY tcl.is_primary DESC, c.name ASC
+            `).all(r.id) as any[];
+            
+            company.linked_customers = linkedCustomers.map((lc: any) => ({
+                customer_id: lc.customer_id,
+                customer_name: lc.customer_name,
+                is_primary: lc.is_primary === 1
+            }));
+            
+            // 设置主关联客户名称便于列表显示
+            const primaryCustomer = linkedCustomers.find((lc: any) => lc.is_primary === 1);
+            if (primaryCustomer) {
+                company.primary_customer_name = primaryCustomer.customer_name;
+            }
+        }
+        
+        return company;
+    });
+    
+    res.json(result);
 });
 app.post('/api/companies', (req, res) => {
-    const { name, type_code, contact_name, contact_phone, unified_social_credit_code, invoice_info, payment_info, custom_fields } = req.body;
+    const { name, type_code, contact_name, contact_phone, unified_social_credit_code, invoice_info, payment_info, custom_fields, address, notes, linked_customer_ids, primary_customer_id } = req.body;
+    const today = new Date().toISOString().split('T')[0];
+
+    const companyName = String(name || '').trim();
+    if (!companyName) return res.status(400).json({ error: '公司名称必填' });
+
+    const linkedIds = Array.isArray(linked_customer_ids)
+        ? Array.from(new Set(linked_customer_ids.map((v: any) => Number(v)).filter((v: any) => Number.isInteger(v) && v > 0)))
+        : [];
+    
+    // 终端客户类型验证 - Requirements: 2.1, 2.2
+    if (type_code === 'TERMINAL_CUSTOMER') {
+        if (!linked_customer_ids || !Array.isArray(linked_customer_ids) || linked_customer_ids.length === 0) {
+            return res.status(400).json({ error: '请至少选择一个关联客户' });
+        }
+        if (linkedIds.length === 0) {
+            return res.status(400).json({ error: '请至少选择一个关联客户' });
+        }
+        // 验证关联客户是否存在且类型为客户
+        for (const customerId of linkedIds) {
+            const customer = db.prepare('SELECT id, type_code FROM companies WHERE id=?').get(customerId) as any;
+            if (!customer) {
+                return res.status(400).json({ error: `关联客户不存在: ID=${customerId}` });
+            }
+            if (customer.type_code !== 'CUSTOMER') {
+                return res.status(400).json({ error: '关联客户类型错误' });
+            }
+        }
+        // 验证主关联客户
+        const effectivePrimaryId = Number(primary_customer_id) || linkedIds[0];
+        if (!linkedIds.includes(effectivePrimaryId)) {
+            return res.status(400).json({ error: '主关联客户必须在关联客户列表中' });
+        }
+    }
+    
     // Fallback: if enum lookup fails for any reason, fall back to raw type_code
     let company_type_name = type_code;
     try {
@@ -1020,14 +1286,104 @@ app.post('/api/companies', (req, res) => {
         console.error('Company type enum lookup failed, falling back to type_code:', e);
     }
 
-    const info = db.prepare(`INSERT INTO companies (name, company_type_name, type_code, contact_name, contact_phone, unified_social_credit_code, invoice_info, payment_info, custom_fields) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        name, company_type_name, type_code, contact_name, contact_phone, unified_social_credit_code, invoice_info, payment_info, JSON.stringify(custom_fields || {})
-    );
-    res.json({ id: info.lastInsertRowid });
+    const createTx = db.transaction(() => {
+        const info = db.prepare(`
+            INSERT INTO companies (
+                name,
+                company_type_name,
+                type_code,
+                contact_name,
+                contact_phone,
+                unified_social_credit_code,
+                invoice_info,
+                payment_info,
+                custom_fields,
+                address,
+                notes,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+            companyName,
+            company_type_name,
+            type_code,
+            contact_name || null,
+            contact_phone || null,
+            unified_social_credit_code || null,
+            invoice_info || null,
+            payment_info || null,
+            JSON.stringify(custom_fields || {}),
+            address || null,
+            notes || null,
+            today
+        );
+
+        const newCompanyId = Number(info.lastInsertRowid);
+
+        // 终端客户类型：创建关联表记录 - Requirements: 2.3
+        if (type_code === 'TERMINAL_CUSTOMER') {
+            const effectivePrimaryId = Number(primary_customer_id) || linkedIds[0];
+            const insertLink = db.prepare(`
+                INSERT INTO terminal_customer_links (terminal_customer_id, customer_id, is_primary, created_at)
+                VALUES (?, ?, ?, ?)
+            `);
+            
+            for (const customerId of linkedIds) {
+                insertLink.run(newCompanyId, customerId, customerId === effectivePrimaryId ? 1 : 0, today);
+            }
+        }
+
+        return newCompanyId;
+    });
+
+    try {
+        const newCompanyId = createTx();
+        res.json({ id: newCompanyId });
+    } catch (e: any) {
+        console.error('创建合作伙伴失败', e);
+        res.status(500).json({ error: '创建合作伙伴失败' });
+    }
 });
 app.put('/api/companies/:id', (req, res) => {
     const { id } = req.params;
-    const { name, type_code, contact_name, contact_phone, unified_social_credit_code, invoice_info, payment_info, custom_fields } = req.body;
+    const { name, type_code, contact_name, contact_phone, unified_social_credit_code, invoice_info, payment_info, custom_fields, address, notes, linked_customer_ids, primary_customer_id } = req.body;
+    const companyName = String(name || '').trim();
+    if (!companyName) return res.status(400).json({ error: '公司名称必填' });
+
+    const linkedIds = Array.isArray(linked_customer_ids)
+        ? Array.from(new Set(linked_customer_ids.map((v: any) => Number(v)).filter((v: any) => Number.isInteger(v) && v > 0)))
+        : [];
+    
+    // 获取现有公司信息
+    const existingCompany = db.prepare('SELECT id, type_code FROM companies WHERE id=?').get(id) as any;
+    if (!existingCompany) {
+        return res.status(404).json({ error: '合作伙伴不存在' });
+    }
+    
+    // 终端客户类型验证 - Requirements: 1.5, 2.5
+    if (existingCompany.type_code === 'TERMINAL_CUSTOMER' || type_code === 'TERMINAL_CUSTOMER') {
+        if (!linked_customer_ids || !Array.isArray(linked_customer_ids) || linked_customer_ids.length === 0) {
+            return res.status(400).json({ error: '终端客户必须保留至少一个关联客户' });
+        }
+        if (linkedIds.length === 0) {
+            return res.status(400).json({ error: '终端客户必须保留至少一个关联客户' });
+        }
+        // 验证关联客户是否存在且类型为客户
+        for (const customerId of linkedIds) {
+            const customer = db.prepare('SELECT id, type_code FROM companies WHERE id=?').get(customerId) as any;
+            if (!customer) {
+                return res.status(400).json({ error: `关联客户不存在: ID=${customerId}` });
+            }
+            if (customer.type_code !== 'CUSTOMER') {
+                return res.status(400).json({ error: '关联客户类型错误' });
+            }
+        }
+        // 验证主关联客户
+        const effectivePrimaryId = Number(primary_customer_id) || linkedIds[0];
+        if (!linkedIds.includes(effectivePrimaryId)) {
+            return res.status(400).json({ error: '主关联客户必须在关联客户列表中' });
+        }
+    }
+    
     let company_type_name = type_code;
     try {
         const typeLabel = db.prepare('SELECT label FROM enum_items WHERE type_code=? AND id=?').get('COMPANY_TYPE', type_code) as any;
@@ -1036,10 +1392,63 @@ app.put('/api/companies/:id', (req, res) => {
         console.error('Company type enum lookup failed on update, falling back to type_code:', e);
     }
 
-    db.prepare(`UPDATE companies SET name=?, company_type_name=?, type_code=?, contact_name=?, contact_phone=?, unified_social_credit_code=?, invoice_info=?, payment_info=?, custom_fields=? WHERE id=?`).run(
-        name, company_type_name, type_code, contact_name, contact_phone, unified_social_credit_code, invoice_info, payment_info, JSON.stringify(custom_fields || {}), id
-    );
-    res.json({ success: true });
+    const updateTx = db.transaction(() => {
+        db.prepare(`
+            UPDATE companies SET
+                name=?,
+                company_type_name=?,
+                type_code=?,
+                contact_name=?,
+                contact_phone=?,
+                unified_social_credit_code=?,
+                invoice_info=?,
+                payment_info=?,
+                custom_fields=?,
+                address=?,
+                notes=?
+            WHERE id=?
+        `).run(
+            companyName,
+            company_type_name,
+            type_code,
+            contact_name || null,
+            contact_phone || null,
+            unified_social_credit_code || null,
+            invoice_info || null,
+            payment_info || null,
+            JSON.stringify(custom_fields || {}),
+            address || null,
+            notes || null,
+            id
+        );
+        
+        // 终端客户类型：同步更新关联表 - Requirements: 1.5
+        if (existingCompany.type_code === 'TERMINAL_CUSTOMER' || type_code === 'TERMINAL_CUSTOMER') {
+            const effectivePrimaryId = Number(primary_customer_id) || linkedIds[0];
+            const today = new Date().toISOString().split('T')[0];
+
+            // 删除现有关联
+            db.prepare('DELETE FROM terminal_customer_links WHERE terminal_customer_id=?').run(id);
+
+            // 插入新关联
+            const insertLink = db.prepare(`
+                INSERT INTO terminal_customer_links (terminal_customer_id, customer_id, is_primary, created_at)
+                VALUES (?, ?, ?, ?)
+            `);
+
+            for (const customerId of linkedIds) {
+                insertLink.run(id, customerId, customerId === effectivePrimaryId ? 1 : 0, today);
+            }
+        }
+    });
+
+    try {
+        updateTx();
+        res.json({ success: true });
+    } catch (e: any) {
+        console.error('更新合作伙伴失败', e);
+        res.status(500).json({ error: '更新合作伙伴失败' });
+    }
 });
 app.delete('/api/companies/:id', (req, res) => {
     const id = req.params.id;
@@ -1048,6 +1457,351 @@ app.delete('/api/companies/:id', (req, res) => {
     if (hasPurchase.c > 0 || hasSales.c > 0) return res.status(409).json({ error: `无法删除：该合作伙伴存在关联的合同记录。` });
     db.prepare('DELETE FROM companies WHERE id = ?').run(id);
     res.json({ success: true });
+});
+
+// 1.1 TERMINAL CUSTOMERS (under customer)
+app.get('/api/companies/:id/terminal-customers', (req, res) => {
+    const companyId = Number(req.params.id);
+    if (!companyId) return res.status(400).json({ error: '客户ID非法' });
+
+    const company = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(companyId) as any;
+    if (!company) return res.status(404).json({ error: '客户不存在' });
+    if (String(company.type_code || '').toUpperCase() !== 'CUSTOMER') {
+        return res.status(400).json({ error: '仅允许在“客户”下维护终端客户' });
+    }
+
+    // 从关联表查询该客户关联的终端客户（新模型）
+    const linked = db.prepare(`
+        SELECT 
+            c.id,
+            c.name,
+            c.contact_name,
+            c.contact_phone,
+            c.address,
+            c.notes,
+            c.created_at,
+            l.is_primary,
+            ? as company_id
+        FROM companies c
+        JOIN terminal_customer_links l ON c.id = l.terminal_customer_id
+        WHERE l.customer_id = ? AND c.type_code = 'TERMINAL_CUSTOMER'
+        ORDER BY l.is_primary DESC, c.id DESC
+    `).all(companyId, companyId) as any[];
+
+    if (linked.length > 0) {
+        return res.json(linked);
+    }
+
+    // 兼容：旧模型（terminal_customers 表）还未迁移时，回退到旧表数据
+    const legacy = db.prepare(`
+        SELECT
+            id,
+            company_id,
+            name,
+            contact_name,
+            contact_phone,
+            address,
+            notes,
+            created_at,
+            1 as is_primary
+        FROM terminal_customers
+        WHERE company_id = ?
+        ORDER BY id DESC
+    `).all(companyId);
+
+    res.json(legacy);
+});
+
+app.post('/api/companies/:id/terminal-customers', (req, res) => {
+    const companyId = Number(req.params.id);
+    if (!companyId) return res.status(400).json({ error: '客户ID非法' });
+
+    const company = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(companyId) as any;
+    if (!company) return res.status(404).json({ error: '客户不存在' });
+    if (String(company.type_code || '').toUpperCase() !== 'CUSTOMER') {
+        return res.status(400).json({ error: '仅允许在“客户”下维护终端客户' });
+    }
+
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ error: '终端客户名称必填' });
+
+    const today = new Date().toISOString().split('T')[0];
+    const info = db.prepare(`
+        INSERT INTO terminal_customers (company_id, name, contact_name, contact_phone, address, notes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+        companyId,
+        name,
+        req.body?.contact_name || null,
+        req.body?.contact_phone || null,
+        req.body?.address || null,
+        req.body?.notes || null,
+        today
+    );
+    res.json({ id: info.lastInsertRowid });
+});
+
+app.put('/api/companies/:id/terminal-customers/:terminalId', (req, res) => {
+    const companyId = Number(req.params.id);
+    const terminalId = Number(req.params.terminalId);
+    if (!companyId || !terminalId) return res.status(400).json({ error: '参数非法' });
+
+    const company = db.prepare('SELECT id, type_code FROM companies WHERE id=?').get(companyId) as any;
+    if (!company) return res.status(404).json({ error: '客户不存在' });
+    if (String(company.type_code || '').toUpperCase() !== 'CUSTOMER') {
+        return res.status(400).json({ error: '仅允许在“客户”下维护终端客户' });
+    }
+
+    const existing = db.prepare('SELECT id FROM terminal_customers WHERE id=? AND company_id=?').get(terminalId, companyId) as any;
+    if (!existing) return res.status(404).json({ error: '终端客户不存在' });
+
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ error: '终端客户名称必填' });
+
+    db.prepare(`
+        UPDATE terminal_customers SET
+            name=?,
+            contact_name=?,
+            contact_phone=?,
+            address=?,
+            notes=?
+        WHERE id=? AND company_id=?
+    `).run(
+        name,
+        req.body?.contact_name || null,
+        req.body?.contact_phone || null,
+        req.body?.address || null,
+        req.body?.notes || null,
+        terminalId,
+        companyId
+    );
+    res.json({ success: true });
+});
+
+app.delete('/api/companies/:id/terminal-customers/:terminalId', (req, res) => {
+    const companyId = Number(req.params.id);
+    const terminalId = Number(req.params.terminalId);
+    if (!companyId || !terminalId) return res.status(400).json({ error: '参数非法' });
+
+    const existing = db.prepare('SELECT id FROM terminal_customers WHERE id=? AND company_id=?').get(terminalId, companyId) as any;
+    if (!existing) return res.status(404).json({ error: '终端客户不存在' });
+
+    const refs = db.prepare(`
+        SELECT
+            (SELECT COUNT(*) FROM sales_contracts WHERE terminal_customer_id=?) +
+            (SELECT COUNT(*) FROM repair_tickets WHERE terminal_customer_id=?) +
+            (SELECT COUNT(*) FROM return_orders WHERE terminal_customer_id=?) +
+            (SELECT COUNT(*) FROM loan_orders WHERE terminal_customer_id=?) +
+            (SELECT COUNT(*) FROM improvement_suggestions WHERE terminal_customer_id=?) AS c
+    `).get(terminalId, terminalId, terminalId, terminalId, terminalId) as any;
+
+    if ((refs?.c || 0) > 0) {
+        return res.status(409).json({ error: '无法删除：该终端客户已被业务单据引用' });
+    }
+
+    db.prepare('DELETE FROM terminal_customers WHERE id=? AND company_id=?').run(terminalId, companyId);
+    res.json({ success: true });
+});
+
+// 客户关联终端客户 API - Requirements: 5.3
+// POST /api/customers/:id/link-terminal-customer
+app.post('/api/customers/:id/link-terminal-customer', (req, res) => {
+    const customerId = Number(req.params.id);
+    const terminalCustomerId = Number(req.body?.terminal_customer_id);
+    
+    if (!customerId || !terminalCustomerId) {
+        return res.status(400).json({ error: '参数非法' });
+    }
+    
+    // 验证客户存在且类型为 CUSTOMER
+    const customer = db.prepare('SELECT id, type_code FROM companies WHERE id=?').get(customerId) as any;
+    if (!customer) {
+        return res.status(404).json({ error: '客户不存在' });
+    }
+    if (String(customer.type_code || '').toUpperCase() !== 'CUSTOMER') {
+        return res.status(400).json({ error: '仅允许为"客户"类型关联终端客户' });
+    }
+    
+    // 验证终端客户存在且类型为 TERMINAL_CUSTOMER
+    const terminalCustomer = db.prepare('SELECT id, type_code FROM companies WHERE id=?').get(terminalCustomerId) as any;
+    if (!terminalCustomer) {
+        return res.status(404).json({ error: '终端客户不存在' });
+    }
+    if (String(terminalCustomer.type_code || '').toUpperCase() !== 'TERMINAL_CUSTOMER') {
+        return res.status(400).json({ error: '目标公司不是终端客户类型' });
+    }
+    
+    // 检查是否已存在关联
+    const existingLink = db.prepare(
+        'SELECT id FROM terminal_customer_links WHERE terminal_customer_id=? AND customer_id=?'
+    ).get(terminalCustomerId, customerId) as any;
+    
+    if (existingLink) {
+        return res.status(409).json({ error: '该终端客户已与此客户关联' });
+    }
+    
+    // 检查该终端客户是否已有主关联
+    const hasPrimary = db.prepare(
+        'SELECT id FROM terminal_customer_links WHERE terminal_customer_id=? AND is_primary=1'
+    ).get(terminalCustomerId) as any;
+    
+    const today = new Date().toISOString().split('T')[0];
+    
+    // 如果没有主关联，则设为主关联；否则设为非主关联
+    const isPrimary = hasPrimary ? 0 : 1;
+    
+    db.prepare(`
+        INSERT INTO terminal_customer_links (terminal_customer_id, customer_id, is_primary, created_at)
+        VALUES (?, ?, ?, ?)
+    `).run(terminalCustomerId, customerId, isPrimary, today);
+    
+    res.json({ success: true, is_primary: isPrimary === 1 });
+});
+
+// 客户解除终端客户关联 API - Requirements: 5.4
+// DELETE /api/customers/:id/unlink-terminal-customer/:terminalId
+app.delete('/api/customers/:id/unlink-terminal-customer/:terminalId', (req, res) => {
+    const customerId = Number(req.params.id);
+    const terminalCustomerId = Number(req.params.terminalId);
+    
+    if (!customerId || !terminalCustomerId) {
+        return res.status(400).json({ error: '参数非法' });
+    }
+    
+    // 验证客户存在且类型为 CUSTOMER
+    const customer = db.prepare('SELECT id, type_code FROM companies WHERE id=?').get(customerId) as any;
+    if (!customer) {
+        return res.status(404).json({ error: '客户不存在' });
+    }
+    if (String(customer.type_code || '').toUpperCase() !== 'CUSTOMER') {
+        return res.status(400).json({ error: '仅允许为"客户"类型解除终端客户关联' });
+    }
+    
+    // 验证关联是否存在
+    const existingLink = db.prepare(
+        'SELECT id, is_primary FROM terminal_customer_links WHERE terminal_customer_id=? AND customer_id=?'
+    ).get(terminalCustomerId, customerId) as any;
+    
+    if (!existingLink) {
+        return res.status(404).json({ error: '该终端客户与此客户无关联' });
+    }
+    
+    // 检查该终端客户是否还有其他关联客户 - Requirements: 5.4
+    const linkCount = db.prepare(
+        'SELECT COUNT(*) as count FROM terminal_customer_links WHERE terminal_customer_id=?'
+    ).get(terminalCustomerId) as any;
+    
+    if ((linkCount?.count || 0) <= 1) {
+        return res.status(400).json({ error: '终端客户必须保留至少一个关联客户，无法解除最后一个关联' });
+    }
+    
+    // 删除关联
+    db.prepare(
+        'DELETE FROM terminal_customer_links WHERE terminal_customer_id=? AND customer_id=?'
+    ).run(terminalCustomerId, customerId);
+    
+    // 如果删除的是主关联，需要将另一个关联设为主关联
+    if (existingLink.is_primary === 1) {
+        const anotherLink = db.prepare(
+            'SELECT id FROM terminal_customer_links WHERE terminal_customer_id=? LIMIT 1'
+        ).get(terminalCustomerId) as any;
+        
+        if (anotherLink) {
+            db.prepare(
+                'UPDATE terminal_customer_links SET is_primary=1 WHERE id=?'
+            ).run(anotherLink.id);
+        }
+    }
+    
+    res.json({ success: true });
+});
+
+// 终端客户业务统计 - Requirements: 7.1, 7.2, 7.3, 7.4
+// GET /api/terminal-customers/:id/stats
+app.get('/api/terminal-customers/:id/stats', (req, res) => {
+    const terminalCustomerId = Number(req.params.id);
+    if (!terminalCustomerId) {
+        return res.status(400).json({ error: '终端客户ID非法' });
+    }
+
+    // 优先按新模型（companies.type_code='TERMINAL_CUSTOMER'）校验
+    let terminalCustomerName: string | null = null;
+    try {
+        const tc = db
+            .prepare('SELECT id, name, type_code FROM companies WHERE id=?')
+            .get(terminalCustomerId) as any;
+        if (tc && String(tc.type_code || '').toUpperCase() === 'TERMINAL_CUSTOMER') {
+            terminalCustomerName = String(tc.name || '');
+        }
+    } catch (e) {}
+
+    // 兼容旧模型（terminal_customers 表）
+    if (!terminalCustomerName) {
+        try {
+            const legacy = db.prepare('SELECT id, name FROM terminal_customers WHERE id=?').get(terminalCustomerId) as any;
+            if (legacy) terminalCustomerName = String(legacy.name || '');
+        } catch (e) {}
+    }
+
+    if (!terminalCustomerName) {
+        return res.status(404).json({ error: '终端客户不存在' });
+    }
+
+    const sales = db.prepare(`
+        SELECT
+            COUNT(*) as count,
+            COALESCE(SUM(total_amount), 0) as amount
+        FROM sales_contracts
+        WHERE terminal_customer_id = ?
+    `).get(terminalCustomerId) as any;
+
+    const repairs = db.prepare('SELECT COUNT(*) as count FROM repair_tickets WHERE terminal_customer_id = ?')
+        .get(terminalCustomerId) as any;
+    const returns = db.prepare('SELECT COUNT(*) as count FROM return_orders WHERE terminal_customer_id = ?')
+        .get(terminalCustomerId) as any;
+    const loans = db.prepare('SELECT COUNT(*) as count FROM loan_orders WHERE terminal_customer_id = ?')
+        .get(terminalCustomerId) as any;
+    const improvements = db.prepare('SELECT COUNT(*) as count FROM improvement_suggestions WHERE terminal_customer_id = ?')
+        .get(terminalCustomerId) as any;
+
+    // 库存：按终端客户维度汇总 stock_movements 的净持有量（跨客户聚合）
+    const inventory = db.prepare(`
+        SELECT
+            COUNT(*) as product_models,
+            COALESCE(SUM(net_qty), 0) as total_quantity
+        FROM (
+            SELECT
+                product_model_id,
+                SUM(-quantity) as net_qty
+            FROM stock_movements
+            WHERE terminal_customer_id = ?
+            GROUP BY product_model_id
+            HAVING SUM(-quantity) != 0
+        ) t
+    `).get(terminalCustomerId) as any;
+
+    res.json({
+        terminal_customer_id: terminalCustomerId,
+        terminal_customer_name: terminalCustomerName,
+        sales_contracts: { count: Number(sales?.count || 0), amount: Number(sales?.amount || 0) },
+        repair_tickets: { count: Number(repairs?.count || 0) },
+        return_orders: { count: Number(returns?.count || 0) },
+        loan_orders: { count: Number(loans?.count || 0) },
+        improvement_suggestions: { count: Number(improvements?.count || 0) },
+        inventory: { product_models: Number(inventory?.product_models || 0), total_quantity: Number(inventory?.total_quantity || 0) }
+    });
+});
+
+// 获取所有终端客户列表（用于关联选择器）- Requirements: 5.3
+app.get('/api/terminal-customers', (req, res) => {
+    const rows = db.prepare(`
+        SELECT 
+            c.id, c.name, c.contact_name, c.contact_phone, c.address, c.notes, c.created_at
+        FROM companies c
+        WHERE c.type_code = 'TERMINAL_CUSTOMER'
+        ORDER BY c.name ASC
+    `).all();
+    res.json(rows);
 });
 
 // 2. PRODUCTS
@@ -1343,10 +2097,23 @@ app.post('/api/sales-contracts', (req, res) => {
         data.sign_company_name = customer?.name || '';
     }
 
+    // Validate customer + terminal customer relation
+    const customerCompany = getCustomerCompany(Number(data.customer_id));
+    if (!customerCompany) {
+        return res.status(400).json({ error: '请选择有效客户' });
+    }
+    const terminal = getTerminalCustomerOfCompany(Number(data.customer_id), Number(data.terminal_customer_id));
+    if (!terminal) {
+        return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
+    }
+    data.terminal_customer_name = terminal.name;
+
     const info = db.prepare(`
         INSERT INTO sales_contracts (
             contract_no,
             customer_id,
+            terminal_customer_id,
+            terminal_customer_name,
             sign_company_name,
             project_name,
             total_amount,
@@ -1359,6 +2126,8 @@ app.post('/api/sales-contracts', (req, res) => {
         ) VALUES (
             @contract_no,
             @customer_id,
+            @terminal_customer_id,
+            @terminal_customer_name,
             @sign_company_name,
             @project_name,
             @total_amount,
@@ -1372,6 +2141,8 @@ app.post('/api/sales-contracts', (req, res) => {
     `).run({
         contract_no: data.contract_no,
         customer_id: data.customer_id,
+        terminal_customer_id: data.terminal_customer_id,
+        terminal_customer_name: data.terminal_customer_name || '',
         sign_company_name: data.sign_company_name || '',
         project_name: data.project_name,
         total_amount: data.total_amount,
@@ -1405,10 +2176,31 @@ app.put('/api/sales-contracts/:id', (req, res) => {
         patch.sign_company_name = customer?.name || '';
     }
 
+    // Validate terminal customer belongs to customer
+    const effectiveCustomerId = patch.customer_id !== undefined ? Number(patch.customer_id) : Number(oldData.customer_id);
+    if (patch.customer_id !== undefined) {
+        const customerCompany = getCustomerCompany(effectiveCustomerId);
+        if (!customerCompany) {
+            return res.status(400).json({ error: '请选择有效客户' });
+        }
+    }
+    const effectiveTerminalId = patch.terminal_customer_id !== undefined
+        ? Number(patch.terminal_customer_id)
+        : Number(oldData.terminal_customer_id || 0);
+    if (effectiveTerminalId) {
+        const terminal = getTerminalCustomerOfCompany(effectiveCustomerId, effectiveTerminalId);
+        if (!terminal) {
+            return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
+        }
+        patch.terminal_customer_name = terminal.name;
+    }
+
     db.prepare(`
         UPDATE sales_contracts SET
             contract_no=@contract_no,
             customer_id=@customer_id,
+            terminal_customer_id=@terminal_customer_id,
+            terminal_customer_name=@terminal_customer_name,
             sign_company_name=@sign_company_name,
             project_name=@project_name,
             total_amount=@total_amount,
@@ -1656,6 +2448,10 @@ app.delete('/api/sales-contracts/:id/lines/:lineId', (req, res) => {
 app.get('/api/stock-documents', (req, res) => {
     const contractId = req.query.contractId as string | undefined;
     const contractType = req.query.contractType as string | undefined;
+    const direction = req.query.direction as string | undefined;
+    const businessType = req.query.businessType as string | undefined;
+    const companyId = req.query.companyId as string | undefined;
+    const terminalCustomerId = req.query.terminalCustomerId as string | undefined;
 
     let sql = 'SELECT * FROM stock_documents WHERE 1=1';
     const params: any[] = [];
@@ -1667,6 +2463,22 @@ app.get('/api/stock-documents', (req, res) => {
     if (contractType) {
         sql += ' AND contract_type = ?';
         params.push(contractType);
+    }
+    if (direction) {
+        sql += ' AND direction = ?';
+        params.push(direction);
+    }
+    if (businessType) {
+        sql += ' AND business_type = ?';
+        params.push(businessType);
+    }
+    if (companyId) {
+        sql += ' AND company_id = ?';
+        params.push(Number(companyId));
+    }
+    if (terminalCustomerId) {
+        sql += ' AND terminal_customer_id = ?';
+        params.push(Number(terminalCustomerId));
     }
 
     sql += ' ORDER BY movement_date DESC, id DESC';
@@ -1769,18 +2581,26 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
                 doc_no,
                 contract_id,
                 contract_type,
+                company_id,
+                company_name,
+                terminal_customer_id,
+                terminal_customer_name,
                 direction,
                 business_type,
                 warehouse,
                 movement_date,
                 total_quantity,
                 remarks
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         const docInfo = insDoc.run(
             docNo,
             contractId,
             'PURCHASE',
+            contract.supplier_id || null,
+            contract.supplier_name || null,
+            null,
+            null,
             'IN',
             'PURCHASE_IN',
             warehouse,
@@ -1856,7 +2676,11 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
             uniqueSns.length,
             docNo,
             contractId,
-            'PURCHASE'
+            'PURCHASE',
+            contract.supplier_id || null,
+            contract.supplier_name || null,
+            null,
+            null
         );
 
         // Update contract line delivered_quantity（从单据汇总的执行结果）
@@ -1940,18 +2764,26 @@ app.post('/api/sales-contracts/:id/outbound', (req, res) => {
                 doc_no,
                 contract_id,
                 contract_type,
+                company_id,
+                company_name,
+                terminal_customer_id,
+                terminal_customer_name,
                 direction,
                 business_type,
                 warehouse,
                 movement_date,
                 total_quantity,
                 remarks
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         const docInfo = insDoc.run(
             docNo,
             contractId,
             'SALES',
+            contract.customer_id || null,
+            contract.sign_company_name || null,
+            contract.terminal_customer_id || null,
+            contract.terminal_customer_name || null,
             'OUT',
             'SALES_OUT',
             '',
@@ -2027,7 +2859,11 @@ app.post('/api/sales-contracts/:id/outbound', (req, res) => {
                 -entry.qty,
                 docNo,
                 contractId,
-                'SALES'
+                'SALES',
+                contract.customer_id || null,
+                contract.sign_company_name || null,
+                contract.terminal_customer_id || null,
+                contract.terminal_customer_name || null
             );
         });
 
@@ -2144,6 +2980,96 @@ app.get('/api/inventory', (req, res) => {
 app.get('/api/movements', (req, res) => {
     res.json(db.prepare('SELECT * FROM stock_movements ORDER BY id DESC').all());
 });
+
+// Customer + terminal customer consumable inventory (derived)
+app.get('/api/customer-terminal-consumables/inventory', (req, res) => {
+    const companyId = Number(req.query.companyId);
+    const terminalCustomerId = Number(req.query.terminalCustomerId);
+    const productModelId = req.query.productModelId !== undefined ? Number(req.query.productModelId) : undefined;
+
+    if (!Number.isInteger(companyId) || companyId <= 0) {
+        return res.status(400).json({ error: 'companyId 为必填且必须为正整数' });
+    }
+    if (!Number.isInteger(terminalCustomerId) || terminalCustomerId <= 0) {
+        return res.status(400).json({ error: 'terminalCustomerId 为必填且必须为正整数' });
+    }
+
+    const customer = getCustomerCompany(companyId);
+    if (!customer) {
+        return res.status(400).json({ error: '请选择有效客户' });
+    }
+    const terminal = getTerminalCustomerOfCompany(companyId, terminalCustomerId);
+    if (!terminal) {
+        return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
+    }
+
+    const where: string[] = ['company_id = ?', 'terminal_customer_id = ?'];
+    const params: any[] = [companyId, terminalCustomerId];
+
+    if (productModelId !== undefined && Number.isInteger(productModelId) && productModelId > 0) {
+        where.push('product_model_id = ?');
+        params.push(productModelId);
+    }
+
+    const sql = `
+        SELECT
+            company_id,
+            MAX(company_name) as company_name,
+            terminal_customer_id,
+            MAX(terminal_customer_name) as terminal_customer_name,
+            product_model_id,
+            MAX(model_name) as model_name,
+            SUM(-quantity) as quantity
+        FROM stock_movements
+        WHERE ${where.join(' AND ')}
+        GROUP BY company_id, terminal_customer_id, product_model_id
+        HAVING SUM(-quantity) != 0
+        ORDER BY product_model_id ASC
+    `;
+
+    const rows = db.prepare(sql).all(...params);
+    res.json(rows);
+});
+
+app.get('/api/customer-terminal-consumables/movements', (req, res) => {
+    const companyId = Number(req.query.companyId);
+    const terminalCustomerId = Number(req.query.terminalCustomerId);
+    const productModelId = req.query.productModelId !== undefined ? Number(req.query.productModelId) : undefined;
+    const from = req.query.from ? String(req.query.from) : undefined;
+    const to = req.query.to ? String(req.query.to) : undefined;
+
+    if (!Number.isInteger(companyId) || companyId <= 0) {
+        return res.status(400).json({ error: 'companyId 为必填且必须为正整数' });
+    }
+    if (!Number.isInteger(terminalCustomerId) || terminalCustomerId <= 0) {
+        return res.status(400).json({ error: 'terminalCustomerId 为必填且必须为正整数' });
+    }
+
+    const where: string[] = ['company_id = ?', 'terminal_customer_id = ?'];
+    const params: any[] = [companyId, terminalCustomerId];
+
+    if (productModelId !== undefined && Number.isInteger(productModelId) && productModelId > 0) {
+        where.push('product_model_id = ?');
+        params.push(productModelId);
+    }
+    if (from) {
+        where.push('movement_date >= ?');
+        params.push(from);
+    }
+    if (to) {
+        where.push('movement_date <= ?');
+        params.push(to);
+    }
+
+    const rows = db.prepare(`
+        SELECT * FROM stock_movements
+        WHERE ${where.join(' AND ')}
+        ORDER BY movement_date DESC, id DESC
+    `).all(...params);
+
+    res.json(rows);
+});
+
 app.get('/api/stats', (req, res) => {
     const totalInventoryCount = db.prepare("SELECT COUNT(*) as c FROM devices WHERE status_id='STOCK'").get() as any;
     const activeLoans = db.prepare("SELECT COUNT(*) as c FROM loan_orders WHERE status='ACTIVE'").get() as any;
@@ -2246,27 +3172,38 @@ app.post('/api/repairs', (req, res) => {
     const device = db.prepare('SELECT * FROM devices WHERE serial_number=?').get(data.deviceSn) as any;
     const product_name = device ? device.model_name : 'Unknown Device';
     const device_id = device ? device.id : null;
-    const cust = db.prepare('SELECT name FROM companies WHERE id=?').get(data.customerId) as any;
-    
+
+    if (!data.customerId) return res.status(400).json({ error: '请选择客户' });
+    if (!data.terminalCustomerId) return res.status(400).json({ error: '请选择终端客户' });
+
+    const customerCompany = getCustomerCompany(Number(data.customerId));
+    if (!customerCompany) return res.status(400).json({ error: '请选择有效客户' });
+
+    const terminal = getTerminalCustomerOfCompany(Number(data.customerId), Number(data.terminalCustomerId));
+    if (!terminal) return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
+
     if (device) db.prepare("UPDATE devices SET status_id='REPAIR', status_name='维修中' WHERE id=?").run(device.id);
 
     const info = db.prepare(`
         INSERT INTO repair_tickets (
-            ticket_no, device_id, device_sn, product_name, customer_id, customer_name, 
-            issue_description, status_id, status_name, created_at, 
+            ticket_no, device_id, device_sn, product_name, customer_id, customer_name,
+            terminal_customer_id, terminal_customer_name,
+            issue_description, status_id, status_name, created_at,
             problem_category, fault_reason, solution, parts_replaced, repair_cost, result_notes,
             custom_fields
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-        data.ticket_no, 
-        device_id, 
-        data.deviceSn, 
-        product_name, 
-        data.customerId, 
-        cust?.name, 
-        data.issue, 
-        'PENDING', 
-        '待处理', 
+        data.ticket_no,
+        device_id,
+        data.deviceSn,
+        product_name,
+        Number(data.customerId),
+        customerCompany.name,
+        Number(data.terminalCustomerId),
+        terminal.name,
+        data.issue,
+        'PENDING',
+        '待处理',
         new Date().toISOString().split('T')[0],
         data.problem_category,
         data.fault_reason || null,
@@ -2278,7 +3215,23 @@ app.post('/api/repairs', (req, res) => {
     );
     
     // Log Movement: Repair Out
-    if(device) createMovement(device.product_model_id, device.model_name, device.location, 'REPAIR_OUT', '维修出库', -1, data.ticket_no);
+    if (device) {
+        createMovement(
+            device.product_model_id,
+            device.model_name,
+            device.location,
+            'REPAIR_OUT',
+            '维修出库',
+            -1,
+            data.ticket_no,
+            null,
+            null,
+            Number(data.customerId),
+            customerCompany.name,
+            Number(data.terminalCustomerId),
+            terminal.name
+        );
+    }
     
     // 记录操作日志 - 创建维修工单
     createOperationLog(
@@ -2323,12 +3276,26 @@ app.put('/api/repairs/:id/status', (req, res) => {
     );
     
     if (status_id === 'COMPLETED') {
-        const ticket = db.prepare('SELECT device_sn, ticket_no FROM repair_tickets WHERE id=?').get(ticketId) as any;
+        const ticket = db.prepare('SELECT device_sn, ticket_no, customer_id, customer_name, terminal_customer_id, terminal_customer_name FROM repair_tickets WHERE id=?').get(ticketId) as any;
         if(ticket) {
              db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库' WHERE serial_number=?").run(ticket.device_sn);
              const dev = db.prepare("SELECT * FROM devices WHERE serial_number=?").get(ticket.device_sn) as any;
              // Log Movement: Repair In
-             createMovement(dev.product_model_id, dev.model_name, dev.location, 'REPAIR_IN', '维修归还', 1, ticket.ticket_no);
+             createMovement(
+                 dev.product_model_id,
+                 dev.model_name,
+                 dev.location,
+                 'REPAIR_IN',
+                 '维修归还',
+                 1,
+                 ticket.ticket_no,
+                 null,
+                 null,
+                 ticket.customer_id || null,
+                 ticket.customer_name || null,
+                 ticket.terminal_customer_id || null,
+                 ticket.terminal_customer_name || null
+             );
         }
     }
     res.json({success: true});
@@ -2442,12 +3409,26 @@ app.put('/api/repairs/:id', (req, res) => {
     
     // 如果状态变为已完成，处理设备状态
     if (data.status_name === '已完成' && oldTicket.status_name !== '已完成') {
-        const ticket = db.prepare('SELECT device_sn, ticket_no FROM repair_tickets WHERE id=?').get(ticketId) as any;
+        const ticket = db.prepare('SELECT device_sn, ticket_no, customer_id, customer_name, terminal_customer_id, terminal_customer_name FROM repair_tickets WHERE id=?').get(ticketId) as any;
         if (ticket && ticket.device_sn) {
             db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库' WHERE serial_number=?").run(ticket.device_sn);
             const dev = db.prepare("SELECT * FROM devices WHERE serial_number=?").get(ticket.device_sn) as any;
             if (dev) {
-                createMovement(dev.product_model_id, dev.model_name, dev.location, 'REPAIR_IN', '维修归还', 1, ticket.ticket_no);
+                createMovement(
+                 dev.product_model_id,
+                 dev.model_name,
+                 dev.location,
+                 'REPAIR_IN',
+                 '维修归还',
+                 1,
+                 ticket.ticket_no,
+                 null,
+                 null,
+                 ticket.customer_id || null,
+                 ticket.customer_name || null,
+                 ticket.terminal_customer_id || null,
+                 ticket.terminal_customer_name || null
+             );
             }
         }
     }
@@ -2491,25 +3472,207 @@ app.get('/api/devices/:sn/repairs', (req, res) => {
     });
 });
 
+// 9.5 CUSTOMER SALES CONTRACTS (用于退货关联)
+// Requirements: 1.1, 1.2
+// Property 1: 客户销售合同过滤正确性
+// *For any* 客户ID和销售合同数据集，查询该客户的销售合同时，返回的所有合同的 customer_id 都应等于查询的客户ID
+app.get('/api/customers/:id/sales-contracts', (req, res) => {
+    const customerId = Number(req.params.id);
+    if (!customerId || isNaN(customerId)) {
+        return res.status(400).json({ error: '客户ID无效' });
+    }
+    
+    // 验证客户存在且为客户类型
+    const customer = getCustomerCompany(customerId);
+    if (!customer) {
+        return res.status(404).json({ error: '客户不存在' });
+    }
+    
+    // 查询该客户的所有销售合同
+    const contracts = db.prepare(`
+        SELECT 
+            id, contract_no, customer_id, terminal_customer_id, terminal_customer_name,
+            sign_company_name, project_name, total_amount, signed_date,
+            received_amount, warranty_start_date, warranty_end_date
+        FROM sales_contracts 
+        WHERE customer_id = ? 
+        ORDER BY id DESC
+    `).all(customerId) as any[];
+    
+    res.json(contracts);
+});
+
 // 10. RETURNS
-app.get('/api/returns', (req, res) => res.json(db.prepare('SELECT * FROM return_orders ORDER BY id DESC').all().map((r:any)=>({...r,custom_fields:JSON.parse(r.custom_fields||'{}')}))));
+// 支持按销售合同过滤：/api/returns?sales_contract_id=xxx
+app.get('/api/returns', (req, res) => {
+    const salesContractIdRaw = req.query.sales_contract_id;
+    let rows: any[] = [];
+    if (salesContractIdRaw !== undefined) {
+        const salesContractId = Number(salesContractIdRaw);
+        if (!Number.isInteger(salesContractId) || salesContractId <= 0) {
+            return res.status(400).json({ error: 'sales_contract_id 无效' });
+        }
+        rows = db.prepare('SELECT * FROM return_orders WHERE sales_contract_id = ? ORDER BY id DESC').all(salesContractId) as any[];
+    } else {
+        rows = db.prepare('SELECT * FROM return_orders ORDER BY id DESC').all() as any[];
+    }
+    res.json(rows.map((r:any)=>({...r,custom_fields:JSON.parse(r.custom_fields||'{}')})));
+});
+
+// POST /api/returns - 创建退货单（扩展支持合同关联）
+// Requirements: 1.3, 1.4, 2.1
+// Property 3: 退货抵扣金额计算正确性
+// Property 4: 退货单合同关联持久化
 app.post('/api/returns', (req, res) => {
     const data = req.body;
-    const cust = db.prepare('SELECT name FROM companies WHERE id=?').get(data.customerId) as any;
+
+    if (!data.customerId) return res.status(400).json({ error: '请选择客户' });
+    if (!data.terminalCustomerId) return res.status(400).json({ error: '请选择终端客户' });
+
+    const customerCompany = getCustomerCompany(Number(data.customerId));
+    if (!customerCompany) return res.status(400).json({ error: '请选择有效客户' });
+
+    const terminal = getTerminalCustomerOfCompany(Number(data.customerId), Number(data.terminalCustomerId));
+    if (!terminal) return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
+
     const device = db.prepare('SELECT model_name, product_model_id, location FROM devices WHERE serial_number=?').get(data.deviceSn) as any;
-    const info = db.prepare(`INSERT INTO return_orders (rma_no, customer_id, customer_name, device_sn, product_model_name, reason, type, status, created_at, custom_fields) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        data.rma_no, data.customerId, cust?.name, data.deviceSn, device?.model_name, data.reason, data.type, 'PENDING', new Date().toISOString().split('T')[0], JSON.stringify(data.custom_fields||{})
+    
+    // 处理销售合同关联 - Requirements: 1.3, 1.4, 2.1
+    let salesContractId: number | null = null;
+    let salesContractNo: string | null = null;
+    let contractLineId: number | null = null;
+    let returnQuantity: number | null = null;
+    let unitPrice: number | null = null;
+    let suggestedDeduction: number | null = null;
+    
+    if (data.sales_contract_id) {
+        salesContractId = Number(data.sales_contract_id);
+        
+        // 验证销售合同存在且属于该客户
+        const salesContract = db.prepare(`
+            SELECT id, contract_no, customer_id 
+            FROM sales_contracts 
+            WHERE id = ?
+        `).get(salesContractId) as any;
+        
+        if (!salesContract) {
+            return res.status(404).json({ error: '销售合同不存在' });
+        }
+        
+        if (salesContract.customer_id !== Number(data.customerId)) {
+            return res.status(400).json({ error: '销售合同不属于该客户' });
+        }
+        
+        salesContractNo = salesContract.contract_no;
+        
+        // 如果指定了合同明细行
+        if (data.contract_line_id) {
+            contractLineId = Number(data.contract_line_id);
+            
+            // 验证明细行存在且属于该合同
+            const contractLine = db.prepare(`
+                SELECT id, contract_id, unit_price, quantity, shipped_quantity
+                FROM sales_contract_lines 
+                WHERE id = ? AND contract_id = ?
+            `).get(contractLineId, salesContractId) as any;
+            
+            if (!contractLine) {
+                return res.status(404).json({ error: '合同明细行不存在或不属于该合同' });
+            }
+            
+            unitPrice = contractLine.unit_price;
+            
+            // 设置退货数量（默认为1）
+            returnQuantity = data.return_quantity ? Number(data.return_quantity) : 1;
+            
+            // 验证退货数量不超过已发货数量
+            if (returnQuantity > contractLine.shipped_quantity) {
+                return res.status(400).json({ error: '退货数量不能超过已发货数量' });
+            }
+            
+            // Property 3: 计算建议抵扣金额 = 单价 × 退货数量
+            // Requirements: 1.3, 2.1
+            suggestedDeduction = Math.round(unitPrice * returnQuantity * 100) / 100;
+        }
+    }
+    
+    const info = db.prepare(`
+        INSERT INTO return_orders (
+            rma_no,
+            customer_id,
+            customer_name,
+            terminal_customer_id,
+            terminal_customer_name,
+            device_sn,
+            product_model_name,
+            reason,
+            type,
+            status,
+            created_at,
+            custom_fields,
+            sales_contract_id,
+            sales_contract_no,
+            contract_line_id,
+            return_quantity,
+            unit_price,
+            suggested_deduction
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+        data.rma_no,
+        Number(data.customerId),
+        customerCompany.name,
+        Number(data.terminalCustomerId),
+        terminal.name,
+        data.deviceSn,
+        device?.model_name,
+        data.reason,
+        data.type,
+        'PENDING',
+        new Date().toISOString().split('T')[0],
+        JSON.stringify(data.custom_fields || {}),
+        salesContractId,
+        salesContractNo,
+        contractLineId,
+        returnQuantity,
+        unitPrice,
+        suggestedDeduction
     );
     // Update Device to RMA status
     db.prepare("UPDATE devices SET status_id='RMA', status_name='退货待检' WHERE serial_number=?").run(data.deviceSn);
     // Log Movement: Return In (Technically logic might vary, usually on Receive, but simple here)
-    if(device) createMovement(device.product_model_id, device?.model_name, device.location, 'RETURN_IN', '退货入库', 1, data.rma_no);
+    if (device) {
+        createMovement(
+            device.product_model_id,
+            device?.model_name,
+            device.location,
+            'RETURN_IN',
+            '退货入库',
+            1,
+            data.rma_no,
+            null,
+            null,
+            Number(data.customerId),
+            customerCompany.name,
+            Number(data.terminalCustomerId),
+            terminal.name
+        );
+    }
 
-    res.json({id: info.lastInsertRowid});
+    res.json({
+        id: info.lastInsertRowid,
+        suggested_deduction: suggestedDeduction
+    });
 });
+// PUT /api/returns/:id/process - 处理退货（扩展支持财务抵扣）
+// Requirements: 2.2, 2.3, 2.4, 3.2, 3.3, 3.4, 3.5
+// Property 5: 退货退款财务数据一致性
+// Property 6: 换货设备型号一致性
+// Property 7: 换货库存流水完整性
+// Property 8: 换货设备状态一致性
+// Property 9: 换货无财务记录
 app.put('/api/returns/:id/process', (req, res) => {
     const id = Number(req.params.id);
-    const { result, replacementDeviceSn } = req.body || {};
+    const { result, replacementDeviceSn, actual_deduction, deduction_reason } = req.body || {};
     if (!id) return res.status(400).json({ error: '无效的退货单 ID' });
     if (!result) return res.status(400).json({ error: 'result 为必填项' });
 
@@ -2529,29 +3692,120 @@ app.put('/api/returns/:id/process', (req, res) => {
         if (replacementDev.status_id !== 'STOCK') {
             return res.status(409).json({ error: '换货设备必须处于在库状态' });
         }
+        
+        // Property 6: 换货设备型号一致性
+        // Requirements: 3.2 - 验证换货设备与退回设备为同型号产品
+        if (replacementDev.product_model_id !== originalDev.product_model_id) {
+            return res.status(400).json({ error: '换货设备型号必须与退回设备一致' });
+        }
+    }
+
+    // 处理财务抵扣金额
+    let finalDeduction: number | null = null;
+    if (rma.type === 'REFUND' && rma.sales_contract_id) {
+        // 退货退款类型：使用实际抵扣金额或建议抵扣金额
+        finalDeduction = actual_deduction !== undefined && actual_deduction !== null 
+            ? Number(actual_deduction) 
+            : rma.suggested_deduction;
     }
 
     const tx = db.transaction(() => {
-        db.prepare("UPDATE return_orders SET status='COMPLETED', inspection_result=?, replacement_sn=? WHERE id=?")
-            .run(result, replacementDeviceSn || null, id);
+        // 更新退货单状态和抵扣金额
+        db.prepare(`
+            UPDATE return_orders 
+            SET status='COMPLETED', 
+                inspection_result=?, 
+                replacement_sn=?,
+                actual_deduction=?,
+                deduction_reason=?
+            WHERE id=?
+        `).run(result, replacementDeviceSn || null, finalDeduction, deduction_reason || null, id);
 
+        // 处理设备状态
         if (result === 'OK') {
             db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库' WHERE serial_number=?").run(rma.device_sn);
         } else {
             db.prepare("UPDATE devices SET status_id='SCRAP', status_name='已报废' WHERE serial_number=?").run(rma.device_sn);
             // Log Movement: Scrap Out
-            createMovement(originalDev.product_model_id, originalDev.model_name, originalDev.location, 'SCRAP_OUT', '报废出库', -1, rma.rma_no);
+            createMovement(
+                originalDev.product_model_id,
+                originalDev.model_name,
+                originalDev.location,
+                'SCRAP_OUT',
+                '报废出库',
+                -1,
+                rma.rma_no,
+                null,
+                null,
+                rma.customer_id || null,
+                rma.customer_name || null,
+                rma.terminal_customer_id || null,
+                rma.terminal_customer_name || null
+            );
         }
 
-        if (replacementDev) {
-            db.prepare("UPDATE devices SET status_id='SOLD', status_name='已售出', location='换货发出' WHERE serial_number=?").run(replacementDeviceSn);
-            createMovement(replacementDev.product_model_id, replacementDev.model_name, '换货发出', 'REPLACE_OUT', '换货出库', -1, rma.rma_no);
+        // Property 5: 退货退款财务数据一致性
+        // Requirements: 2.3, 2.4 - 退货退款类型的财务处理
+        if (rma.type === 'REFUND' && finalDeduction && finalDeduction > 0 && rma.sales_contract_id) {
+            // 更新销售合同的已收款金额（减去抵扣金额）
+            db.prepare(`
+                UPDATE sales_contracts 
+                SET received_amount = COALESCE(received_amount, 0) - ?
+                WHERE id = ?
+            `).run(finalDeduction, rma.sales_contract_id);
+            
+            // 创建一条负数收款记录用于财务对账
+            db.prepare(`
+                INSERT INTO receipt_records (
+                    contract_id, amount, receipt_date, receipt_method, 
+                    remarks, operator, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            `).run(
+                rma.sales_contract_id,
+                -finalDeduction,  // 负数金额
+                new Date().toISOString().split('T')[0],
+                '退货抵扣',
+                `退货单 ${rma.rma_no} 抵扣`,
+                'system',
+                new Date().toISOString()
+            );
         }
+
+        // Property 7, 8: 换货库存流水完整性和设备状态一致性
+        // Requirements: 3.3, 3.4 - 换货处理
+        if (replacementDev) {
+            // Property 8: 更新换货设备状态为已售出
+            db.prepare("UPDATE devices SET status_id='SOLD', status_name='已售出', location='换货发出' WHERE serial_number=?").run(replacementDeviceSn);
+            
+            // Property 7: 创建换货出库流水
+            createMovement(
+                replacementDev.product_model_id,
+                replacementDev.model_name,
+                '换货发出',
+                'REPLACE_OUT',
+                '换货出库',
+                -1,
+                rma.rma_no,
+                null,
+                null,
+                rma.customer_id || null,
+                rma.customer_name || null,
+                rma.terminal_customer_id || null,
+                rma.terminal_customer_name || null
+            );
+        }
+        
+        // Property 9: 换货无财务记录
+        // Requirements: 3.5 - 换货不涉及金额变动，不创建财务记录
+        // 注意：换货类型不会进入上面的财务处理分支，因为 rma.type !== 'REFUND'
     });
 
     try {
         tx();
-        res.json({ success: true });
+        res.json({ 
+            success: true,
+            actual_deduction: finalDeduction
+        });
     } catch (e: any) {
         console.error('RMA 处理失败', e);
         res.status(500).json({ error: 'RMA 处理失败' });
@@ -2560,11 +3814,45 @@ app.put('/api/returns/:id/process', (req, res) => {
 
 // 11. LOANS
 app.get('/api/loans', (req, res) => res.json(db.prepare('SELECT * FROM loan_orders ORDER BY id DESC').all().map((r:any)=>({...r, device_sn_list: JSON.parse(r.device_sn_list||'[]'), custom_fields:JSON.parse(r.custom_fields||'{}')}))));
+
+/**
+ * 创建借出单 API
+ * Requirements: 5.1, 5.2, 5.3, 5.4
+ * Property 11: 借出单必须关联生效合同
+ * Property 13: 借出单客户信息继承
+ * Property 14: 借出设备状态验证
+ */
 app.post('/api/loans', (req, res) => {
     const data = req.body || {};
-    const borrowerId = Number(data.borrowerId);
+    const loanContractId = Number(data.loan_contract_id);
     const durationDays = Number(data.durationDays);
     const deviceIdsRaw = data.deviceIds;
+
+    // 验证出借合同ID - Requirements: 5.1
+    if (!Number.isInteger(loanContractId) || loanContractId <= 0) {
+        return res.status(400).json({ error: '必须选择一个出借合同 (loan_contract_id 无效)' });
+    }
+
+    // 查询出借合同 - Requirements: 5.1
+    const loanContract = db.prepare(
+        'SELECT * FROM loan_contracts WHERE id = ?'
+    ).get(loanContractId) as any;
+
+    if (!loanContract) {
+        return res.status(404).json({ error: '出借合同不存在' });
+    }
+
+    // 验证出借合同状态为 ACTIVE - Requirements: 5.1, Property 11
+    if (loanContract.status !== 'ACTIVE') {
+        return res.status(400).json({ error: '出借合同未生效，无法创建借出单' });
+    }
+
+    // 从出借合同继承客户和终端客户信息 - Requirements: 5.2, Property 13
+    const borrowerId = loanContract.customer_id;
+    const borrowerName = loanContract.customer_name;
+    const terminalCustomerId = loanContract.terminal_customer_id;
+    const terminalCustomerName = loanContract.terminal_customer_name;
+    const loanContractNo = loanContract.contract_no;
 
     if (!Array.isArray(deviceIdsRaw) || deviceIdsRaw.length === 0) {
         return res.status(400).json({ error: 'deviceIds 必须为非空数组' });
@@ -2576,18 +3864,14 @@ app.post('/api/loans', (req, res) => {
     if (!Number.isFinite(durationDays) || durationDays <= 0) {
         return res.status(400).json({ error: 'durationDays 必须大于 0' });
     }
-    if (!Number.isInteger(borrowerId) || borrowerId <= 0) {
-        return res.status(400).json({ error: 'borrowerId 无效' });
-    }
-
-    const cust = db.prepare('SELECT name FROM companies WHERE id=?').get(borrowerId) as any;
-    if (!cust) return res.status(404).json({ error: '借用方不存在' });
 
     const placeholders = deviceIds.map(() => '?').join(',');
     const devices = db.prepare(`SELECT * FROM devices WHERE id IN (${placeholders})`).all(...deviceIds) as any[];
     if (devices.length !== deviceIds.length) {
         return res.status(400).json({ error: '部分设备不存在' });
     }
+    
+    // 验证设备状态为 STOCK - Requirements: 5.3, Property 14
     const notStock = devices.filter(d => d.status_id !== 'STOCK');
     if (notStock.length > 0) {
         return res.status(409).json({ error: '所选设备必须全部处于在库(STOCK)状态' });
@@ -2599,21 +3883,60 @@ app.post('/api/loans', (req, res) => {
     const due = new Date(Date.now() + durationDays * 86400000).toISOString().split('T')[0];
 
     const tx = db.transaction(() => {
+        // 插入借出单，包含出借合同关联 - Requirements: 5.4
         const info = db.prepare(`
             INSERT INTO loan_orders (
-                loan_no, borrower_id, borrower_name, start_date, due_date, status,
-                device_sn_list, device_model_names, purpose, custom_fields
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                loan_no,
+                borrower_id,
+                borrower_name,
+                terminal_customer_id,
+                terminal_customer_name,
+                start_date,
+                due_date,
+                status,
+                device_sn_list,
+                device_model_names,
+                purpose,
+                custom_fields,
+                loan_contract_id,
+                loan_contract_no
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
-            data.loan_no, borrowerId, cust.name, start, due, 'ACTIVE',
-            JSON.stringify(snList), modelNames, data.purpose || null, JSON.stringify(data.custom_fields || {})
+            data.loan_no,
+            borrowerId,
+            borrowerName,
+            terminalCustomerId,
+            terminalCustomerName,
+            start,
+            due,
+            'ACTIVE',
+            JSON.stringify(snList),
+            modelNames,
+            data.purpose || null,
+            JSON.stringify(data.custom_fields || {}),
+            loanContractId,
+            loanContractNo
         );
 
         db.prepare(`UPDATE devices SET status_id='LOAN', status_name='借出中', current_company_name=? WHERE id IN (${placeholders})`)
-            .run(cust.name, ...deviceIds);
+            .run(borrowerName, ...deviceIds);
 
         devices.forEach(d => {
-            createMovement(d.product_model_id, d.model_name, d.location, 'LOAN_OUT', '借出出库', -1, data.loan_no);
+            createMovement(
+                d.product_model_id,
+                d.model_name,
+                d.location,
+                'LOAN_OUT',
+                '借出出库',
+                -1,
+                data.loan_no,
+                null,
+                null,
+                borrowerId,
+                borrowerName,
+                terminalCustomerId,
+                terminalCustomerName
+            );
         });
 
         return info.lastInsertRowid;
@@ -2629,14 +3952,465 @@ app.post('/api/loans', (req, res) => {
 });
 app.put('/api/loans/:id/close', (req, res) => {
     db.prepare("UPDATE loan_orders SET status='RETURNED', return_date=? WHERE id=?").run(new Date().toISOString().split('T')[0], req.params.id);
-    const loan = db.prepare('SELECT device_sn_list, loan_no FROM loan_orders WHERE id=?').get(req.params.id) as any;
+    const loan = db.prepare('SELECT device_sn_list, loan_no, borrower_id, borrower_name, terminal_customer_id, terminal_customer_name FROM loan_orders WHERE id=?').get(req.params.id) as any;
     const sns = JSON.parse(loan.device_sn_list);
     sns.forEach((sn: string) => {
         db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库', current_company_name=NULL WHERE serial_number=?").run(sn);
         const dev = db.prepare("SELECT * FROM devices WHERE serial_number=?").get(sn) as any;
-        createMovement(dev.product_model_id, dev.model_name, dev.location, 'LOAN_RETURN', '归还入库', 1, loan.loan_no);
+        createMovement(
+            dev.product_model_id,
+            dev.model_name,
+            dev.location,
+            'LOAN_RETURN',
+            '归还入库',
+            1,
+            loan.loan_no,
+            null,
+            null,
+            loan.borrower_id || null,
+            loan.borrower_name || null,
+            loan.terminal_customer_id || null,
+            loan.terminal_customer_name || null
+        );
     });
     res.json({success:true});
+});
+
+// ============================================
+// 12. LOAN CONTRACTS (出借合同)
+// Requirements: 4.1, 4.2, 4.3, 4.4, 4.5
+// ============================================
+
+/**
+ * 生成出借合同编号
+ * Property 10: 出借合同编号格式正确性
+ * 格式：LC-YYYYMMDD-XXX
+ */
+const generateLoanContractNo = (): string => {
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = String(today.getMonth() + 1).padStart(2, '0');
+    const day = String(today.getDate()).padStart(2, '0');
+    const dateStr = `${year}${month}${day}`;
+    
+    // 查询当天已有的合同数量
+    const count = db.prepare(
+        "SELECT COUNT(*) as c FROM loan_contracts WHERE contract_no LIKE ?"
+    ).get(`LC-${dateStr}-%`) as { c: number };
+    
+    const seq = String((count?.c || 0) + 1).padStart(3, '0');
+    return `LC-${dateStr}-${seq}`;
+};
+
+/**
+ * 计算押金状态
+ * Property 15: 押金状态计算正确性
+ */
+const calculateDepositStatusFromRecords = (
+    depositAmount: number,
+    contractId: number
+): string => {
+    if (depositAmount <= 0) {
+        return 'NONE';
+    }
+    
+    const records = db.prepare(
+        "SELECT type FROM deposit_records WHERE loan_contract_id = ?"
+    ).all(contractId) as { type: string }[];
+    
+    const hasReturn = records.some(r => r.type === 'RETURN');
+    if (hasReturn) {
+        return 'RETURNED';
+    }
+    
+    const hasReceive = records.some(r => r.type === 'RECEIVE');
+    if (hasReceive) {
+        return 'RECEIVED';
+    }
+    
+    return 'PENDING';
+};
+
+// GET /api/loan-contracts - 获取出借合同列表
+// Requirements: 4.1
+app.get('/api/loan-contracts', (req, res) => {
+    try {
+        const contracts = db.prepare(`
+            SELECT 
+                lc.*,
+                (SELECT COUNT(*) FROM loan_orders lo 
+                 WHERE lo.loan_contract_id = lc.id AND lo.status = 'ACTIVE') as active_loan_count
+            FROM loan_contracts lc
+            ORDER BY lc.id DESC
+        `).all() as any[];
+        
+        const result = contracts.map(c => ({
+            ...c,
+            custom_fields: JSON.parse(c.custom_fields || '{}')
+        }));
+        
+        res.json(result);
+    } catch (e: any) {
+        console.error('获取出借合同列表失败', e);
+        res.status(500).json({ error: '获取出借合同列表失败' });
+    }
+});
+
+// POST /api/loan-contracts - 创建出借合同
+// Requirements: 4.2, 4.3
+app.post('/api/loan-contracts', (req, res) => {
+    try {
+        const data = req.body || {};
+        const customerId = Number(data.customer_id);
+        const terminalCustomerId = Number(data.terminal_customer_id);
+        
+        // 验证客户
+        if (!Number.isInteger(customerId) || customerId <= 0) {
+            return res.status(400).json({ error: 'customer_id 无效' });
+        }
+        
+        const customer = getCustomerCompany(customerId);
+        if (!customer) {
+            return res.status(404).json({ error: '客户不存在' });
+        }
+        
+        // 验证终端客户
+        if (!Number.isInteger(terminalCustomerId) || terminalCustomerId <= 0) {
+            return res.status(400).json({ error: 'terminal_customer_id 无效' });
+        }
+        
+        const terminal = getTerminalCustomerOfCompany(customerId, terminalCustomerId);
+        if (!terminal) {
+            return res.status(404).json({ error: '终端客户不存在或不属于该客户' });
+        }
+        
+        // 验证日期
+        if (!data.start_date || !data.end_date) {
+            return res.status(400).json({ error: '开始日期和结束日期为必填项' });
+        }
+        
+        const startDate = new Date(data.start_date);
+        const endDate = new Date(data.end_date);
+        if (endDate <= startDate) {
+            return res.status(400).json({ error: '结束日期必须晚于开始日期' });
+        }
+        
+        // 验证押金金额
+        const depositAmount = Number(data.deposit_amount) || 0;
+        if (depositAmount < 0) {
+            return res.status(400).json({ error: '押金金额不能为负数' });
+        }
+        
+        // 生成合同编号
+        const contractNo = generateLoanContractNo();
+        
+        // 计算初始押金状态
+        const depositStatus = depositAmount > 0 ? 'PENDING' : 'NONE';
+        
+        const info = db.prepare(`
+            INSERT INTO loan_contracts (
+                contract_no,
+                customer_id,
+                customer_name,
+                terminal_customer_id,
+                terminal_customer_name,
+                start_date,
+                end_date,
+                deposit_amount,
+                deposit_status,
+                status,
+                terms,
+                remarks,
+                created_at,
+                custom_fields
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+            contractNo,
+            customerId,
+            customer.name,
+            terminalCustomerId,
+            terminal.name,
+            data.start_date,
+            data.end_date,
+            depositAmount,
+            depositStatus,
+            'DRAFT',
+            data.terms || null,
+            data.remarks || null,
+            new Date().toISOString(),
+            JSON.stringify(data.custom_fields || {})
+        );
+        
+        res.json({ id: info.lastInsertRowid, contract_no: contractNo });
+    } catch (e: any) {
+        console.error('创建出借合同失败', e);
+        res.status(500).json({ error: '创建出借合同失败' });
+    }
+});
+
+// GET /api/loan-contracts/:id - 获取出借合同详情（含关联借出单）
+// Requirements: 4.1, 5.5
+app.get('/api/loan-contracts/:id', (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+            return res.status(400).json({ error: 'id 无效' });
+        }
+        
+        const contract = db.prepare(`
+            SELECT * FROM loan_contracts WHERE id = ?
+        `).get(id) as any;
+        
+        if (!contract) {
+            return res.status(404).json({ error: '出借合同不存在' });
+        }
+        
+        // 获取关联的借出单
+        const loanOrders = db.prepare(`
+            SELECT * FROM loan_orders WHERE loan_contract_id = ? ORDER BY id DESC
+        `).all(id) as any[];
+        
+        const result = {
+            ...contract,
+            custom_fields: JSON.parse(contract.custom_fields || '{}'),
+            loan_orders: loanOrders.map((lo: any) => ({
+                ...lo,
+                device_sn_list: JSON.parse(lo.device_sn_list || '[]'),
+                custom_fields: JSON.parse(lo.custom_fields || '{}')
+            })),
+            active_loan_count: loanOrders.filter((lo: any) => lo.status === 'ACTIVE').length
+        };
+        
+        res.json(result);
+    } catch (e: any) {
+        console.error('获取出借合同详情失败', e);
+        res.status(500).json({ error: '获取出借合同详情失败' });
+    }
+});
+
+// PUT /api/loan-contracts/:id/status - 更新出借合同状态
+// Requirements: 4.4, 4.5
+// Property 12: 合同结束条件验证
+app.put('/api/loan-contracts/:id/status', (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        const { status } = req.body || {};
+        
+        if (!Number.isInteger(id) || id <= 0) {
+            return res.status(400).json({ error: 'id 无效' });
+        }
+        
+        const validStatuses = ['DRAFT', 'ACTIVE', 'COMPLETED', 'CANCELLED'];
+        if (!validStatuses.includes(status)) {
+            return res.status(400).json({ error: '无效的状态值' });
+        }
+        
+        const contract = db.prepare('SELECT * FROM loan_contracts WHERE id = ?').get(id) as any;
+        if (!contract) {
+            return res.status(404).json({ error: '出借合同不存在' });
+        }
+        
+        // 状态转换验证
+        const currentStatus = contract.status;
+        
+        // DRAFT -> ACTIVE: 允许
+        // ACTIVE -> COMPLETED: 需要验证所有借出单已归还
+        // ACTIVE -> CANCELLED: 需要验证没有活跃借出单
+        // COMPLETED/CANCELLED -> 其他: 不允许
+        
+        if (currentStatus === 'COMPLETED' || currentStatus === 'CANCELLED') {
+            return res.status(400).json({ error: '已结束或已取消的合同不能变更状态' });
+        }
+        
+        if (status === 'COMPLETED') {
+            // Property 12: 合同结束条件验证
+            // 检查是否有未归还的借出单
+            const activeLoanCount = db.prepare(
+                "SELECT COUNT(*) as c FROM loan_orders WHERE loan_contract_id = ? AND status != 'RETURNED'"
+            ).get(id) as { c: number };
+            
+            if (activeLoanCount.c > 0) {
+                return res.status(400).json({ 
+                    error: '存在未归还的借出单，无法结束合同',
+                    active_loan_count: activeLoanCount.c
+                });
+            }
+        }
+        
+        if (status === 'CANCELLED') {
+            // 检查是否有活跃借出单
+            const activeLoanCount = db.prepare(
+                "SELECT COUNT(*) as c FROM loan_orders WHERE loan_contract_id = ? AND status = 'ACTIVE'"
+            ).get(id) as { c: number };
+            
+            if (activeLoanCount.c > 0) {
+                return res.status(400).json({ 
+                    error: '存在借出中的设备，无法取消合同',
+                    active_loan_count: activeLoanCount.c
+                });
+            }
+        }
+        
+        db.prepare('UPDATE loan_contracts SET status = ? WHERE id = ?').run(status, id);
+        
+        res.json({ success: true });
+    } catch (e: any) {
+        console.error('更新出借合同状态失败', e);
+        res.status(500).json({ error: '更新出借合同状态失败' });
+    }
+});
+
+// ============================================
+// 13. DEPOSIT MANAGEMENT (押金管理)
+// Requirements: 6.1, 6.2, 6.3, 6.5
+// ============================================
+
+// POST /api/loan-contracts/:id/deposit - 记录押金收取/退还
+// Requirements: 6.2, 6.3, 6.5
+// Property 15: 押金状态计算正确性
+app.post('/api/loan-contracts/:id/deposit', (req, res) => {
+    try {
+        const contractId = Number(req.params.id);
+        const data = req.body || {};
+        
+        if (!Number.isInteger(contractId) || contractId <= 0) {
+            return res.status(400).json({ error: 'id 无效' });
+        }
+        
+        // 验证合同存在
+        const contract = db.prepare('SELECT * FROM loan_contracts WHERE id = ?').get(contractId) as any;
+        if (!contract) {
+            return res.status(404).json({ error: '出借合同不存在' });
+        }
+        
+        // 验证押金类型
+        const validTypes = ['RECEIVE', 'RETURN'];
+        if (!validTypes.includes(data.type)) {
+            return res.status(400).json({ error: '无效的押金类型，必须为 RECEIVE 或 RETURN' });
+        }
+        
+        // 验证金额
+        const amount = Number(data.amount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+            return res.status(400).json({ error: '押金金额必须大于0' });
+        }
+        
+        // 验证支付方式
+        if (!data.payment_method) {
+            return res.status(400).json({ error: '支付方式为必填项' });
+        }
+        
+        // 业务规则验证
+        const existingRecords = db.prepare(
+            'SELECT type FROM deposit_records WHERE loan_contract_id = ?'
+        ).all(contractId) as { type: string }[];
+        
+        const hasReceive = existingRecords.some(r => r.type === 'RECEIVE');
+        const hasReturn = existingRecords.some(r => r.type === 'RETURN');
+        
+        if (data.type === 'RECEIVE') {
+            // 如果已经收取过押金，不能再次收取
+            if (hasReceive) {
+                return res.status(400).json({ error: '押金已收取，不能重复收取' });
+            }
+            // 如果合同没有设置押金，不能收取
+            if (contract.deposit_amount <= 0) {
+                return res.status(400).json({ error: '该合同为免押金合同，无需收取押金' });
+            }
+        }
+        
+        if (data.type === 'RETURN') {
+            // 如果没有收取过押金，不能退还
+            if (!hasReceive) {
+                return res.status(400).json({ error: '尚未收取押金，无法退还' });
+            }
+            // 如果已经退还过押金，不能再次退还
+            if (hasReturn) {
+                return res.status(400).json({ error: '押金已退还，不能重复退还' });
+            }
+        }
+        
+        const recordDate = data.record_date || new Date().toISOString().split('T')[0];
+        
+        const tx = db.transaction(() => {
+            // 插入押金记录
+            const info = db.prepare(`
+                INSERT INTO deposit_records (
+                    loan_contract_id,
+                    type,
+                    amount,
+                    record_date,
+                    payment_method,
+                    remarks,
+                    operator,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+                contractId,
+                data.type,
+                amount,
+                recordDate,
+                data.payment_method,
+                data.remarks || null,
+                data.operator || 'Admin',
+                new Date().toISOString()
+            );
+            
+            // 更新合同押金状态
+            // Property 15: 押金状态计算正确性
+            const newDepositStatus = calculateDepositStatusFromRecords(contract.deposit_amount, contractId);
+            db.prepare('UPDATE loan_contracts SET deposit_status = ? WHERE id = ?').run(newDepositStatus, contractId);
+            
+            return info.lastInsertRowid;
+        });
+        
+        const newId = tx();
+        
+        // 获取更新后的合同信息
+        const updatedContract = db.prepare('SELECT deposit_status FROM loan_contracts WHERE id = ?').get(contractId) as any;
+        
+        res.json({ 
+            id: newId, 
+            deposit_status: updatedContract.deposit_status 
+        });
+    } catch (e: any) {
+        console.error('记录押金失败', e);
+        res.status(500).json({ error: '记录押金失败' });
+    }
+});
+
+// GET /api/loan-contracts/:id/deposits - 获取押金记录
+// Requirements: 6.1
+app.get('/api/loan-contracts/:id/deposits', (req, res) => {
+    try {
+        const contractId = Number(req.params.id);
+        
+        if (!Number.isInteger(contractId) || contractId <= 0) {
+            return res.status(400).json({ error: 'id 无效' });
+        }
+        
+        // 验证合同存在
+        const contract = db.prepare('SELECT id, deposit_amount, deposit_status FROM loan_contracts WHERE id = ?').get(contractId) as any;
+        if (!contract) {
+            return res.status(404).json({ error: '出借合同不存在' });
+        }
+        
+        // 获取押金记录
+        const records = db.prepare(`
+            SELECT * FROM deposit_records 
+            WHERE loan_contract_id = ? 
+            ORDER BY created_at DESC
+        `).all(contractId);
+        
+        res.json({
+            deposit_amount: contract.deposit_amount,
+            deposit_status: contract.deposit_status,
+            records
+        });
+    } catch (e: any) {
+        console.error('获取押金记录失败', e);
+        res.status(500).json({ error: '获取押金记录失败' });
+    }
 });
 
 // Enums & Custom Fields & OneTime (Unchanged)
@@ -2862,7 +4636,62 @@ app.delete('/api/custom-fields/:id', (req, res) => {
 app.get('/api/onetime', (req, res) => res.json(db.prepare('SELECT * FROM one_time_purchases ORDER BY id DESC').all()));
 app.post('/api/onetime', (req, res) => { const amt = req.body.quantity * req.body.unit_price; const info = db.prepare(`INSERT INTO one_time_purchases (record_no, project_name, consignee, address, expected_date, item_name, specification, unit, quantity, unit_price, amount, notes) VALUES (@record_no, @project_name, @consignee, @address, @expected_date, @item_name, @specification, 'EA', @quantity, @unit_price, @amount, @notes)`).run({...req.body, amount: amt}); res.json({id: info.lastInsertRowid}); });
 app.get('/api/improvements', (req, res) => res.json(db.prepare('SELECT * FROM improvement_suggestions ORDER BY id DESC').all()));
-app.post('/api/improvements', (req, res) => { const p = db.prepare('SELECT model_name FROM products WHERE id=?').get(req.body.product_model_id) as any; const c = db.prepare('SELECT name FROM companies WHERE id=?').get(req.body.customer_id) as any; db.prepare(`INSERT INTO improvement_suggestions (product_model_id, product_model_name, customer_id, customer_name, reporter, defect_desc, suggestion, status_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(req.body.product_model_id, p?.model_name, req.body.customer_id, c?.name, req.body.reporter, req.body.defect_desc, req.body.suggestion, 'PENDING', new Date().toISOString().split('T')[0]); res.json({success: true}); });
+app.post('/api/improvements', (req, res) => {
+    const body = req.body || {};
+
+    const customerId = Number(body.customer_id);
+    const terminalCustomerId = Number(body.terminal_customer_id);
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+        return res.status(400).json({ error: '请选择客户' });
+    }
+    if (!Number.isInteger(terminalCustomerId) || terminalCustomerId <= 0) {
+        return res.status(400).json({ error: '请选择终端客户' });
+    }
+
+    const customer = getCustomerCompany(customerId);
+    if (!customer) {
+        return res.status(400).json({ error: '请选择有效客户' });
+    }
+    const terminal = getTerminalCustomerOfCompany(customerId, terminalCustomerId);
+    if (!terminal) {
+        return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
+    }
+
+    const p = db.prepare('SELECT model_name FROM products WHERE id=?').get(body.product_model_id) as any;
+    if (!p) {
+        return res.status(404).json({ error: '产品型号不存在' });
+    }
+
+    db.prepare(`
+        INSERT INTO improvement_suggestions (
+            product_model_id,
+            product_model_name,
+            customer_id,
+            customer_name,
+            terminal_customer_id,
+            terminal_customer_name,
+            reporter,
+            defect_desc,
+            suggestion,
+            status_id,
+            created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+        body.product_model_id,
+        p.model_name,
+        customerId,
+        customer.name,
+        terminalCustomerId,
+        terminal.name,
+        body.reporter,
+        body.defect_desc,
+        body.suggestion,
+        'PENDING',
+        new Date().toISOString().split('T')[0]
+    );
+
+    res.json({ success: true });
+});
 
 // ============================================
 // PAYMENT RECORDS API (付款记录)
@@ -3345,6 +5174,75 @@ app.get('/api/stats/dashboard-enhanced', (req, res) => {
         `).all() as any[];
         
         // ============================================
+        // 5. 退货统计 (Requirements: 7.1, 7.2)
+        // ============================================
+        
+        // 待处理退货数量
+        const pendingReturnResult = db.prepare(`
+            SELECT COUNT(*) as count
+            FROM return_orders
+            WHERE status = 'PENDING'
+        `).get() as any;
+        const pendingReturnCount = pendingReturnResult?.count || 0;
+        
+        // 按退货类型分类统计（数量和金额）
+        const returnByTypeResult = db.prepare(`
+            SELECT 
+                type,
+                CASE type
+                    WHEN 'REFUND' THEN '退款'
+                    WHEN 'REPLACEMENT' THEN '换货补发'
+                    ELSE type
+                END as type_label,
+                COUNT(*) as count,
+                COALESCE(SUM(actual_deduction), 0) as total_amount
+            FROM return_orders
+            GROUP BY type
+            ORDER BY count DESC
+        `).all() as any[];
+        
+        // ============================================
+        // 6. 借出统计 (Requirements: 7.3)
+        // ============================================
+        
+        // 当前借出设备数量（状态为 ACTIVE 的借出单）
+        const activeLoanResult = db.prepare(`
+            SELECT COUNT(*) as count
+            FROM loan_orders
+            WHERE status = 'ACTIVE'
+        `).get() as any;
+        const activeLoanCount = activeLoanResult?.count || 0;
+        
+        // 逾期借出数量（状态为 ACTIVE 且 due_date < 当前日期）
+        const overdueLoanResult = db.prepare(`
+            SELECT COUNT(*) as count
+            FROM loan_orders
+            WHERE status = 'ACTIVE'
+              AND due_date IS NOT NULL
+              AND due_date < ?
+        `).get(todayStr) as any;
+        const overdueLoanCount = overdueLoanResult?.count || 0;
+        
+        // 即将到期的出借合同（7天内）
+        const sevenDaysLater = new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000);
+        const sevenDaysLaterStr = sevenDaysLater.toISOString().split('T')[0];
+        
+        const expiringContractsResult = db.prepare(`
+            SELECT 
+                id as contract_id,
+                contract_no,
+                customer_name,
+                end_date,
+                CAST(julianday(end_date) - julianday(?) AS INTEGER) as days_remaining
+            FROM loan_contracts
+            WHERE status = 'ACTIVE'
+              AND end_date IS NOT NULL
+              AND end_date >= ?
+              AND end_date <= ?
+            ORDER BY end_date ASC
+        `).all(todayStr, todayStr, sevenDaysLaterStr) as any[];
+        
+        // ============================================
         // 组装返回数据
         // ============================================
         
@@ -3363,6 +5261,15 @@ app.get('/api/stats/dashboard-enhanced', (req, res) => {
             repairStats: {
                 byCategory: repairByCategoryResult,
                 topProducts: topProductsResult
+            },
+            returnStats: {
+                pendingCount: pendingReturnCount,
+                byType: returnByTypeResult
+            },
+            loanStats: {
+                activeCount: activeLoanCount,
+                overdueCount: overdueLoanCount,
+                expiringContracts: expiringContractsResult
             }
         };
         

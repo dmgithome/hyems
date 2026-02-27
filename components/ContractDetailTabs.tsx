@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { PurchaseContract, SalesContract, PurchaseContractLine, SalesContractLine, PaymentRecord, ReceiptRecord, InvoiceRecord, OperationLog, StockDocument, StockDocumentDetail, EntityType } from '../types';
+import { PurchaseContract, SalesContract, PurchaseContractLine, SalesContractLine, PaymentRecord, ReceiptRecord, InvoiceRecord, OperationLog, StockDocument, StockDocumentDetail, EntityType, ReturnOrder } from '../types';
 import { api } from '../services/api';
 import { ContractLinesTable } from './ContractLinesTable';
 import { FinancialRecordsPanel } from './FinancialRecordsPanel';
@@ -28,6 +28,8 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
   const [expandedDocIds, setExpandedDocIds] = useState<Set<number>>(() => new Set());
   const [docDetailsMap, setDocDetailsMap] = useState<Record<number, StockDocumentDetail>>({});
   const [docDetailsLoadingMap, setDocDetailsLoadingMap] = useState<Record<number, boolean>>({});
+  const [returnOrders, setReturnOrders] = useState<ReturnOrder[]>([]);
+  const [returnOrdersLoading, setReturnOrdersLoading] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
   // 加载明细行数据
@@ -61,6 +63,20 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
       }
     } catch (err) {
       console.error('加载财务记录失败:', err);
+    }
+  };
+
+  // 加载销售合同关联退货记录（用于抵扣汇总）
+  const loadReturnOrders = async () => {
+    if (type !== 'sales') return;
+    setReturnOrdersLoading(true);
+    try {
+      const data = await api.getReturnOrdersBySalesContract(contract.id);
+      setReturnOrders(data);
+    } catch (err) {
+      console.error('加载退货记录失败:', err);
+    } finally {
+      setReturnOrdersLoading(false);
     }
   };
 
@@ -122,6 +138,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
           break;
         case 'financial':
           await loadFinancialRecords();
+          await loadReturnOrders();
           break;
         case 'docs':
           await loadDocuments();
@@ -139,7 +156,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
   // 刷新数据
   const handleRefresh = async () => {
     setIsLoading(true);
-    await Promise.all([loadLines(), loadFinancialRecords(), loadDocuments(), loadLogs()]);
+    await Promise.all([loadLines(), loadFinancialRecords(), loadReturnOrders(), loadDocuments(), loadLogs()]);
     setIsLoading(false);
     onUpdate?.();
   };
@@ -197,20 +214,97 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
 
             {/* 财务记录 */}
             {activeTab === 'financial' && (
-              <FinancialRecordsPanel
-                contractId={contract.id}
-                type={type}
-                totalAmount={contract.total_amount}
-                paidAmount={type === 'purchase' ? (contract as PurchaseContract).paid_amount || 0 : 0}
-                receivedAmount={type === 'sales' ? (contract as SalesContract).received_amount || 0 : 0}
-                invoicedAmount={contract.invoiced_amount || 0}
-                payments={payments}
-                receipts={receipts}
-                invoices={invoices}
-                onRefresh={handleRefresh}
-                entityType={type === 'purchase' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT'}
-                record={contract}
-              />
+              <div className="space-y-6">
+                <FinancialRecordsPanel
+                  contractId={contract.id}
+                  type={type}
+                  totalAmount={contract.total_amount}
+                  paidAmount={type === 'purchase' ? (contract as PurchaseContract).paid_amount || 0 : 0}
+                  receivedAmount={type === 'sales' ? (contract as SalesContract).received_amount || 0 : 0}
+                  invoicedAmount={contract.invoiced_amount || 0}
+                  payments={payments}
+                  receipts={receipts}
+                  invoices={invoices}
+                  onRefresh={handleRefresh}
+                  entityType={type === 'purchase' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT'}
+                  record={contract}
+                />
+
+                {type === 'sales' && (
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <div className="flex items-center justify-between mb-3">
+                      <h4 className="font-medium text-slate-800 flex items-center gap-2">
+                        <History size={16} />
+                        退货抵扣
+                      </h4>
+                      <span className="text-xs text-slate-500">
+                        共 {returnOrders.length} 单
+                      </span>
+                    </div>
+
+                    {returnOrdersLoading ? (
+                      <div className="text-center py-6 text-slate-400 text-sm">加载退货记录中...</div>
+                    ) : returnOrders.length === 0 ? (
+                      <div className="text-center py-6 text-slate-400 text-sm">暂无退货记录</div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-3 gap-4 mb-4 text-sm">
+                          <div className="bg-slate-50 rounded-lg p-3">
+                            <div className="text-slate-500 text-xs">实际抵扣汇总</div>
+                            <div className="text-lg font-bold text-emerald-600">
+                              ¥{returnOrders.reduce((sum, r) => sum + (r.actual_deduction || 0), 0).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="bg-slate-50 rounded-lg p-3">
+                            <div className="text-slate-500 text-xs">待处理建议抵扣</div>
+                            <div className="text-lg font-bold text-amber-600">
+                              ¥{returnOrders.filter(r => r.actual_deduction === undefined || r.actual_deduction === null).reduce((sum, r) => sum + (r.suggested_deduction || 0), 0).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="bg-slate-50 rounded-lg p-3">
+                            <div className="text-slate-500 text-xs">待处理退货</div>
+                            <div className="text-lg font-bold text-purple-600">
+                              {returnOrders.filter(r => r.status !== 'COMPLETED').length} 单
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-sm">
+                            <thead className="bg-slate-50 text-slate-500">
+                              <tr>
+                                <th className="text-left py-2 px-2 font-medium">退货单号</th>
+                                <th className="text-left py-2 px-2 font-medium">类型</th>
+                                <th className="text-left py-2 px-2 font-medium">状态</th>
+                                <th className="text-right py-2 px-2 font-medium">数量</th>
+                                <th className="text-right py-2 px-2 font-medium">抵扣金额</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {returnOrders.map(order => {
+                                const deduction = order.actual_deduction ?? order.suggested_deduction ?? 0;
+                                return (
+                                  <tr key={order.id} className="border-b border-slate-100">
+                                    <td className="py-2 px-2 font-mono text-slate-800">{order.rma_no}</td>
+                                    <td className="py-2 px-2 text-slate-700">
+                                      {order.type === 'REFUND' ? '退款' : '换货'}
+                                    </td>
+                                    <td className="py-2 px-2 text-slate-600">{order.status}</td>
+                                    <td className="py-2 px-2 text-right">{order.return_quantity || 1}</td>
+                                    <td className="py-2 px-2 text-right text-emerald-600 font-medium">
+                                      ¥{deduction.toLocaleString()}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* 出入库单据 */}

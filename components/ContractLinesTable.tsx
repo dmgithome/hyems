@@ -4,6 +4,7 @@ import { api } from '../services/api';
 import { Modal } from './Modal';
 import { Plus, Edit, Trash2, Package, Search, ArrowDownToLine, ArrowUpFromLine, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { EnumSelect } from './EnumSelect';
 
 interface ContractLinesTableProps {
   contractId: number;
@@ -582,10 +583,11 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">入库仓库/位置</label>
-                <input
-                  type="text"
+                <EnumSelect
+                  typeCode="WAREHOUSE"
                   value={inboundWarehouse}
-                  onChange={(e) => setInboundWarehouse(e.target.value)}
+                  onChange={setInboundWarehouse}
+                  required
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
                 />
               </div>

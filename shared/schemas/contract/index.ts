@@ -48,6 +48,7 @@ export const purchaseContractSchema = purchaseContractCreateSchema.extend({
 export const salesContractCreateSchema = z.object({
   contract_no: z.string().min(1, '合同编号必填'),
   customer_id: z.coerce.number().min(1, '请选择客户'),
+  terminal_customer_id: z.coerce.number().min(1, '请选择终端客户'),
   sign_company_name: z.string().optional(),
   project_name: z.string().min(1, '项目名称必填'),
   total_amount: z.coerce.number().min(0.01, '金额必须大于0'),
@@ -64,6 +65,7 @@ export const salesContractUpdateSchema = salesContractCreateSchema.partial();
 
 export const salesContractSchema = salesContractCreateSchema.extend({
   id: z.number(),
+  terminal_customer_name: z.string().optional(),
   // 财务金额由“财务登记子域”累加生成，创建/编辑合同不允许手填
   received_amount: z.number().optional(),
   invoiced_amount: z.number().optional(),

@@ -6,6 +6,8 @@ import {
   LayoutDashboard, 
   Package, 
   Truck, 
+  ArrowDownToLine,
+  ArrowUpFromLine,
   Users, 
 	  FileText, 
 	  Menu, 
@@ -66,13 +68,16 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
           </div>
           <SidebarItem icon={LayoutDashboard} label="仪表盘" id="dashboard" active={activeTab === 'dashboard'} onClick={onTabChange} />
           <SidebarItem icon={Package} label="库存总览" id="inventory" active={activeTab === 'inventory'} onClick={onTabChange} />
+          <SidebarItem icon={ArrowDownToLine} label="采购入库" id="purchase-inbounds" active={activeTab === 'purchase-inbounds'} onClick={onTabChange} />
+          <SidebarItem icon={ArrowUpFromLine} label="销售出库" id="sales-outbounds" active={activeTab === 'sales-outbounds'} onClick={onTabChange} />
           <SidebarItem icon={Monitor} label="设备台账" id="devices" active={activeTab === 'devices'} onClick={onTabChange} />
           <SidebarItem icon={Truck} label="库存流水" id="movements" active={activeTab === 'movements'} onClick={onTabChange} />
           
           <div className="mt-6 px-4 mb-2 text-xs font-semibold text-slate-400 uppercase tracking-wider">
              {sidebarOpen ? '商务管理' : '...'}
           </div>
-          <SidebarItem icon={FileText} label="合同管理" id="contracts" active={activeTab === 'contracts'} onClick={onTabChange} />
+		  <SidebarItem icon={FileText} label="采购合同" id="purchase-contracts" active={activeTab === 'purchase-contracts'} onClick={onTabChange} />
+		  <SidebarItem icon={FileText} label="销售合同" id="sales-contracts" active={activeTab === 'sales-contracts'} onClick={onTabChange} />
           <SidebarItem icon={Users} label="合作伙伴" id="partners" active={activeTab === 'partners'} onClick={onTabChange} />
           <SidebarItem icon={ShoppingBag} label="一次性采购" id="onetime" active={activeTab === 'onetime'} onClick={onTabChange} />
           
@@ -81,6 +86,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
           </div>
           <SidebarItem icon={Wrench} label="维修工单" id="repairs" active={activeTab === 'repairs'} onClick={onTabChange} />
           <SidebarItem icon={RefreshCcw} label="退货管理 (RMA)" id="returns" active={activeTab === 'returns'} onClick={onTabChange} />
+          <SidebarItem icon={FileText} label="出借合同" id="loan-contracts" active={activeTab === 'loan-contracts'} onClick={onTabChange} />
           <SidebarItem icon={Briefcase} label="借出管理 (Loan)" id="loans" active={activeTab === 'loans'} onClick={onTabChange} />
           <SidebarItem icon={Lightbulb} label="产品优化建议" id="improvements" active={activeTab === 'improvements'} onClick={onTabChange} />
 

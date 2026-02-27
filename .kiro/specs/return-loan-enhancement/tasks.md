@@ -1,0 +1,194 @@
+# 实现计划
+
+- [x] 1. 数据库结构扩展
+  - [x] 1.1 创建出借合同表 (loan_contracts) 和押金记录表 (deposit_records)
+    - 在 backend/server.ts 的 initSchema 函数中添加建表语句
+    - 添加必要的迁移语句确保现有数据库兼容
+    - _Requirements: 4.1, 4.2, 6.1_
+  - [x] 1.2 扩展退货单表 (return_orders) 添加合同关联字段
+    - 添加 sales_contract_id, sales_contract_no, contract_line_id 等字段
+    - 添加 return_quantity, unit_price, suggested_deduction, actual_deduction 等字段
+    - _Requirements: 1.4, 2.1_
+  - [x] 1.3 扩展借出单表 (loan_orders) 添加出借合同关联字段
+    - 添加 loan_contract_id, loan_contract_no 字段
+    - _Requirements: 5.4_
+
+- [x] 2. TypeScript 类型定义
+  - [x] 2.1 在 types.ts 中添加出借合同和押金记录类型定义
+    - 添加 LoanContract, DepositRecord 接口
+    - 添加出借合同状态和押金状态枚举
+    - _Requirements: 4.1, 6.1_
+  - [x] 2.2 扩展 ReturnOrder 和 LoanOrder 类型定义
+    - 添加合同关联字段类型
+    - _Requirements: 1.4, 5.4_
+  - [x] 2.3 编写属性测试：数据序列化往返一致性
+    - **Property 18: 数据序列化往返一致性**
+    - **Validates: Requirements 8.1, 8.2, 8.3, 8.4, 8.5**
+
+- [x] 3. 出借合同后端 API 实现
+  - [x] 3.1 实现出借合同 CRUD API
+    - GET /api/loan-contracts - 获取列表
+    - POST /api/loan-contracts - 创建合同
+    - GET /api/loan-contracts/:id - 获取详情（含关联借出单）
+    - PUT /api/loan-contracts/:id/status - 更新状态
+    - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5_
+  - [x] 3.2 编写属性测试：出借合同编号格式正确性
+    - **Property 10: 出借合同编号格式正确性**
+    - **Validates: Requirements 4.3**
+  - [x] 3.3 编写属性测试：合同结束条件验证
+    - **Property 12: 合同结束条件验证**
+    - **Validates: Requirements 4.5**
+  - [x] 3.4 实现押金管理 API
+    - POST /api/loan-contracts/:id/deposit - 记录押金收取/退还
+    - GET /api/loan-contracts/:id/deposits - 获取押金记录
+    - _Requirements: 6.1, 6.2, 6.3, 6.5_
+  - [x] 3.5 编写属性测试：押金状态计算正确性
+    - **Property 15: 押金状态计算正确性**
+    - **Validates: Requirements 6.1, 6.2, 6.3, 6.5**
+
+- [x] 4. Checkpoint - 确保所有测试通过
+  - 确保所有测试通过，如有问题请询问用户。
+
+- [x] 5. 退货功能后端 API 扩展
+  - [x] 5.1 实现客户销售合同查询 API
+    - GET /api/customers/:id/sales-contracts - 获取客户的销售合同列表
+    - GET /api/sales-contracts/:id/lines - 获取合同明细行
+    - _Requirements: 1.1, 1.2_
+  - [x] 5.2 编写属性测试：客户销售合同过滤正确性
+    - **Property 1: 客户销售合同过滤正确性**
+    - **Validates: Requirements 1.1**
+  - [x] 5.3 编写属性测试：合同明细行归属正确性
+    - **Property 2: 合同明细行归属正确性**
+    - **Validates: Requirements 1.2**
+  - [x] 5.4 扩展退货单创建 API 支持合同关联
+    - 修改 POST /api/returns 支持 sales_contract_id, contract_line_id 等参数
+    - 自动计算建议抵扣金额
+    - _Requirements: 1.3, 1.4, 2.1_
+  - [x] 5.5 编写属性测试：退货抵扣金额计算正确性
+    - **Property 3: 退货抵扣金额计算正确性**
+    - **Validates: Requirements 1.3, 2.1**
+  - [x] 5.6 编写属性测试：退货单合同关联持久化
+    - **Property 4: 退货单合同关联持久化**
+    - **Validates: Requirements 1.4**
+  - [x] 5.7 扩展退货处理 API 支持财务抵扣
+    - 修改 PUT /api/returns/:id/process 支持 actual_deduction 参数
+    - 退货退款类型：更新销售合同已收款金额，创建负数收款记录
+    - 退货换货类型：验证换货设备型号，创建双向库存流水
+    - _Requirements: 2.2, 2.3, 2.4, 3.2, 3.3, 3.4, 3.5_
+  - [x] 5.8 编写属性测试：退货退款财务数据一致性
+    - **Property 5: 退货退款财务数据一致性**
+    - **Validates: Requirements 2.3, 2.4**
+  - [x] 5.9 编写属性测试：换货设备型号一致性
+    - **Property 6: 换货设备型号一致性**
+    - **Validates: Requirements 3.2**
+  - [x] 5.10 编写属性测试：换货库存流水完整性
+    - **Property 7: 换货库存流水完整性**
+    - **Validates: Requirements 3.3**
+  - [x] 5.11 编写属性测试：换货设备状态一致性
+    - **Property 8: 换货设备状态一致性**
+    - **Validates: Requirements 3.4**
+  - [x] 5.12 编写属性测试：换货无财务记录
+    - **Property 9: 换货无财务记录**
+    - **Validates: Requirements 3.5**
+
+- [x] 6. Checkpoint - 确保所有测试通过
+  - 确保所有测试通过，如有问题请询问用户。
+
+- [x] 7. 借出功能后端 API 扩展
+  - [x] 7.1 扩展借出单创建 API 支持出借合同关联
+    - 修改 POST /api/loans 要求 loan_contract_id 参数
+    - 验证出借合同状态为 ACTIVE
+    - 自动继承客户和终端客户信息
+    - _Requirements: 5.1, 5.2, 5.3, 5.4_
+  - [x] 7.2 编写属性测试：借出单必须关联生效合同
+    - **Property 11: 借出单必须关联生效合同**
+    - **Validates: Requirements 4.4, 5.1**
+  - [x] 7.3 编写属性测试：借出单客户信息继承
+    - **Property 13: 借出单客户信息继承**
+    - **Validates: Requirements 5.2, 5.4**
+  - [x] 7.4 编写属性测试：借出设备状态验证
+    - **Property 14: 借出设备状态验证**
+    - **Validates: Requirements 5.3**
+
+- [x] 8. Checkpoint - 确保所有测试通过
+  - 确保所有测试通过，如有问题请询问用户。
+
+- [x] 9. 前端 API 服务扩展
+  - [x] 9.1 在 services/api.ts 中添加出借合同相关 API 调用
+    - getLoanContracts, createLoanContract, getLoanContractDetail
+    - updateLoanContractStatus, recordDeposit
+    - _Requirements: 4.1, 6.1_
+  - [x] 9.2 在 services/api.ts 中添加退货合同关联 API 调用
+    - getCustomerSalesContracts, getSalesContractLines
+    - _Requirements: 1.1, 1.2_
+
+- [x] 10. 出借合同前端组件实现
+  - [x] 10.1 创建 LoanContractList.tsx 组件
+    - 合同列表展示（编号、客户、状态、押金状态、到期预警）
+    - 创建合同弹窗表单
+    - 合同详情弹窗（含关联借出单列表）
+    - 押金操作弹窗
+    - _Requirements: 4.1, 4.2, 5.5, 6.2, 7.5_
+  - [x] 10.2 编写属性测试：合同到期预警判断正确性
+    - **Property 17: 合同到期预警判断正确性**
+    - **Validates: Requirements 7.5**
+  - [x] 10.3 在 Layout.tsx 侧边栏添加"出借合同"菜单项
+    - 添加菜单图标和路由
+    - _Requirements: 4.1_
+  - [x] 10.4 在 App.tsx 添加出借合同 Tab 路由
+    - 添加 LOAN_CONTRACT Tab 和对应组件渲染
+    - _Requirements: 4.1_
+
+- [x] 11. 退货管理前端组件扩展
+  - [x] 11.1 扩展 ReturnList.tsx 创建表单支持合同关联
+    - 添加销售合同选择下拉框
+    - 添加合同明细行选择
+    - 自动计算并显示建议抵扣金额
+    - _Requirements: 1.1, 1.2, 1.3, 1.5_
+  - [x] 11.2 扩展 ReturnList.tsx 处理弹窗支持抵扣金额调整
+    - 退货退款类型：显示抵扣金额输入框和调整原因
+    - 退货换货类型：显示换货设备选择（同型号过滤）
+    - _Requirements: 2.2, 3.1, 3.2_
+  - [x] 11.3 扩展 ReturnList.tsx 详情显示关联合同信息
+    - 显示原销售合同编号和明细信息
+    - 显示抵扣金额信息
+    - _Requirements: 1.5, 2.5_
+
+- [x] 12. 借出管理前端组件扩展
+  - [x] 12.1 扩展 LoanList.tsx 创建表单支持出借合同关联
+    - 添加出借合同选择下拉框（仅显示生效中的合同）
+    - 选择合同后自动填充客户和终端客户
+    - _Requirements: 5.1, 5.2_
+  - [x] 12.2 扩展 LoanList.tsx 列表显示关联合同编号
+    - 添加合同编号列
+    - 逾期借出高亮显示
+    - _Requirements: 5.5, 7.4_
+  - [x] 12.3 编写属性测试：逾期借出判断正确性
+    - **Property 16: 逾期借出判断正确性**
+    - **Validates: Requirements 7.4**
+
+- [x] 13. 仪表盘统计扩展
+  - [x] 13.1 扩展 Dashboard.tsx 显示退货和借出统计
+    - 显示待处理退货数量
+    - 显示逾期借出数量
+    - 按退货类型分类显示统计
+    - _Requirements: 7.1, 7.2, 7.3_
+
+- [x] 14. Final Checkpoint - 确保所有测试通过
+  - 确保所有测试通过，如有问题请询问用户。
+
+- [x] 15. 销售合同详情补充退货抵扣展示
+  - [x] 15.1 支持按销售合同筛选退货记录
+    - GET /api/returns?sales_contract_id=xxx
+    - _Requirements: 2.5_
+  - [x] 15.2 销售合同详情展示退货记录与抵扣汇总
+    - 在 ContractDetailTabs.tsx 中新增展示区块
+    - _Requirements: 2.5_
+
+- [x] 16. 押金退还允许合同结束后处理
+  - [x] 16.1 合同已结束且押金已收取时展示退还入口与提示
+    - _Requirements: 6.4_
+
+- [x] 17. 需求口径修订：借出统计以出借合同到期为准
+  - 更新需求/设计/任务文档描述
+  - _Requirements: 7.3, 7.5_

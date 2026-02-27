@@ -1,9 +1,9 @@
 
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { api, generateCode } from '../services/api';
-import { LoanOrder, Company, Device, EnumItem, SortState, EntityType } from '../types';
+import { LoanOrder, Company, Device, EnumItem, SortState, EntityType, TerminalCustomer, LoanContract } from '../types';
 import { getColorMap } from './colorUtils';
-import { Search, Plus, Calendar, Clock, Undo2, Lock, X, Filter } from 'lucide-react';
+import { Search, Plus, Calendar, Clock, Undo2, Lock, X, Filter, FileText } from 'lucide-react';
 import { Modal } from './Modal';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DetailCustomFields } from './DetailCustomFields';
@@ -59,8 +59,13 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
 export const LoanList: React.FC = () => {
   const [loans, setLoans] = useState<LoanOrder[]>([]);
   const [borrowers, setBorrowers] = useState<Company[]>([]);
+  const [terminalCustomers, setTerminalCustomers] = useState<TerminalCustomer[]>([]);
+  const [terminalCustomersLoading, setTerminalCustomersLoading] = useState(false);
   const [inventory, setInventory] = useState<Device[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  
+  // 出借合同列表（仅生效中的合同）- Requirements: 5.1
+  const [loanContracts, setLoanContracts] = useState<LoanContract[]>([]);
 
   // Enum dictionary for loan status
   const [loanStatusMap, setLoanStatusMap] = useState<Record<string, EnumItem>>({});
@@ -79,7 +84,9 @@ export const LoanList: React.FC = () => {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createForm, setCreateForm] = useState({
       loan_no: '',
+      loanContractId: 0,  // 出借合同ID - Requirements: 5.1
       borrowerId: 0,
+      terminalCustomerId: 0,
       duration: 7,
       selectedDeviceIds: [] as number[],
       purpose: '',
@@ -96,11 +103,15 @@ export const LoanList: React.FC = () => {
         api.getCompanies(),
         // Get all available devices (In Stock)
         // In a real huge app, we'd use a special search API for "available for loan", but filtered full list is fine for < 1000 items
-        api.getDevices({ status: 'STOCK', limit: 1000 }) 
-    ]).then(([loanList, comps, devRes]) => {
+        api.getDevices({ status: 'STOCK', limit: 1000 }),
+        // 获取出借合同列表 - Requirements: 5.1
+        api.getLoanContracts()
+    ]).then(([loanList, comps, devRes, contracts]) => {
       setLoans(loanList);
-      setBorrowers(comps);
+      setBorrowers(comps.filter(c => c.type_code === 'CUSTOMER'));
       setInventory(devRes.data); // Use .data from paginated response
+      // 仅保留生效中的合同供选择 - Requirements: 5.1
+      setLoanContracts(contracts.filter(c => c.status === 'ACTIVE'));
       setIsLoading(false);
     });
   };
@@ -134,22 +145,56 @@ export const LoanList: React.FC = () => {
   const openCreate = () => {
       setCreateForm({
           loan_no: generateCode('JH'),
-          borrowerId: 0, duration: 7, selectedDeviceIds: [], purpose: '', custom_fields: {}
+          loanContractId: 0,  // 出借合同ID - Requirements: 5.1
+          borrowerId: 0, 
+          terminalCustomerId: 0, 
+          duration: 7, 
+          selectedDeviceIds: [], 
+          purpose: '', 
+          custom_fields: {}
       });
       setDeviceFilter('');
       setCreateModalOpen(true);
   };
 
+  useEffect(() => {
+    if (!createModalOpen) return;
+    if (!createForm.borrowerId) {
+      setTerminalCustomers([]);
+      return;
+    }
+    setTerminalCustomersLoading(true);
+    api.getTerminalCustomers(createForm.borrowerId)
+      .then(list => setTerminalCustomers(list))
+      .catch(() => setTerminalCustomers([]))
+      .finally(() => setTerminalCustomersLoading(false));
+  }, [createModalOpen, createForm.borrowerId]);
+
   const handleCreate = async (e: React.FormEvent) => {
       e.preventDefault();
+      // 验证出借合同 - Requirements: 5.1
+      if(!createForm.loanContractId) {
+          toast.error("请选择出借合同");
+          return;
+      }
       if(createForm.selectedDeviceIds.length === 0) {
           toast.error("请至少选择一台设备");
+          return;
+      }
+      if(!createForm.borrowerId) {
+          toast.error("请选择客户");
+          return;
+      }
+      if(!createForm.terminalCustomerId) {
+          toast.error("请选择终端客户");
           return;
       }
       try {
           await api.createLoanOrder({
               loan_no: createForm.loan_no,
+              loan_contract_id: createForm.loanContractId,  // 关联出借合同 - Requirements: 5.1
               borrowerId: createForm.borrowerId,
+              terminalCustomerId: createForm.terminalCustomerId,
               durationDays: createForm.duration,
               deviceIds: createForm.selectedDeviceIds,
               purpose: createForm.purpose,
@@ -158,8 +203,8 @@ export const LoanList: React.FC = () => {
           toast.success("借出单创建成功");
           setCreateModalOpen(false);
           loadData();
-      } catch (e) {
-          toast.error("创建失败，请重试");
+      } catch (e: any) {
+          toast.error(e?.message || "创建失败，请重试");
       }
   };
 
@@ -312,7 +357,10 @@ export const LoanList: React.FC = () => {
             <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
               <tr>
                 <th className="px-6 py-4">借出单号</th>
-                <th className="px-6 py-4">借用方</th>
+                {/* 出借合同编号列 - Requirements: 5.5 */}
+                <th className="px-6 py-4">出借合同</th>
+                <th className="px-6 py-4">客户</th>
+                <th className="px-6 py-4">终端客户</th>
                 <th className="px-6 py-4">设备信息</th>
                 <th className="px-6 py-4">借出 / 归还日期</th>
                 <th className="px-6 py-4">状态</th>
@@ -330,19 +378,29 @@ export const LoanList: React.FC = () => {
             </thead>
           <tbody className="divide-y divide-slate-100">
             {isLoading ? (
-               <tr><td colSpan={6 + columns.length} className="px-6 py-8 text-center text-slate-400">加载数据中...</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">加载数据中...</td></tr>
             ) : processedLoans.length === 0 ? (
-               <tr><td colSpan={6 + columns.length} className="px-6 py-8 text-center text-slate-400">暂无借出记录。</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">暂无借出记录。</td></tr>
             ) : (
               processedLoans.map((item) => {
                   const isOverdue = item.status === 'ACTIVE' && new Date(item.due_date) < new Date();
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50 transition-colors">
+                    // 逾期借出高亮显示 - Requirements: 7.4
+                    <tr key={item.id} className={`hover:bg-slate-50 transition-colors ${isOverdue ? 'bg-red-50' : ''}`}>
                     <td className="px-6 py-4 font-mono font-medium text-slate-900">{item.loan_no}</td>
+                    {/* 出借合同编号列 - Requirements: 5.5 */}
+                    <td className="px-6 py-4">
+                        {item.loan_contract_no ? (
+                            <span className="font-mono text-indigo-600 text-sm">{item.loan_contract_no}</span>
+                        ) : (
+                            <span className="text-slate-400 text-sm">-</span>
+                        )}
+                    </td>
                     <td className="px-6 py-4">
                         <div className="font-medium text-slate-800">{item.borrower_name}</div>
                         <div className="text-xs text-slate-500">{item.purpose}</div>
                     </td>
+                    <td className="px-6 py-4 text-slate-600">{(item as any).terminal_customer_name || '-'}</td>
                     <td className="px-6 py-4">
                         <div className="text-slate-700 max-w-xs truncate" title={item.device_model_names}>
                             {item.device_model_names}
@@ -414,15 +472,80 @@ export const LoanList: React.FC = () => {
                     <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
                 </div>
             </div>
+            
+            {/* 出借合同选择 - Requirements: 5.1, 5.2 */}
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">借用方</label>
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                    <span className="flex items-center gap-1">
+                        <FileText size={14} />
+                        出借合同 <span className="text-red-500">*</span>
+                    </span>
+                </label>
                 <select 
-                    required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
-                    value={createForm.borrowerId} onChange={e => setCreateForm({...createForm, borrowerId: Number(e.target.value)})}
+                    required 
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    value={createForm.loanContractId} 
+                    onChange={e => {
+                        const contractId = Number(e.target.value);
+                        const selectedContract = loanContracts.find(c => c.id === contractId);
+                        if (selectedContract) {
+                            // 自动填充客户和终端客户 - Requirements: 5.2
+                            setCreateForm({
+                                ...createForm, 
+                                loanContractId: contractId,
+                                borrowerId: selectedContract.customer_id,
+                                terminalCustomerId: selectedContract.terminal_customer_id
+                            });
+                        } else {
+                            setCreateForm({
+                                ...createForm, 
+                                loanContractId: contractId,
+                                borrowerId: 0,
+                                terminalCustomerId: 0
+                            });
+                        }
+                    }}
                 >
-                    <option value={0}>选择借用单位...</option>
+                    <option value={0}>选择出借合同...</option>
+                    {loanContracts.map(c => (
+                        <option key={c.id} value={c.id}>
+                            {c.contract_no} - {c.customer_name}
+                        </option>
+                    ))}
+                </select>
+                {loanContracts.length === 0 && (
+                    <p className="text-xs text-amber-600 mt-1">暂无生效中的出借合同，请先创建出借合同</p>
+                )}
+            </div>
+            
+            <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">客户</label>
+                <select 
+                    required 
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-slate-100 text-slate-500 cursor-not-allowed"
+                    value={createForm.borrowerId} 
+                    disabled
+                    onChange={e => setCreateForm({...createForm, borrowerId: Number(e.target.value), terminalCustomerId: 0})}
+                >
+                    <option value={0}>选择出借合同后自动填充</option>
                     {borrowers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
+                <p className="text-xs text-slate-500 mt-1">客户信息从出借合同自动继承</p>
+            </div>
+
+            <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
+                <select
+                    required
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-slate-100 text-slate-500 cursor-not-allowed"
+                    value={createForm.terminalCustomerId}
+                    disabled
+                    onChange={e => setCreateForm({ ...createForm, terminalCustomerId: Number(e.target.value) })}
+                >
+                    <option value={0}>选择出借合同后自动填充</option>
+                    {terminalCustomers.map(tc => <option key={tc.id} value={tc.id}>{tc.name}</option>)}
+                </select>
+                <p className="text-xs text-slate-500 mt-1">终端客户信息从出借合同自动继承</p>
             </div>
             <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">借用用途</label>
@@ -515,7 +638,14 @@ export const LoanList: React.FC = () => {
              <div className="space-y-4">
                  <div className="bg-slate-50 p-4 rounded-lg space-y-2 text-sm border border-slate-200">
                     <div className="flex justify-between"><span className="text-slate-500">单号:</span> <span className="font-mono">{selectedLoan.loan_no}</span></div>
-                    <div className="flex justify-between"><span className="text-slate-500">借用方:</span> <span>{selectedLoan.borrower_name}</span></div>
+                    {/* 显示关联出借合同编号 - Requirements: 5.5 */}
+                    {selectedLoan.loan_contract_no && (
+                        <div className="flex justify-between">
+                            <span className="text-slate-500">出借合同:</span> 
+                            <span className="font-mono text-indigo-600">{selectedLoan.loan_contract_no}</span>
+                        </div>
+                    )}
+                    <div className="flex justify-between"><span className="text-slate-500">客户:</span> <span>{selectedLoan.borrower_name}</span></div>
                     <div className="flex justify-between"><span className="text-slate-500">到期日:</span> <span>{selectedLoan.due_date}</span></div>
                  </div>
                  

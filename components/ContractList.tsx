@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import { api, generateCode } from '../services/api';
-import { PurchaseContract, SalesContract, Company, EnumItem, PurchaseContractLine, SalesContractLine, SortState, EntityType } from '../types';
+import { PurchaseContract, SalesContract, Company, EnumItem, PurchaseContractLine, SalesContractLine, SortState, EntityType, TerminalCustomer } from '../types';
 import { Plus, Eye, Edit, Search, Filter, ChevronDown, ChevronRight } from 'lucide-react';
 import { Modal } from './Modal';
 import { ContractDetailTabs } from './ContractDetailTabs';
@@ -35,6 +35,11 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
+  // Sales contract: terminal customer options
+  const [terminalCustomers, setTerminalCustomers] = useState<TerminalCustomer[]>([]);
+  const [terminalCustomersLoading, setTerminalCustomersLoading] = useState(false);
+  const [terminalCustomerCacheKey, setTerminalCustomerCacheKey] = useState<number | null>(null);
+
   // Modals
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [viewModalOpen, setViewModalOpen] = useState(false);
@@ -54,13 +59,46 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   // Logic to switch schema based on type
   const activeSchema = type === 'purchase' ? purchaseSchema : salesSchema;
   
-  const { register, handleSubmit, reset, formState: { errors }, watch } = useForm({
+  const { register, handleSubmit, reset, setValue, formState: { errors }, watch } = useForm({
     resolver: zodResolver(activeSchema)
   });
 
   // 监听表单所有字段值，用于传递给 DynamicFieldRenderer 支持基础字段条件/公式计算
   // Requirements: 2.4, 3.3, 3.4, 4.3
   const watchedValues = watch();
+
+  const watchedCustomerId = type === 'sales' ? Number((watchedValues as any)?.customer_id || 0) : 0;
+
+  // Load terminal customers when customer changes (sales contracts only)
+  useEffect(() => {
+    if (type !== 'sales') return;
+    if (!createModalOpen) return;
+
+    if (!watchedCustomerId) {
+      setTerminalCustomers([]);
+      setTerminalCustomerCacheKey(null);
+      return;
+    }
+
+    // customer changed: clear previously selected terminal customer
+    const customerChanged = terminalCustomerCacheKey !== null && terminalCustomerCacheKey !== watchedCustomerId;
+    if (terminalCustomerCacheKey !== watchedCustomerId) {
+      setTerminalCustomerCacheKey(watchedCustomerId);
+    }
+    if (customerChanged) {
+      setValue('terminal_customer_id', 0, { shouldValidate: true, shouldDirty: true });
+    }
+
+    setTerminalCustomersLoading(true);
+    api.getTerminalCustomers(watchedCustomerId)
+      .then(list => setTerminalCustomers(list))
+      .catch((e: any) => {
+        console.error(e);
+        setTerminalCustomers([]);
+        toast.error(e?.message || '加载终端客户失败');
+      })
+      .finally(() => setTerminalCustomersLoading(false));
+  }, [type, createModalOpen, watchedCustomerId, terminalCustomerCacheKey, setValue]);
 
   const [customFields, setCustomFields] = useState<Record<string, any>>({});
   const [isEditMode, setIsEditMode] = useState(false);
@@ -193,6 +231,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
           warranty_end_date: defaultWarrantyEnd, // R3.5: 维保结束日期默认为一年后
           supplier_id: 0,
           customer_id: 0,
+          terminal_customer_id: 0,
           project_name: ''
       };
       
@@ -217,6 +256,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
           reset({
               contract_no: contract.contract_no,
               customer_id: contract.customer_id,
+              terminal_customer_id: contract.terminal_customer_id || 0,
               project_name: contract.project_name,
               total_amount: contract.total_amount,
               signed_date: contract.signed_date,
@@ -377,7 +417,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
     );
   };
 
-  const tableColSpan = (type === 'sales' ? 9 : 7) + columns.length;
+  const tableColSpan = (type === 'sales' ? 10 : 7) + columns.length;
 
   return (
     <div className="space-y-6">
@@ -490,6 +530,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
                 <tr>
                     <th className="px-6 py-4">合同编号</th>
                     <th className="px-6 py-4">{type === 'purchase' ? '供应商' : '客户'}</th>
+                    {type === 'sales' && <th className="px-6 py-4">终端客户</th>}
                     {type === 'sales' && <th className="px-6 py-4">项目名称</th>}
                     <th className="px-6 py-4 text-right">总金额</th>
                     <th className="px-6 py-4 text-right">{type === 'purchase' ? '已付款' : '已收款'}</th>
@@ -531,6 +572,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
                                  <td className="px-6 py-4">
                                      {type === 'purchase' ? c.supplier_name : c.sign_company_name}
                                  </td>
+                                 {type === 'sales' && <td className="px-6 py-4">{c.terminal_customer_name || '-'}</td>}
                                  {type === 'sales' && <td className="px-6 py-4">{c.project_name || '-'}</td>}
                                  <td className="px-6 py-4 text-right font-bold">¥{c.total_amount?.toLocaleString()}</td>
                                  <td className={`px-6 py-4 text-right ${type === 'purchase' ? 'text-red-600' : 'text-emerald-600'}`}>
@@ -641,13 +683,34 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
                       {(errors as any).supplier_id && <span className="text-xs text-red-500">{(errors as any).supplier_id.message as string}</span>}
                   </div>
               ) : (
-                  <div>
+                  <div className="space-y-4">
+                    <div>
                       <label className="block text-sm font-medium text-slate-700 mb-1">客户</label>
                       <select {...register('customer_id')} disabled={isEditMode} className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
                           <option value={0}>选择客户...</option>
                           {companies.filter(c => c.type_code === 'CUSTOMER').map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </select>
                        {(errors as any).customer_id && <span className="text-xs text-red-500">{(errors as any).customer_id.message as string}</span>}
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
+                      <select
+                        {...register('terminal_customer_id')}
+                        disabled={!watchedCustomerId || terminalCustomersLoading}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setValue('terminal_customer_id', v, { shouldValidate: true, shouldDirty: true });
+                        }}
+                        className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500"
+                      >
+                        <option value={0}>{terminalCustomersLoading ? '加载中...' : (watchedCustomerId ? '选择终端客户...' : '请先选择客户')}</option>
+                        {terminalCustomers.map(tc => (
+                          <option key={tc.id} value={tc.id}>{tc.name}</option>
+                        ))}
+                      </select>
+                      {(errors as any).terminal_customer_id && <span className="text-xs text-red-500">{(errors as any).terminal_customer_id.message as string}</span>}
+                    </div>
                   </div>
               )}
 

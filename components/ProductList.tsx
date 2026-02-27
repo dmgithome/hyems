@@ -2,15 +2,16 @@
 
 
 import React, { useEffect, useState } from 'react';
-import { api, generateCode } from '../services/api';
-import { ProductModel, BOMItem } from '../types';
-import { Search, Plus, List, Trash2, Edit, Layers, Box, Lock } from 'lucide-react';
+import { api } from '../services/api';
+import { ProductModel, BOMItem, Company } from '../types';
+import { Search, Plus, List, Trash2, Edit, Layers, Box } from 'lucide-react';
 import { Modal } from './Modal';
 import { EnumSelect } from './EnumSelect';
 import { toast } from 'sonner';
 
 export const ProductList: React.FC = () => {
   const [products, setProducts] = useState<ProductModel[]>([]);
+  const [companies, setCompanies] = useState<Company[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
@@ -33,24 +34,32 @@ export const ProductList: React.FC = () => {
 
   const loadData = () => {
     setIsLoading(true);
-    api.getProducts().then((data) => {
-      setProducts(data);
-      setIsLoading(false);
-    });
+    Promise.all([api.getProducts(), api.getCompanies()])
+      .then(([productData, companyData]) => {
+        setProducts(productData);
+        setCompanies(companyData);
+      })
+      .catch((err: any) => {
+        toast.error(err?.message || '加载失败');
+      })
+      .finally(() => setIsLoading(false));
   };
 
   useEffect(() => {
     loadData();
   }, []);
 
+  const manufacturerCompanies = companies.filter(c => c.type_code === 'MANUFACTURER');
+  const manufacturerNameSet = new Set(manufacturerCompanies.map(c => c.name));
+  const showUnknownManufacturer = Boolean(formData.manufacturer) && !manufacturerNameSet.has(formData.manufacturer);
+
   const openCreate = () => {
-      // Auto-generate code for display immediately
-      const newCode = generateCode('MAT');
       setFormData({ 
-          model_name: '', model_code: newCode, version: '', manufacturer: '', specs: '', description: '',
+          model_name: '', model_code: '', version: '', manufacturer: '', specs: '', description: '',
           material_attribute: 'FINISHED', standard_price: 0
       });
       setBomRows([]);
+      setEditId(null);
       setIsEditMode(false);
       setIsModalOpen(true);
   };
@@ -109,8 +118,21 @@ export const ProductList: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    const normalizedModelCode = formData.model_code.trim();
+    if (!normalizedModelCode) {
+        toast.error('请填写型号编码');
+        return;
+    }
+    const modelCodeDuplicate = products.some(p => p.model_code === normalizedModelCode && p.id !== editId);
+    if (modelCodeDuplicate) {
+        toast.error('型号编码已存在，请更换');
+        return;
+    }
+
     const payload = {
         ...formData,
+        model_code: normalizedModelCode,
         bom: formData.material_attribute === 'FINISHED' ? bomRows.filter(r => r.material_id > 0) : []
     };
 
@@ -125,7 +147,7 @@ export const ProductList: React.FC = () => {
         setIsModalOpen(false);
         loadData();
     } catch (err) {
-        toast.error("操作失败");
+        toast.error((err as any)?.message || '操作失败');
     }
   };
 
@@ -170,7 +192,7 @@ export const ProductList: React.FC = () => {
               <th className="px-6 py-4">物料名称</th>
               <th className="px-6 py-4">物料属性</th>
               <th className="px-6 py-4">型号编码 (SKU)</th>
-              <th className="px-6 py-4">厂商</th>
+              <th className="px-6 py-4">生产商</th>
               <th className="px-6 py-4 text-right">标准成本</th>
               <th className="px-6 py-4">版本</th>
               <th className="px-6 py-4 text-right">操作</th>
@@ -252,17 +274,16 @@ export const ProductList: React.FC = () => {
                 </div>
                 <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">型号编码 (SKU)</label>
-                    <div className="relative">
-                        <input 
-                            required
-                            readOnly
-                            type="text" 
-                            value={formData.model_code}
-                            className="w-full px-3 py-2 border border-slate-300 bg-slate-100 text-slate-500 rounded-lg outline-none font-mono cursor-not-allowed"
-                            title="系统自动生成，不可修改"
-                        />
-                        <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
-                    </div>
+                    <input 
+                        required
+                        type="text" 
+                        value={formData.model_code}
+                        onChange={e => setFormData({...formData, model_code: e.target.value})}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none font-mono focus:ring-2 focus:ring-blue-500 bg-white text-slate-900"
+                        placeholder="例如：SRV-R760"
+                        title="请手工输入，需保持唯一"
+                        autoComplete="off"
+                    />
                 </div>
                 <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">标准成本/单价 (元)</label>
@@ -285,13 +306,20 @@ export const ProductList: React.FC = () => {
                     />
                 </div>
                 <div className="col-span-2">
-                    <label className="block text-sm font-medium text-slate-700 mb-1">生产厂商</label>
-                    <input 
-                        type="text" 
+                    <label className="block text-sm font-medium text-slate-700 mb-1">生产商</label>
+                    <select
                         value={formData.manufacturer}
                         onChange={e => setFormData({...formData, manufacturer: e.target.value})}
                         className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
-                    />
+                    >
+                        <option value="">未选择</option>
+                        {showUnknownManufacturer && (
+                            <option value={formData.manufacturer}>{formData.manufacturer}（已不在合作伙伴生产商列表）</option>
+                        )}
+                        {manufacturerCompanies.map(c => (
+                            <option key={c.id} value={c.name}>{c.name}</option>
+                        ))}
+                    </select>
                 </div>
                 <div className="col-span-2">
                     <label className="block text-sm font-medium text-slate-700 mb-1">规格摘要</label>

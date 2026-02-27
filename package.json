@@ -8,6 +8,7 @@
     "dev:backend": "tsx backend/server.ts",
     "build": "vite build",
     "preview": "vite preview",
+    "migrate:terminal-customers": "tsx backend/migrate-terminal-customers.ts",
     "test": "vitest --run",
     "test:watch": "vitest"
   },
