@@ -5,6 +5,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../services/api';
 import { Company, InventorySummary, TerminalCustomer } from '../types';
 import { Filter, Download, MoreHorizontal, PackagePlus, DollarSign } from 'lucide-react';
+import { useStore } from '../store/useStore';
 
 type CustomerTerminalInventoryRow = {
   company_id: number;
@@ -19,6 +20,7 @@ type CustomerTerminalInventoryRow = {
 export const InventoryTable: React.FC = () => {
   const [data, setData] = useState<InventorySummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const inventoryRefreshVersion = useStore((state) => state.refreshVersions.inventory);
 
   // New: customer + terminal customer + consumable inventory
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -38,7 +40,7 @@ export const InventoryTable: React.FC = () => {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [inventoryRefreshVersion]);
 
   useEffect(() => {
     api.getCompanies().then(list => {
@@ -70,7 +72,7 @@ export const InventoryTable: React.FC = () => {
       .then(rows => setCtInventory(rows as any))
       .catch(() => setCtInventory([]))
       .finally(() => setCtLoading(false));
-  }, [selectedCompanyId, selectedTerminalCustomerId]);
+  }, [selectedCompanyId, selectedTerminalCustomerId, inventoryRefreshVersion]);
 
   const ctTotalQty = useMemo(() => ctInventory.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0), [ctInventory]);
 

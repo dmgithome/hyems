@@ -12,6 +12,7 @@ import { DynamicFilterPanel } from './DynamicFilterPanel';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
 import { CustomerLinkSelector } from './CustomerLinkSelector';
 import { toast } from 'sonner';
+import { getCompanyTypeLabel } from '../shared/domain/company';
 
 // 扩展信息区块组件 - Requirements: 6.7, 6.8
 interface ExtendedInfoSectionProps {
@@ -111,6 +112,9 @@ export const CompanyList: React.FC = () => {
   const [dynamicFilterValues, setDynamicFilterValues] = useState<Record<string, any>>({});
   const [showFilterPanel, setShowFilterPanel] = useState(false);
   const [enums, setEnums] = useState<Record<string, EnumItem[]>>({});
+
+  const renderCompanyTypeLabel = (company: Company) =>
+    getCompanyTypeLabel(company, enums.COMPANY_TYPE) || '-';
 
   const loadData = () => {
     setIsLoading(true);
@@ -592,7 +596,7 @@ export const CompanyList: React.FC = () => {
                   </td>
                   <td className="px-6 py-4">
                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700">
-                      {company.company_type_name || 'N/A'}
+                      {renderCompanyTypeLabel(company)}
                     </span>
                   </td>
 	                  <td className="px-6 py-4">
@@ -791,7 +795,7 @@ export const CompanyList: React.FC = () => {
                   <div>
                     <h3 className="font-bold text-lg text-slate-800">{selectedCompany.name}</h3>
                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 mt-1">
-                      {selectedCompany.company_type_name || 'N/A'}
+                      {renderCompanyTypeLabel(selectedCompany)}
                     </span>
                   </div>
                 </div>

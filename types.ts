@@ -1,4 +1,11 @@
 
+import {
+  calculateLineAmount as calculateSharedLineAmount,
+  calculatePaymentStatus as calculateSharedPaymentStatus,
+  calculateReceiptStatus as calculateSharedReceiptStatus,
+  calculateSuggestedDeduction as calculateSharedSuggestedDeduction,
+} from './shared/domain/business';
+
 // Enum Types
 export enum StockMovementType {
   PURCHASE_IN = 'PURCHASE_IN',
@@ -41,8 +48,8 @@ export interface Company {
   unified_social_credit_code?: string;
   contact_name?: string;
   contact_phone?: string;
-  company_type_name?: string;  // 显示用的中文标签
-  type_code?: string;          // 枚举ID，用于过滤和业务逻辑
+  company_type_name?: string;  // 派生显示值，不作为事实源
+  type_code?: string;          // 类型事实字段，用于过滤和业务逻辑
   
   // New Fields
   qualification_pdf?: string; // Mock URL
@@ -136,8 +143,13 @@ export interface PurchaseContract {
   supplier_id: number;
   supplier_name: string; 
   total_amount: number;
+  goods_amount?: number;
+  adjustment_amount?: number;
   created_at: string; // 签订日期
   contract_type_name?: string;
+  audit_status?: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'VOID';
+  approved_at?: string | null;
+  approved_by?: string | null;
   
   // Financial Fields
   paid_amount?: number; // 已付款
@@ -168,8 +180,13 @@ export interface SalesContract {
   sign_company_name?: string;
   end_customer_name?: string;
   total_amount: number;
+  goods_amount?: number;
+  adjustment_amount?: number;
   signed_date: string;
   status_name?: string;
+  audit_status?: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'VOID';
+  approved_at?: string | null;
+  approved_by?: string | null;
   
   // Enterprise Fields
   project_name?: string;
@@ -669,6 +686,40 @@ export interface OperationLog {
   created_at: string;
 }
 
+export interface ContractVersionDiffChange {
+  field: string;
+  before: any;
+  after: any;
+}
+
+export interface ContractVersionLineUpdate {
+  line_id: number;
+  product_name?: string;
+  changes: ContractVersionDiffChange[];
+}
+
+export interface ContractVersionDiff {
+  summary?: string;
+  contract_changes?: ContractVersionDiffChange[];
+  line_changes?: {
+    added?: Array<Record<string, any>>;
+    removed?: Array<Record<string, any>>;
+    updated?: ContractVersionLineUpdate[];
+  };
+}
+
+export interface ContractVersion {
+  id: number;
+  contract_type: 'PURCHASE' | 'SALES';
+  contract_id: number;
+  version_no: number;
+  action: string;
+  reason?: string | null;
+  operator?: string | null;
+  created_at: string;
+  diff?: ContractVersionDiff | null;
+}
+
 // 维修问题分类
 export type RepairCategory = 'HARDWARE' | 'SOFTWARE' | 'HUMAN_DAMAGE' | 'OTHER';
 
@@ -749,7 +800,7 @@ export interface DashboardEnhancedStats {
 
 // 合同明细行金额计算函数
 export function calculateLineAmount(quantity: number, unitPrice: number): number {
-  return quantity * unitPrice;
+  return calculateSharedLineAmount(quantity, unitPrice);
 }
 
 // 进度状态颜色映射
@@ -826,10 +877,7 @@ export function sumFinancialRecords(records: Array<{ amount: number }>): number 
  * *For any* 合同，当已付款金额等于合同总额时，财务状态应为"已结清"
  */
 export function calculatePaymentStatus(paidAmount: number, totalAmount: number): FinancialStatus {
-  if (totalAmount <= 0) return 'NOT_STARTED';
-  if (paidAmount <= 0) return 'NOT_STARTED';
-  if (paidAmount >= totalAmount) return 'COMPLETED';
-  return 'PARTIAL';
+  return calculateSharedPaymentStatus(paidAmount, totalAmount);
 }
 
 /**
@@ -838,10 +886,7 @@ export function calculatePaymentStatus(paidAmount: number, totalAmount: number):
  * *For any* 合同，当已收款金额等于合同总额时，财务状态应为"已收齐"
  */
 export function calculateReceiptStatus(receivedAmount: number, totalAmount: number): FinancialStatus {
-  if (totalAmount <= 0) return 'NOT_STARTED';
-  if (receivedAmount <= 0) return 'NOT_STARTED';
-  if (receivedAmount >= totalAmount) return 'COMPLETED';
-  return 'PARTIAL';
+  return calculateSharedReceiptStatus(receivedAmount, totalAmount);
 }
 
 /**
@@ -2032,11 +2077,7 @@ export function calculateSuggestedDeduction(
   unitPrice: number,
   returnQuantity: number
 ): number {
-  if (unitPrice < 0 || returnQuantity < 0) {
-    return 0;
-  }
-  // 保留两位小数
-  return Math.round(unitPrice * returnQuantity * 100) / 100;
+  return calculateSharedSuggestedDeduction(unitPrice, returnQuantity);
 }
 
 /**

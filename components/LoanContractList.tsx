@@ -14,6 +14,11 @@ import { Modal } from './Modal';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DetailCustomFields } from './DetailCustomFields';
 import { toast } from 'sonner';
+import { useStore } from '../store/useStore';
+import {
+  validateLoanContractDates,
+  validateOptionalNonNegativeAmount,
+} from '../shared/domain/business';
 
 // 状态徽章组件
 const StatusBadge: React.FC<{ status: LoanContractStatus }> = ({ status }) => {
@@ -98,6 +103,7 @@ export const LoanContractList: React.FC = () => {
     remarks: ''
   });
   const [depositRecords, setDepositRecords] = useState<DepositRecord[]>([]);
+  const loanContractsRefreshVersion = useStore((state) => state.refreshVersions.loanContracts);
 
   const loadData = async () => {
     setIsLoading(true);
@@ -117,7 +123,7 @@ export const LoanContractList: React.FC = () => {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loanContractsRefreshVersion]);
 
   // 加载终端客户
   useEffect(() => {
@@ -168,8 +174,20 @@ export const LoanContractList: React.FC = () => {
       toast.error('请填写合同期限');
       return;
     }
-    if (new Date(createForm.endDate) <= new Date(createForm.startDate)) {
-      toast.error('结束日期必须晚于开始日期');
+    const dateViolations = validateLoanContractDates({
+      start_date: createForm.startDate,
+      end_date: createForm.endDate,
+    });
+    if (dateViolations.length > 0) {
+      toast.error(dateViolations[0].message);
+      return;
+    }
+    const depositViolations = validateOptionalNonNegativeAmount(createForm.depositAmount, {
+      field: 'deposit_amount',
+      label: '押金金额',
+    });
+    if (depositViolations.length > 0) {
+      toast.error(depositViolations[0].message);
       return;
     }
 

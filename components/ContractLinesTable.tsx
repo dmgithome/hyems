@@ -11,6 +11,7 @@ interface ContractLinesTableProps {
   type: 'purchase' | 'sales';
   lines: PurchaseContractLine[] | SalesContractLine[];
   onRefresh: () => void;
+  auditStatus?: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'VOID';
 }
 
 export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
@@ -18,6 +19,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
   type,
   lines,
   onRefresh,
+  auditStatus,
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
@@ -49,6 +51,12 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
   const [isLoadingOutboundDevices, setIsLoadingOutboundDevices] = useState(false);
   const [outboundSearch, setOutboundSearch] = useState('');
   const [selectedSerials, setSelectedSerials] = useState<string[]>([]);
+  const isSourceEditFrozen = auditStatus === 'APPROVED' || auditStatus === 'VOID';
+  const sourceEditHint = auditStatus === 'APPROVED'
+    ? '当前合同已审核通过，请先点击“变更”后再维护合同原始明细。'
+    : auditStatus === 'VOID'
+      ? '当前合同已作废，禁止继续维护合同原始明细。'
+      : '';
 
   // 加载产品列表
   useEffect(() => {
@@ -333,12 +341,19 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
         </div>
         <button
           onClick={openCreate}
-          className="flex items-center gap-2 px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+          disabled={isSourceEditFrozen}
+          className="flex items-center gap-2 px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
         >
           <Plus size={16} />
           添加明细
         </button>
       </div>
+
+      {isSourceEditFrozen && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
+          {sourceEditHint}
+        </div>
+      )}
 
       {/* 明细行表格 */}
       {lines.length === 0 ? (
@@ -419,7 +434,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                         <button
                           onClick={() => openEdit(line)}
                           className="px-2 py-1 text-xs rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
-                          disabled={executed > 0}
+                          disabled={executed > 0 || isSourceEditFrozen}
                         >
                           <Edit size={14} />
                           编辑
@@ -427,7 +442,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                         <button
                           onClick={() => handleDelete(line.id)}
                           className="px-2 py-1 text-xs rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
-                          disabled={executed > 0}
+                          disabled={executed > 0 || isSourceEditFrozen}
                         >
                           <Trash2 size={14} />
                           删除

@@ -1,13 +1,15 @@
 
 import React, { useEffect, useState } from 'react';
 import { 
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, LineChart, Line,
   PieChart, Pie, Cell, Legend
 } from 'recharts';
 import { ArrowUpRight, ArrowDownRight, Package, AlertTriangle, RefreshCcw, Briefcase, 
   ShoppingCart, TrendingUp, Clock, Wrench, RotateCcw, FileText } from 'lucide-react';
 import { api } from '../services/api';
 import { DashboardStats, DashboardEnhancedStats } from '../types';
+import { ChartSurface } from './ChartSurface';
+import { useStore } from '../store/useStore';
 
 const StatCard = ({ title, value, subtext, icon: Icon, trend, color }: any) => (
   <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
@@ -59,13 +61,14 @@ const RETURN_TYPE_COLORS: Record<string, string> = {
 export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => void }> = ({ onNavigate }) => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [enhancedStats, setEnhancedStats] = useState<DashboardEnhancedStats | null>(null);
+  const statsRefreshVersion = useStore((state) => state.refreshVersions.stats);
 
   useEffect(() => {
     api.getStats().then(setStats);
     api.getDashboardEnhancedStats().then(setEnhancedStats).catch(err => {
       console.warn('获取增强统计数据失败:', err);
     });
-  }, []);
+  }, [statsRefreshVersion]);
 
   if (!stats) return <div className="p-10 text-center text-slate-400">加载仪表盘数据中...</div>;
 
@@ -199,9 +202,9 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
         {/* Main Chart */}
         <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <h3 className="text-lg font-bold text-slate-900 mb-6">近6个月库存流转</h3>
-          <div className="w-full min-w-0" style={{ height: 300 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={stats.monthlyMovement}>
+          <ChartSurface height={300}>
+            {({ width, height }) => (
+              <BarChart width={width} height={height} data={stats.monthlyMovement}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                 <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748b', fontSize: 12}} dy={10} />
                 <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748b', fontSize: 12}} />
@@ -212,24 +215,24 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
                 <Bar dataKey="in" fill="#3b82f6" radius={[4, 4, 0, 0]} name="入库" />
                 <Bar dataKey="out" fill="#94a3b8" radius={[4, 4, 0, 0]} name="出库" />
               </BarChart>
-            </ResponsiveContainer>
-          </div>
+            )}
+          </ChartSurface>
         </div>
 
         {/* Recent Activity / Secondary Viz */}
         <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <h3 className="text-lg font-bold text-slate-900 mb-6">库存货值趋势 (万元)</h3>
-          <div className="w-full min-w-0" style={{ height: 300 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={stats.monthlyMovement}>
+          <ChartSurface height={300}>
+            {({ width, height }) => (
+              <LineChart width={width} height={height} data={stats.monthlyMovement}>
                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748b', fontSize: 12}} dy={10} />
                  <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748b', fontSize: 12}} />
                  <Tooltip />
                  <Line type="monotone" dataKey="in" stroke="#10b981" strokeWidth={3} dot={{r: 4}} activeDot={{r: 6}} name="货值" />
               </LineChart>
-            </ResponsiveContainer>
-          </div>
+            )}
+          </ChartSurface>
         </div>
       </div>
 
@@ -268,9 +271,9 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
               </div>
               {/* 退货类型分布饼图 */}
               {enhancedStats.returnStats.byType.length > 0 && (
-                <div className="w-full" style={{ height: 180 }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
+                <ChartSurface height={180}>
+                  {({ width, height }) => (
+                    <PieChart width={width} height={height}>
                       <Pie
                         data={enhancedStats.returnStats.byType.map(item => ({
                           ...item,
@@ -305,8 +308,8 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
                       />
                       <Legend />
                     </PieChart>
-                  </ResponsiveContainer>
-                </div>
+                  )}
+                </ChartSurface>
               )}
             </div>
           )}
@@ -453,10 +456,17 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
               </div>
               <h3 className="text-lg font-bold text-slate-900">维修问题分类</h3>
             </div>
-            <div className="w-full min-w-0" style={{ height: 280 }}>
-              {enhancedStats.repairStats.byCategory.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
+            <ChartSurface
+              height={280}
+              fallback={
+                <div className="flex items-center justify-center h-full text-slate-400">
+                  暂无维修数据
+                </div>
+              }
+            >
+              {({ width, height }) =>
+                enhancedStats.repairStats.byCategory.length > 0 ? (
+                  <PieChart width={width} height={height}>
                     <Pie
                       data={enhancedStats.repairStats.byCategory.map(item => ({
                         ...item,
@@ -485,13 +495,9 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
                     />
                     <Legend />
                   </PieChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="flex items-center justify-center h-full text-slate-400">
-                  暂无维修数据
-                </div>
-              )}
-            </div>
+                ) : null
+              }
+            </ChartSurface>
           </div>
 
           {/* 高频故障产品柱状图 */}
@@ -502,10 +508,19 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
               </div>
               <h3 className="text-lg font-bold text-slate-900">高频故障产品 Top5</h3>
             </div>
-            <div className="w-full min-w-0" style={{ height: 280 }}>
-              {enhancedStats.repairStats.topProducts.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
+            <ChartSurface
+              height={280}
+              fallback={
+                <div className="flex items-center justify-center h-full text-slate-400">
+                  暂无维修数据
+                </div>
+              }
+            >
+              {({ width, height }) =>
+                enhancedStats.repairStats.topProducts.length > 0 ? (
                   <BarChart 
+                    width={width}
+                    height={height}
                     data={enhancedStats.repairStats.topProducts} 
                     layout="vertical"
                     margin={{ left: 20, right: 20 }}
@@ -526,13 +541,9 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
                     />
                     <Bar dataKey="count" fill="#f97316" radius={[0, 4, 4, 0]} name="维修次数" />
                   </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="flex items-center justify-center h-full text-slate-400">
-                  暂无维修数据
-                </div>
-              )}
-            </div>
+                ) : null
+              }
+            </ChartSurface>
           </div>
         </div>
       )}

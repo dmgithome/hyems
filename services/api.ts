@@ -14,13 +14,16 @@ import {
     DynamicColumn, DynamicFilter,
     TerminalCustomer,
     TerminalCustomerStats,
+    ContractVersion,
     // 出借合同和押金管理类型
     LoanContract, DepositRecord, LoanContractStatus, DepositRecordType
 } from '../types';
 import type {
     PurchaseContractCreateInput,
+    PurchaseContractChangeInput,
     PurchaseContractUpdateInput,
     SalesContractCreateInput,
+    SalesContractChangeInput,
     SalesContractUpdateInput,
     ContractLineCreateInput,
     ContractLineUpdateInput,
@@ -36,6 +39,9 @@ import type {
     ReceiptCreateResult,
     InvoiceCreateResult,
 } from '../shared/schemas/contract';
+import { getCompanyTypeLabel } from '../shared/domain/company';
+import { notifyRefresh } from '../store/useStore';
+import type { RefreshDomain } from '../store/useStore';
 
 const API_URL = import.meta.env.PROD ? '/api' : 'http://localhost:3001/api';
 
@@ -84,6 +90,41 @@ const mockStore = {
     }
 };
 
+const getDefaultMockEnums = (): EnumType[] => {
+    const defaults: EnumType[] = [
+        { code: 'COMPANY_TYPE', name: '企业类型', items: [
+            {id: 'SUPPLIER', label: '供应商', color: 'blue'},
+            {id: 'CUSTOMER', label: '客户', color: 'green'},
+            {id: 'LOGISTICS', label: '物流商', color: 'orange'},
+            {id: 'MANUFACTURER', label: '生产商', color: 'purple'},
+            {id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'purple'}
+        ] },
+        { code: 'MATERIAL_ATTRIBUTE', name: '物料属性', items: [{id: 'FINISHED', label: '成品', color: 'indigo'}, {id: 'PART', label: '原材料', color: 'slate'}] },
+        {
+            code: 'WAREHOUSE',
+            name: '仓库',
+            items: [
+                { id: '主仓库-A区', label: '主仓库-A区', color: 'blue' },
+                { id: '主仓库-B区', label: '主仓库-B区', color: 'indigo' },
+                { id: '备件仓库', label: '备件仓库', color: 'emerald' },
+            ],
+        } as any,
+    ];
+
+    return defaults;
+};
+
+const ensureMockEnums = (): EnumType[] => {
+    const data = mockStore.get(STORAGE_KEYS.ENUMS) as EnumType[];
+    if (data.length > 0) return data;
+    const defaults = getDefaultMockEnums();
+    mockStore.set(STORAGE_KEYS.ENUMS, defaults);
+    return defaults;
+};
+
+const getMockCompanyTypeItems = () =>
+    ensureMockEnums().find((item) => item.code === 'COMPANY_TYPE')?.items;
+
 // --- MOCK ROUTER ---
 // Simulates backend logic when server is unreachable
 async function handleMockRequest(endpoint: string, method: string, body?: any) {
@@ -92,12 +133,29 @@ async function handleMockRequest(endpoint: string, method: string, body?: any) {
 
     // 1. COMPANIES
     if (endpoint === '/companies') {
-        if (method === 'GET') return mockStore.get(STORAGE_KEYS.COMPANIES);
-        if (method === 'POST') return mockStore.add(STORAGE_KEYS.COMPANIES, body);
+        if (method === 'GET') {
+            return (mockStore.get(STORAGE_KEYS.COMPANIES) as Company[]).map((company) => ({
+                ...company,
+                company_type_name: getCompanyTypeLabel(company, getMockCompanyTypeItems()) || null,
+            }));
+        }
+        if (method === 'POST') {
+            const company = {
+                ...body,
+                company_type_name: getCompanyTypeLabel(body || {}, getMockCompanyTypeItems()) || null,
+            };
+            return mockStore.add(STORAGE_KEYS.COMPANIES, company);
+        }
     }
     if (endpoint.startsWith('/companies/')) {
         const id = Number(endpoint.split('/').pop());
-        if (method === 'PUT') return mockStore.update(STORAGE_KEYS.COMPANIES, id, body);
+        if (method === 'PUT') {
+            const company = {
+                ...body,
+                company_type_name: getCompanyTypeLabel(body || {}, getMockCompanyTypeItems()) || null,
+            };
+            return mockStore.update(STORAGE_KEYS.COMPANIES, id, company);
+        }
         if (method === 'DELETE') return mockStore.delete(STORAGE_KEYS.COMPANIES, id);
     }
 
@@ -148,6 +206,19 @@ async function handleMockRequest(endpoint: string, method: string, body?: any) {
         if (method === 'GET') return mockStore.get(STORAGE_KEYS.PURCHASE_CONTRACTS);
         if (method === 'POST') return mockStore.add(STORAGE_KEYS.PURCHASE_CONTRACTS, body);
     }
+    if (endpoint.match(/^\/purchase-contracts\/(\d+)\/versions$/) && method === 'GET') {
+        return [];
+    }
+    if (endpoint.match(/^\/purchase-contracts\/(\d+)\/change$/) && method === 'POST') {
+        const contractId = Number(endpoint.split('/')[2]);
+        mockStore.update(STORAGE_KEYS.PURCHASE_CONTRACTS, contractId, {
+            ...body,
+            audit_status: 'DRAFT',
+            approved_at: null,
+            approved_by: null,
+        });
+        return { success: true, audit_status: 'DRAFT' };
+    }
     if (endpoint.startsWith('/purchase-contracts/')) {
         const id = Number(endpoint.split('/').pop());
         if (method === 'PUT') return mockStore.update(STORAGE_KEYS.PURCHASE_CONTRACTS, id, body);
@@ -155,6 +226,19 @@ async function handleMockRequest(endpoint: string, method: string, body?: any) {
     if (endpoint === '/sales-contracts') {
         if (method === 'GET') return mockStore.get(STORAGE_KEYS.SALES_CONTRACTS);
         if (method === 'POST') return mockStore.add(STORAGE_KEYS.SALES_CONTRACTS, body);
+    }
+    if (endpoint.match(/^\/sales-contracts\/(\d+)\/versions$/) && method === 'GET') {
+        return [];
+    }
+    if (endpoint.match(/^\/sales-contracts\/(\d+)\/change$/) && method === 'POST') {
+        const contractId = Number(endpoint.split('/')[2]);
+        mockStore.update(STORAGE_KEYS.SALES_CONTRACTS, contractId, {
+            ...body,
+            audit_status: 'DRAFT',
+            approved_at: null,
+            approved_by: null,
+        });
+        return { success: true, audit_status: 'DRAFT' };
     }
     if (endpoint.startsWith('/sales-contracts/')) {
         const id = Number(endpoint.split('/').pop());
@@ -183,33 +267,7 @@ async function handleMockRequest(endpoint: string, method: string, body?: any) {
     // 5. ENUMS
     if (endpoint === '/enums') {
         if (method === 'GET') {
-            const data = mockStore.get(STORAGE_KEYS.ENUMS);
-            // Seed defaults if empty
-            if (data.length === 0) {
-                 const defaults = [
-                     { code: 'COMPANY_TYPE', name: '企业类型', items: [
-                         {id: 'SUPPLIER', label: '供应商', color: 'blue'},
-                         {id: 'CUSTOMER', label: '客户', color: 'green'},
-                         {id: 'LOGISTICS', label: '物流商', color: 'orange'},
-                         {id: 'MANUFACTURER', label: '生产商', color: 'purple'},
-                         {id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'purple'}
-                     ] },
-                     { code: 'MATERIAL_ATTRIBUTE', name: '物料属性', items: [{id: 'FINISHED', label: '成品', color: 'indigo'}, {id: 'PART', label: '原材料', color: 'slate'}] }
-                 ];
-                 // Multi-warehouse base data (enum)
-                 defaults.push({
-                     code: 'WAREHOUSE',
-                     name: '仓库',
-                     items: [
-                         { id: '主仓库-A区', label: '主仓库-A区', color: 'blue' },
-                         { id: '主仓库-B区', label: '主仓库-B区', color: 'indigo' },
-                         { id: '备件仓库', label: '备件仓库', color: 'emerald' },
-                     ],
-                 } as any);
-                 mockStore.set(STORAGE_KEYS.ENUMS, defaults);
-                 return defaults;
-            }
-            return data;
+            return ensureMockEnums();
         }
     }
     
@@ -417,6 +475,12 @@ async function request(endpoint: string, options: RequestInit = {}) {
     }
 }
 
+async function mutate<T>(endpoint: string, options: RequestInit, refreshDomains: RefreshDomain[]): Promise<T> {
+    const result = await request(endpoint, options) as T;
+    notifyRefresh(refreshDomains);
+    return result;
+}
+
 export const generateCode = (prefix: string) => {
     const date = new Date().toISOString().replace(/[-T:\.Z]/g, '').slice(0, 8); 
     const rand = Math.floor(Math.random() * 1000).toString().padStart(3, '0');
@@ -488,21 +552,29 @@ export const api = {
     // Purchase Contracts
     getPurchaseContracts: () => request('/purchase-contracts'),
     createPurchaseContract: (data: PurchaseContractCreateInput) =>
-        request('/purchase-contracts', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }) as Promise<{ id: number }>,
+        mutate<{ id: number }>('/purchase-contracts', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
     updatePurchaseContract: (id: number, data: PurchaseContractUpdateInput) =>
-        request(`/purchase-contracts/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }) as Promise<{ success: boolean }>,
+        mutate<{ success: boolean }>(`/purchase-contracts/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
+    changePurchaseContract: (id: number, data: PurchaseContractChangeInput) =>
+        mutate<{ success: boolean; audit_status: string }>(`/purchase-contracts/${id}/change`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
+    getPurchaseContractVersions: (id: number) =>
+        request(`/purchase-contracts/${id}/versions`) as Promise<ContractVersion[]>,
     purchaseContractInbound: (id: number, data: PurchaseInboundInput) =>
-        request(`/purchase-contracts/${id}/inbound`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }) as Promise<StockOperationResult>,
+        mutate<StockOperationResult>(`/purchase-contracts/${id}/inbound`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats']),
     getContractLogs: (id: number) => request(`/contract-logs/${id}`),
 
     // Sales Contracts
     getSalesContracts: () => request('/sales-contracts'),
     createSalesContract: (data: SalesContractCreateInput) =>
-        request('/sales-contracts', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }) as Promise<{ id: number }>,
+        mutate<{ id: number }>('/sales-contracts', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
     updateSalesContract: (id: number, data: SalesContractUpdateInput) =>
-        request(`/sales-contracts/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }) as Promise<{ success: boolean }>,
+        mutate<{ success: boolean }>(`/sales-contracts/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
+    changeSalesContract: (id: number, data: SalesContractChangeInput) =>
+        mutate<{ success: boolean; audit_status: string }>(`/sales-contracts/${id}/change`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
+    getSalesContractVersions: (id: number) =>
+        request(`/sales-contracts/${id}/versions`) as Promise<ContractVersion[]>,
     salesContractOutbound: (id: number, data: SalesOutboundInput) =>
-        request(`/sales-contracts/${id}/outbound`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }) as Promise<StockOperationResult>,
+        mutate<StockOperationResult>(`/sales-contracts/${id}/outbound`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats']),
     
     // Devices
     getDevices: (params?: { page?: number, limit?: number, q?: string, status?: string, product_model_id?: number }) => {
@@ -601,12 +673,12 @@ export const api = {
     getReturnOrders: () => request('/returns'),
     getReturnOrdersBySalesContract: (salesContractId: number) =>
         request(`/returns?sales_contract_id=${salesContractId}`) as Promise<ReturnOrder[]>,
-    createReturnOrder: (data: any) => request('/returns', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
-    processReturn: (id: number, data: any) => request(`/returns/${id}/process`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
+    createReturnOrder: (data: any) => mutate('/returns', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['returns', 'devices', 'inventory', 'contracts', 'stats']),
+    processReturn: (id: number, data: any) => mutate(`/returns/${id}/process`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['returns', 'devices', 'inventory', 'contracts', 'stats']),
     
     getLoanOrders: () => request('/loans'),
-    createLoanOrder: (data: any) => request('/loans', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
-    closeLoanOrder: (id: number) => request(`/loans/${id}/close`, { method: 'PUT' }),
+    createLoanOrder: (data: any) => mutate('/loans', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['loanContracts', 'devices', 'inventory', 'stats']),
+    closeLoanOrder: (id: number) => mutate(`/loans/${id}/close`, { method: 'PUT' }, ['loanContracts', 'devices', 'inventory', 'stats']),
     
     getOneTimePurchases: () => request('/onetime'),
     createOneTimePurchase: (data: any) => request('/onetime', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
@@ -623,37 +695,37 @@ export const api = {
     getPurchaseContractLines: (contractId: number) => 
         request(`/purchase-contracts/${contractId}/lines`) as Promise<PurchaseContractLine[]>,
     createPurchaseContractLine: (contractId: number, data: ContractLineCreateInput) => 
-        request(`/purchase-contracts/${contractId}/lines`, { 
+        mutate<ContractLineCreateResult>(`/purchase-contracts/${contractId}/lines`, { 
             method: 'POST', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify(data) 
-        }) as Promise<ContractLineCreateResult>,
+        }, ['contracts', 'stats']),
     updatePurchaseContractLine: (contractId: number, lineId: number, data: ContractLineUpdateInput) => 
-        request(`/purchase-contracts/${contractId}/lines/${lineId}`, { 
+        mutate<ContractLineUpdateResult>(`/purchase-contracts/${contractId}/lines/${lineId}`, { 
             method: 'PUT', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify(data) 
-        }) as Promise<ContractLineUpdateResult>,
+        }, ['contracts', 'stats']),
     deletePurchaseContractLine: (contractId: number, lineId: number) => 
-        request(`/purchase-contracts/${contractId}/lines/${lineId}`, { method: 'DELETE' }) as Promise<{ success: boolean }>,
+        mutate<{ success: boolean }>(`/purchase-contracts/${contractId}/lines/${lineId}`, { method: 'DELETE' }, ['contracts', 'stats']),
 
     // 销售合同明细行
     getSalesContractLines: (contractId: number) => 
         request(`/sales-contracts/${contractId}/lines`) as Promise<SalesContractLine[]>,
     createSalesContractLine: (contractId: number, data: ContractLineCreateInput) => 
-        request(`/sales-contracts/${contractId}/lines`, { 
+        mutate<ContractLineCreateResult>(`/sales-contracts/${contractId}/lines`, { 
             method: 'POST', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify(data) 
-        }) as Promise<ContractLineCreateResult>,
+        }, ['contracts', 'stats']),
     updateSalesContractLine: (contractId: number, lineId: number, data: ContractLineUpdateInput) => 
-        request(`/sales-contracts/${contractId}/lines/${lineId}`, { 
+        mutate<ContractLineUpdateResult>(`/sales-contracts/${contractId}/lines/${lineId}`, { 
             method: 'PUT', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify(data) 
-        }) as Promise<ContractLineUpdateResult>,
+        }, ['contracts', 'stats']),
     deleteSalesContractLine: (contractId: number, lineId: number) => 
-        request(`/sales-contracts/${contractId}/lines/${lineId}`, { method: 'DELETE' }) as Promise<{ success: boolean }>,
+        mutate<{ success: boolean }>(`/sales-contracts/${contractId}/lines/${lineId}`, { method: 'DELETE' }, ['contracts', 'stats']),
 
     // ============================================
     // 付款/收款记录 API
@@ -664,21 +736,21 @@ export const api = {
     getPaymentRecords: (contractId: number) => 
         request(`/purchase-contracts/${contractId}/payments`) as Promise<PaymentRecord[]>,
     createPaymentRecord: (contractId: number, data: PaymentCreateInput) => 
-        request(`/purchase-contracts/${contractId}/payments`, { 
+        mutate<PaymentCreateResult>(`/purchase-contracts/${contractId}/payments`, { 
             method: 'POST', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify(data) 
-        }) as Promise<PaymentCreateResult>,
+        }, ['contracts', 'stats']),
 
     // 收款记录（销售合同）
     getReceiptRecords: (contractId: number) => 
         request(`/sales-contracts/${contractId}/receipts`) as Promise<ReceiptRecord[]>,
     createReceiptRecord: (contractId: number, data: ReceiptCreateInput) => 
-        request(`/sales-contracts/${contractId}/receipts`, { 
+        mutate<ReceiptCreateResult>(`/sales-contracts/${contractId}/receipts`, { 
             method: 'POST', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify(data) 
-        }) as Promise<ReceiptCreateResult>,
+        }, ['contracts', 'stats']),
 
     // ============================================
     // 发票记录 API
@@ -692,11 +764,11 @@ export const api = {
         return request(`/contracts/${contractId}/invoices?${qs.toString()}`) as Promise<InvoiceRecord[]>;
     },
     createInvoiceRecord: (contractId: number, data: InvoiceCreateInput) => 
-        request(`/contracts/${contractId}/invoices`, { 
+        mutate<InvoiceCreateResult>(`/contracts/${contractId}/invoices`, { 
             method: 'POST', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify(data) 
-        }) as Promise<InvoiceCreateResult>,
+        }, ['contracts', 'stats']),
 
     // ============================================
     // 操作日志 API
@@ -761,11 +833,11 @@ export const api = {
         remarks?: string;
         custom_fields?: Record<string, any>;
     }) => 
-        request('/loan-contracts', { 
+        mutate<{ id: number; contract_no: string }>('/loan-contracts', { 
             method: 'POST', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify(data) 
-        }) as Promise<{ id: number; contract_no: string }>,
+        }, ['loanContracts', 'stats']),
     
     // 获取出借合同详情（含关联借出单）
     getLoanContractDetail: (id: number) => 
@@ -773,11 +845,11 @@ export const api = {
     
     // 更新出借合同状态
     updateLoanContractStatus: (id: number, status: LoanContractStatus) => 
-        request(`/loan-contracts/${id}/status`, { 
+        mutate<{ success: boolean }>(`/loan-contracts/${id}/status`, { 
             method: 'PUT', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify({ status }) 
-        }) as Promise<{ success: boolean }>,
+        }, ['loanContracts', 'stats']),
     
     // 记录押金收取/退还
     recordDeposit: (contractId: number, data: {
@@ -786,11 +858,11 @@ export const api = {
         payment_method: string;
         remarks?: string;
     }) => 
-        request(`/loan-contracts/${contractId}/deposit`, { 
+        mutate<{ id: number }>(`/loan-contracts/${contractId}/deposit`, { 
             method: 'POST', 
             headers: {'Content-Type': 'application/json'}, 
             body: JSON.stringify(data) 
-        }) as Promise<{ id: number }>,
+        }, ['loanContracts', 'stats']),
     
     // 获取押金记录列表
     getDepositRecords: (contractId: number) => 

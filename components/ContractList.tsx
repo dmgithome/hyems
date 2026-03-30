@@ -4,17 +4,19 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import { api, generateCode } from '../services/api';
-import { PurchaseContract, SalesContract, Company, EnumItem, PurchaseContractLine, SalesContractLine, SortState, EntityType, TerminalCustomer } from '../types';
+import { PurchaseContract, SalesContract, Company, EnumItem, PurchaseContractLine, SalesContractLine, SortState, EntityType, TerminalCustomer, ProductModel } from '../types';
 import { Plus, Eye, Edit, Search, Filter, ChevronDown, ChevronRight } from 'lucide-react';
 import { Modal } from './Modal';
 import { ContractDetailTabs } from './ContractDetailTabs';
 import { ContractLinesTable } from './ContractLinesTable';
+import { ContractDraftLinesEditor, calculateDraftLinesAmount, ContractDraftLineItem, toDraftContractLine } from './ContractDraftLinesEditor';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
 import { DynamicFilterPanel } from './DynamicFilterPanel';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
 import { getColorMap } from './colorUtils';
 import { purchaseContractCreateSchema, salesContractCreateSchema } from '../shared/schemas/contract';
+import { useStore } from '../store/useStore';
 
 // 执行状态筛选选项
 type ExecutionFilterOption = 'ALL' | 'NOT_STARTED' | 'PARTIAL' | 'COMPLETED';
@@ -43,7 +45,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   // Modals
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [viewModalOpen, setViewModalOpen] = useState(false);
-  const [selectedContract, setSelectedContract] = useState<any>(null);
+  const [selectedContractId, setSelectedContractId] = useState<number | null>(null);
 
   // Enum dictionaries for financial & logistics progress
   const [paymentProgressMap, setPaymentProgressMap] = useState<Record<string, EnumItem>>({});
@@ -56,10 +58,19 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const [contractLinesMap, setContractLinesMap] = useState<Record<number, (PurchaseContractLine | SalesContractLine)[]>>({});
   const [contractLinesLoadingMap, setContractLinesLoadingMap] = useState<Record<number, boolean>>({});
 
+  // 合同弹窗内的草稿明细与执行区
+  const [products, setProducts] = useState<ProductModel[]>([]);
+  const [productsLoading, setProductsLoading] = useState(false);
+  const [draftLines, setDraftLines] = useState<ContractDraftLineItem[]>([]);
+  const [modalLinesLoading, setModalLinesLoading] = useState(false);
+  const [modalAuditStatus, setModalAuditStatus] = useState<'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'VOID'>('DRAFT');
+  const [initialDraftLinesSignature, setInitialDraftLinesSignature] = useState('[]');
+  const [initialCustomFieldsSignature, setInitialCustomFieldsSignature] = useState('{}');
+
   // Logic to switch schema based on type
   const activeSchema = type === 'purchase' ? purchaseSchema : salesSchema;
   
-  const { register, handleSubmit, reset, setValue, formState: { errors }, watch } = useForm({
+  const { register, handleSubmit, reset, setValue, formState: { errors, isDirty }, watch } = useForm({
     resolver: zodResolver(activeSchema)
   });
 
@@ -103,6 +114,8 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const [customFields, setCustomFields] = useState<Record<string, any>>({});
   const [isEditMode, setIsEditMode] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
+  const [isChangeMode, setIsChangeMode] = useState(false);
+  const [changeReason, setChangeReason] = useState('');
 
   // 筛选状态
   const [executionFilter, setExecutionFilter] = useState<ExecutionFilterOption>('ALL');
@@ -115,6 +128,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const [dynamicFilterValues, setDynamicFilterValues] = useState<Record<string, any>>({});
   const [showDynamicFilterPanel, setShowDynamicFilterPanel] = useState(false);
   const [allEnums, setAllEnums] = useState<Record<string, EnumItem[]>>({});
+  const contractRefreshVersion = useStore((state) => state.refreshVersions.contracts);
 
   const loadData = () => {
     setIsLoading(true);
@@ -129,7 +143,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
     });
   };
 
-  useEffect(() => { loadData(); }, [type]);
+  useEffect(() => { loadData(); }, [type, contractRefreshVersion]);
 
   // 切换采购/销售时，折叠展开状态与缓存明细都应重置
   useEffect(() => {
@@ -176,6 +190,74 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
     })();
   };
 
+  const buildDraftLinesSignature = useCallback((lines: ContractDraftLineItem[]) => JSON.stringify(
+    lines.map(line => ({
+      id: line.id || null,
+      product_model_id: Number(line.product_model_id || 0),
+      product_name: line.product_name || '',
+      quantity: Number(line.quantity || 0),
+      unit_price: Number(line.unit_price || 0),
+      amount: Number(line.amount || 0),
+      delivered_quantity: Number(line.delivered_quantity || 0),
+      shipped_quantity: Number(line.shipped_quantity || 0),
+    }))
+  ), []);
+
+  const loadModalLines = useCallback(async (contractId: number, options?: { markAsClean?: boolean }) => {
+    if (!contractId) return;
+    setModalLinesLoading(true);
+    try {
+      const lines = type === 'purchase'
+        ? await api.getPurchaseContractLines(contractId)
+        : await api.getSalesContractLines(contractId);
+      const nextDraftLines = (lines as (PurchaseContractLine | SalesContractLine)[]).map((line) =>
+        toDraftContractLine(type, line as any)
+      );
+      setDraftLines(nextDraftLines);
+      if (options?.markAsClean) {
+        setInitialDraftLinesSignature(buildDraftLinesSignature(nextDraftLines));
+      }
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || '加载合同明细失败');
+    } finally {
+      setModalLinesLoading(false);
+    }
+  }, [type, buildDraftLinesSignature]);
+
+  useEffect(() => {
+    if (!createModalOpen) return;
+    if (products.length > 0) return;
+
+    setProductsLoading(true);
+    api.getProducts()
+      .then((data) => setProducts(data))
+      .catch((err: any) => {
+        console.error(err);
+        toast.error(err?.message || '加载产品列表失败');
+      })
+      .finally(() => setProductsLoading(false));
+  }, [createModalOpen, products.length]);
+
+  useEffect(() => {
+    if (!createModalOpen || !isEditMode || !editId) return;
+    void loadModalLines(editId, { markAsClean: true });
+  }, [createModalOpen, isEditMode, editId, loadModalLines]);
+
+  const goodsAmount = useMemo(() => Number(calculateDraftLinesAmount(draftLines).toFixed(2)), [draftLines]);
+  const adjustmentAmountValue = Number((watchedValues as any)?.adjustment_amount || 0);
+  const derivedTotalAmount = useMemo(
+    () => Number((goodsAmount + adjustmentAmountValue).toFixed(2)),
+    [goodsAmount, adjustmentAmountValue]
+  );
+  const customFieldsSignature = useMemo(() => JSON.stringify(customFields || {}), [customFields]);
+  const draftLinesSignature = useMemo(() => buildDraftLinesSignature(draftLines), [draftLines, buildDraftLinesSignature]);
+  const hasUnsavedModalChanges = isDirty || draftLinesSignature !== initialDraftLinesSignature || customFieldsSignature !== initialCustomFieldsSignature;
+
+  useEffect(() => {
+    setValue('total_amount', derivedTotalAmount, { shouldValidate: true, shouldDirty: false });
+  }, [derivedTotalAmount, setValue]);
+
   // Load enum dictionaries for contract progress (once)
   useEffect(() => {
     api.getEnums()
@@ -210,13 +292,48 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
       });
   }, []);
 
+  const buildFormValuesFromPayload = (payload: any) => {
+      if (type === 'purchase') {
+          return {
+              contract_no: payload.contract_no,
+              supplier_id: payload.supplier_id,
+              total_amount: payload.total_amount,
+              adjustment_amount: payload.adjustment_amount || 0,
+              created_at: payload.created_at,
+              warranty_start_date: payload.warranty_start_date || '',
+              warranty_end_date: payload.warranty_end_date || '',
+              notes: payload.notes || '',
+          };
+      }
+
+      return {
+          contract_no: payload.contract_no,
+          customer_id: payload.customer_id,
+          terminal_customer_id: payload.terminal_customer_id || 0,
+          project_name: payload.project_name || '',
+          total_amount: payload.total_amount,
+          adjustment_amount: payload.adjustment_amount || 0,
+          signed_date: payload.signed_date,
+          warranty_start_date: payload.warranty_start_date || '',
+          warranty_end_date: payload.warranty_end_date || '',
+          delivery_deadline: payload.delivery_deadline || '',
+          remarks: payload.remarks || '',
+      };
+  };
+
   const openCreate = () => {
       setIsEditMode(false);
       setEditId(null);
+      setIsChangeMode(false);
+      setChangeReason('');
       setCustomFields({});
+      setModalAuditStatus('DRAFT');
+      setDraftLines([]);
+      setInitialDraftLinesSignature('[]');
+      setInitialCustomFieldsSignature('{}');
+      setModalLinesLoading(false);
       
       const today = new Date().toISOString().split('T')[0];
-      // 默认维保结束日期为一年后
       const oneYearLater = new Date();
       oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
       const defaultWarrantyEnd = oneYearLater.toISOString().split('T')[0];
@@ -224,46 +341,60 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
       const defaults = {
           contract_no: generateCode(type === 'purchase' ? 'PO' : 'SO'),
           total_amount: 0,
-          // Shared defaults, but specific keys are handled by schema
+          adjustment_amount: 0,
           created_at: today,
           signed_date: today,
-          warranty_start_date: today,           // R3.5: 维保开始日期默认为今天
-          warranty_end_date: defaultWarrantyEnd, // R3.5: 维保结束日期默认为一年后
+          warranty_start_date: type === 'sales' ? today : '',
+          warranty_end_date: type === 'sales' ? defaultWarrantyEnd : '',
           supplier_id: 0,
           customer_id: 0,
           terminal_customer_id: 0,
-          project_name: ''
+          project_name: '',
+          delivery_deadline: '',
+          notes: '',
+          remarks: '',
       };
       
       reset(defaults);
       setCreateModalOpen(true);
   };
 
-  const openEdit = (contract: any) => {
+  const openEdit = (contract: any, options?: { changeMode?: boolean }) => {
+      const nextCustomFields = contract.custom_fields || {};
       setIsEditMode(true);
       setEditId(contract.id);
-      setCustomFields(contract.custom_fields || {});
+      setIsChangeMode(Boolean(options?.changeMode));
+      setChangeReason('');
+      setCustomFields(nextCustomFields);
+      setInitialCustomFieldsSignature(JSON.stringify(nextCustomFields || {}));
+      setDraftLines([]);
+      setInitialDraftLinesSignature('[]');
+      setModalAuditStatus(contract.audit_status || 'DRAFT');
       
       if (type === 'purchase') {
           reset({
               contract_no: contract.contract_no,
               supplier_id: contract.supplier_id,
               total_amount: contract.total_amount,
+              adjustment_amount: contract.adjustment_amount || 0,
               created_at: contract.created_at,
-              notes: contract.notes
+              warranty_start_date: contract.warranty_start_date || '',
+              warranty_end_date: contract.warranty_end_date || '',
+              notes: contract.notes || '',
           });
       } else {
           reset({
               contract_no: contract.contract_no,
               customer_id: contract.customer_id,
               terminal_customer_id: contract.terminal_customer_id || 0,
-              project_name: contract.project_name,
+              project_name: contract.project_name || '',
               total_amount: contract.total_amount,
+              adjustment_amount: contract.adjustment_amount || 0,
               signed_date: contract.signed_date,
-              warranty_start_date: contract.warranty_start_date || '',  // R3.5
-              warranty_end_date: contract.warranty_end_date || '',      // R3.5
-              delivery_deadline: contract.delivery_deadline,
-              remarks: contract.remarks
+              warranty_start_date: contract.warranty_start_date || '',
+              warranty_end_date: contract.warranty_end_date || '',
+              delivery_deadline: contract.delivery_deadline || '',
+              remarks: contract.remarks || '',
           });
       }
       setCreateModalOpen(true);
@@ -271,40 +402,103 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
 
   const onSubmit = async (data: any) => {
       try {
-          // Enrich data with company name
-          let payload = { ...data, custom_fields: customFields };
-          
+          if (draftLines.length === 0) {
+              toast.error('请至少添加一条合同明细');
+              return;
+          }
+          if (isChangeMode && !changeReason.trim()) {
+              toast.error('变更原因必填');
+              return;
+          }
+
+          const normalizedLines = draftLines.map(({ client_key, amount, delivered_quantity, shipped_quantity, ...line }) => ({
+              ...line,
+              quantity: Number(line.quantity || 0),
+              unit_price: Number(line.unit_price || 0),
+          }));
+
+          let payload: any = {
+              ...data,
+              total_amount: derivedTotalAmount,
+              adjustment_amount: adjustmentAmountValue,
+              custom_fields: customFields,
+              lines: normalizedLines,
+          };
+
+          let result: any;
           if (type === 'purchase') {
               const supplier = companies.find(c => c.id === data.supplier_id);
-              payload.supplier_name = supplier?.name;
-              if (isEditMode && editId) await api.updatePurchaseContract(editId, payload);
-              else await api.createPurchaseContract(payload);
+              payload = { ...payload, supplier_name: supplier?.name };
+              if (isChangeMode && editId) {
+                  result = await api.changePurchaseContract(editId, { ...payload, reason: changeReason.trim() });
+              } else if (isEditMode && editId) {
+                  result = await api.updatePurchaseContract(editId, payload);
+              } else {
+                  result = await api.createPurchaseContract(payload);
+              }
           } else {
               const customer = companies.find(c => c.id === data.customer_id);
-              payload.sign_company_name = customer?.name;
-              if (isEditMode && editId) await api.updateSalesContract(editId, payload);
-              else await api.createSalesContract(payload);
+              payload = { ...payload, sign_company_name: customer?.name };
+              if (isChangeMode && editId) {
+                  result = await api.changeSalesContract(editId, { ...payload, reason: changeReason.trim() });
+              } else if (isEditMode && editId) {
+                  result = await api.updateSalesContract(editId, payload);
+              } else {
+                  result = await api.createSalesContract(payload);
+              }
           }
-          
-          toast.success("合同保存成功");
-          setCreateModalOpen(false);
+
+          const savedId = Number(result?.id || editId);
+          const nextAuditStatus = (result?.audit_status || 'DRAFT') as 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'VOID';
+          const nextFormValues = buildFormValuesFromPayload(payload);
+
+          setEditId(savedId);
+          setIsEditMode(true);
+          setIsChangeMode(false);
+          setChangeReason('');
+          setModalAuditStatus(nextAuditStatus);
+          reset(nextFormValues);
+          setInitialCustomFieldsSignature(JSON.stringify(customFields || {}));
+          await loadModalLines(savedId, { markAsClean: true });
           loadData();
-      } catch (err) {
+
+          toast.success(isChangeMode ? '合同变更已提交，已切回草稿，可继续在弹窗内执行入库/出库' : '合同保存成功');
+      } catch (err: any) {
           console.error(err);
-          toast.error("操作失败");
+          toast.error(err?.message || (isChangeMode ? '发起合同变更失败' : '操作失败'));
       }
   };
 
   const openViewDetails = (contract: any) => {
-      setSelectedContract(contract);
+      setSelectedContractId(contract.id);
       setViewModalOpen(true);
   };
 
   const allContracts = type === 'purchase' ? purchaseContracts : salesContracts;
+  const selectedContract = useMemo(() => {
+    if (!selectedContractId) return null;
+    return (allContracts as any[]).find(c => c.id === selectedContractId) || null;
+  }, [selectedContractId, allContracts]);
   const editingContract = useMemo(() => {
     if (!isEditMode || !editId) return null;
     return (allContracts as any[]).find(c => c.id === editId) || null;
   }, [isEditMode, editId, allContracts]);
+
+  const handleModalClose = () => {
+    setCreateModalOpen(false);
+    setIsEditMode(false);
+    setEditId(null);
+    setIsChangeMode(false);
+    setChangeReason('');
+    setDraftLines([]);
+    setModalLinesLoading(false);
+  };
+
+  const refreshModalExecution = async () => {
+    if (!editId) return;
+    await loadModalLines(editId, { markAsClean: true });
+    loadData();
+  };
 
   // 动态列排序处理 - Requirements: 3.2
   const handleDynamicSort = useCallback((fieldKey: string) => {
@@ -625,11 +819,12 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
                                        详情
                                      </button>
                                      <button
-                                       onClick={() => openEdit(c)}
-                                       className="px-2 py-1 text-xs rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 flex items-center gap-1"
+                                       onClick={() => openEdit(c, { changeMode: c.audit_status === 'APPROVED' })}
+                                       disabled={c.audit_status === 'VOID'}
+                                       className="px-2 py-1 text-xs rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 flex items-center gap-1"
                                      >
                                        <Edit size={14} />
-                                       编辑
+                                       {c.audit_status === 'APPROVED' ? '变更' : '编辑'}
                                      </button>
                                    </div>
                                  </td>
@@ -645,6 +840,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
                                        contractId={c.id}
                                        type={type}
                                        lines={lines as any}
+                                       auditStatus={c.audit_status}
                                        onRefresh={() => refreshContractLines(c.id)}
                                      />
                                    )}
@@ -660,131 +856,236 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
          </div>
       </div>
 
-      <Modal isOpen={createModalOpen} onClose={() => setCreateModalOpen(false)} title={isEditMode ? `编辑${type === 'purchase' ? '采购' : '销售'}合同` : `新建${type === 'purchase' ? '采购' : '销售'}合同`}>
-          <form id="contractForm" onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                  <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">合同编号</label>
-                      <input {...register('contract_no')} readOnly className="w-full px-3 py-2 bg-slate-100 border border-slate-300 rounded-lg cursor-not-allowed text-slate-500" />
-                  </div>
-                  <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">签订日期</label>
-                      <input type="date" {...register(type === 'purchase' ? 'created_at' : 'signed_date')} className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-                  </div>
-              </div>
-
-              {type === 'purchase' ? (
-                  <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">供应商</label>
-                      <select {...register('supplier_id')} disabled={isEditMode} className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
-                          <option value={0}>选择供应商...</option>
-                          {companies.filter(c => c.type_code === 'SUPPLIER').map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                      </select>
-                      {(errors as any).supplier_id && <span className="text-xs text-red-500">{(errors as any).supplier_id.message as string}</span>}
-                  </div>
-              ) : (
-                  <div className="space-y-4">
-                    <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">客户</label>
-                      <select {...register('customer_id')} disabled={isEditMode} className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
-                          <option value={0}>选择客户...</option>
-                          {companies.filter(c => c.type_code === 'CUSTOMER').map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                      </select>
-                       {(errors as any).customer_id && <span className="text-xs text-red-500">{(errors as any).customer_id.message as string}</span>}
+      <Modal isOpen={createModalOpen} onClose={handleModalClose} title={isChangeMode ? `发起${type === 'purchase' ? '采购' : '销售'}合同变更` : isEditMode ? `编辑${type === 'purchase' ? '采购' : '销售'}合同` : `新建${type === 'purchase' ? '采购' : '销售'}合同`}>
+          <div className="space-y-6">
+            <form id="contractForm" onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+                {isChangeMode && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
+                      当前是变更流程。提交后合同会回到草稿状态，你可以继续在本弹窗里维护明细并执行入库/出库。
                     </div>
+                )}
 
+                <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
-                      <select
-                        {...register('terminal_customer_id')}
-                        disabled={!watchedCustomerId || terminalCustomersLoading}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          setValue('terminal_customer_id', v, { shouldValidate: true, shouldDirty: true });
-                        }}
-                        className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500"
-                      >
-                        <option value={0}>{terminalCustomersLoading ? '加载中...' : (watchedCustomerId ? '选择终端客户...' : '请先选择客户')}</option>
-                        {terminalCustomers.map(tc => (
-                          <option key={tc.id} value={tc.id}>{tc.name}</option>
-                        ))}
-                      </select>
-                      {(errors as any).terminal_customer_id && <span className="text-xs text-red-500">{(errors as any).terminal_customer_id.message as string}</span>}
+                        <label className="mb-1 block text-sm font-medium text-slate-700">合同编号</label>
+                        <input {...register('contract_no')} readOnly className="w-full rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-slate-500" />
+                    </div>
+                    <div>
+                        <label className="mb-1 block text-sm font-medium text-slate-700">签订日期</label>
+                        <input type="date" {...register(type === 'purchase' ? 'created_at' : 'signed_date')} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500" />
+                    </div>
+                </div>
+
+                {type === 'purchase' ? (
+                    <div>
+                        <label className="mb-1 block text-sm font-medium text-slate-700">供应商</label>
+                        <select {...register('supplier_id')} disabled={isEditMode} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100">
+                            <option value={0}>选择供应商...</option>
+                            {companies.filter(c => c.type_code === 'SUPPLIER').map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        </select>
+                        {(errors as any).supplier_id && <span className="text-xs text-red-500">{(errors as any).supplier_id.message as string}</span>}
+                    </div>
+                ) : (
+                    <div className="space-y-4">
+                      <div>
+                        <label className="mb-1 block text-sm font-medium text-slate-700">客户</label>
+                        <select {...register('customer_id')} disabled={isEditMode} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100">
+                            <option value={0}>选择客户...</option>
+                            {companies.filter(c => c.type_code === 'CUSTOMER').map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        </select>
+                        {(errors as any).customer_id && <span className="text-xs text-red-500">{(errors as any).customer_id.message as string}</span>}
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-sm font-medium text-slate-700">终端客户</label>
+                        <select
+                          {...register('terminal_customer_id')}
+                          disabled={!watchedCustomerId || terminalCustomersLoading}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            setValue('terminal_customer_id', v, { shouldValidate: true, shouldDirty: true });
+                          }}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100"
+                        >
+                          <option value={0}>{terminalCustomersLoading ? '加载中...' : (watchedCustomerId ? '选择终端客户...' : '请先选择客户')}</option>
+                          {terminalCustomers.map(tc => (
+                            <option key={tc.id} value={tc.id}>{tc.name}</option>
+                          ))}
+                        </select>
+                        {(errors as any).terminal_customer_id && <span className="text-xs text-red-500">{(errors as any).terminal_customer_id.message as string}</span>}
+                      </div>
+                    </div>
+                )}
+
+                {type === 'sales' && (
+                    <>
+                      <div>
+                          <label className="mb-1 block text-sm font-medium text-slate-700">项目名称</label>
+                          <input {...register('project_name')} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500" />
+                          {(errors as any).project_name && <span className="text-xs text-red-500">{(errors as any).project_name.message as string}</span>}
+                      </div>
+
+                      <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 space-y-3">
+                          <h4 className="text-sm font-bold text-blue-800">维保信息</h4>
+                          <div className="grid grid-cols-2 gap-4">
+                              <div>
+                                  <label className="mb-1 block text-sm font-medium text-slate-700">维保开始日期 <span className="text-red-500">*</span></label>
+                                  <input type="date" {...register('warranty_start_date')} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500" />
+                                  {(errors as any).warranty_start_date && <span className="text-xs text-red-500">{(errors as any).warranty_start_date.message as string}</span>}
+                              </div>
+                              <div>
+                                  <label className="mb-1 block text-sm font-medium text-slate-700">维保结束日期 <span className="text-red-500">*</span></label>
+                                  <input type="date" {...register('warranty_end_date')} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500" />
+                                  {(errors as any).warranty_end_date && <span className="text-xs text-red-500">{(errors as any).warranty_end_date.message as string}</span>}
+                              </div>
+                          </div>
+                      </div>
+                    </>
+                )}
+
+                {type === 'purchase' && (
+                  <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
+                    <h4 className="text-sm font-bold text-slate-800">补充信息</h4>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="mb-1 block text-sm font-medium text-slate-700">维保开始日期</label>
+                        <input type="date" {...register('warranty_start_date')} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-sm font-medium text-slate-700">维保结束日期</label>
+                        <input type="date" {...register('warranty_end_date')} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-sm font-medium text-slate-700">备注</label>
+                      <textarea {...register('notes')} rows={3} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 resize-y" />
                     </div>
                   </div>
-              )}
+                )}
 
-              {type === 'sales' && (
+                {type === 'sales' && (
+                  <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
+                    <h4 className="text-sm font-bold text-slate-800">交付与备注</h4>
+                    <div>
+                      <label className="mb-1 block text-sm font-medium text-slate-700">交付截止日期</label>
+                      <input type="date" {...register('delivery_deadline')} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-sm font-medium text-slate-700">备注</label>
+                      <textarea {...register('remarks')} rows={3} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 resize-y" />
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-4">
+                    <div className="grid grid-cols-3 gap-4">
+                        <div>
+                            <label className="mb-1 block text-sm font-medium text-slate-700">明细货值合计</label>
+                            <div className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-900">
+                              ¥{goodsAmount.toLocaleString()}
+                            </div>
+                        </div>
+                        <div>
+                            <label className="mb-1 block text-sm font-medium text-slate-700">调整金额</label>
+                            <input type="number" step="0.01" {...register('adjustment_amount')} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500" />
+                        </div>
+                        <div>
+                            <label className="mb-1 block text-sm font-medium text-slate-700">合同总额</label>
+                            <input type="number" step="0.01" {...register('total_amount')} readOnly className="w-full rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-slate-700" />
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                        <div>
+                            <label className="mb-1 block text-sm font-medium text-slate-700">{type === 'purchase' ? '已付款' : '已收款'}</label>
+                            <div className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-700">
+                              ¥{(type === 'purchase'
+                                ? (editingContract as PurchaseContract | null)?.paid_amount
+                                : (editingContract as SalesContract | null)?.received_amount
+                              )?.toLocaleString() || 0}
+                            </div>
+                        </div>
+                        <div>
+                            <label className="mb-1 block text-sm font-medium text-slate-700">{type === 'purchase' ? '已到票金额' : '已开票金额'}</label>
+                            <div className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-700">
+                              ¥{(editingContract as any)?.invoiced_amount?.toLocaleString() || 0}
+                            </div>
+                        </div>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      总额会按“明细货值合计 + 调整金额”自动回填；付款、收款、开票、到票仍在合同详情里追加登记。
+                    </p>
+                </div>
+
+                <ContractDraftLinesEditor
+                  type={type}
+                  lines={draftLines}
+                  products={products}
+                  productsLoading={productsLoading}
+                  onChange={setDraftLines}
+                />
+
+                {isChangeMode && (
+                    <div>
+                        <label className="mb-1 block text-sm font-medium text-slate-700">变更原因 <span className="text-red-500">*</span></label>
+                        <textarea
+                          value={changeReason}
+                          onChange={(e) => setChangeReason(e.target.value)}
+                          rows={3}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 resize-y"
+                          placeholder="请填写本次变更原因。"
+                        />
+                    </div>
+                )}
+
+                <div className="space-y-2">
+                  <h4 className="text-sm font-bold text-slate-800">自定义字段</h4>
+                  <DynamicFieldRenderer 
+                      entityType={type === 'purchase' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT'} 
+                      values={customFields} 
+                      onChange={(k, v) => setCustomFields(p => ({...p, [k]: v}))}
+                      location={isEditMode ? 'FORM_EDIT' : 'FORM_CREATE'}
+                      record={{ ...watchedValues, total_amount: derivedTotalAmount, adjustment_amount: adjustmentAmountValue }}
+                  />
+                </div>
+            </form>
+
+            {editId && (
+              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-4">
+                <div className="flex items-center justify-between">
                   <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">项目名称</label>
-                      <input {...register('project_name')} className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-                      {(errors as any).project_name && <span className="text-xs text-red-500">{(errors as any).project_name.message as string}</span>}
+                    <h4 className="text-sm font-bold text-slate-800">{type === 'purchase' ? '变更内入库' : '变更内出库'}</h4>
+                    <p className="text-xs text-slate-500">合同保存后，可以直接在当前弹窗继续执行{type === 'purchase' ? '入库' : '出库'}。</p>
                   </div>
-              )}
+                  <span className="rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-600">当前状态：{modalAuditStatus}</span>
+                </div>
 
-              {/* R3.5: 维保日期字段 - 销售合同必填 */}
-              {type === 'sales' && (
-                  <div className="p-4 bg-blue-50 rounded-lg border border-blue-200 space-y-3">
-                      <h4 className="text-sm font-bold text-blue-800">维保信息 (必填)</h4>
-                      <div className="grid grid-cols-2 gap-4">
-                          <div>
-                              <label className="block text-sm font-medium text-slate-700 mb-1">维保开始日期 <span className="text-red-500">*</span></label>
-                              <input type="date" {...register('warranty_start_date')} className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-                              {(errors as any).warranty_start_date && <span className="text-xs text-red-500">{(errors as any).warranty_start_date.message as string}</span>}
-                          </div>
-                          <div>
-                              <label className="block text-sm font-medium text-slate-700 mb-1">维保结束日期 <span className="text-red-500">*</span></label>
-                              <input type="date" {...register('warranty_end_date')} className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-                              {(errors as any).warranty_end_date && <span className="text-xs text-red-500">{(errors as any).warranty_end_date.message as string}</span>}
-                          </div>
-                      </div>
+                {hasUnsavedModalChanges ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
+                    你当前有未保存的主单或明细改动。先点“{isChangeMode ? '提交变更' : '提交'}”，再执行{type === 'purchase' ? '入库' : '出库'}，避免执行基于旧明细。
                   </div>
-              )}
-
-              <div className="p-4 bg-slate-50 rounded-lg border border-slate-200 space-y-3">
-                  <h4 className="text-sm font-bold text-slate-800">财务信息（金额请在“财务记录”登记）</h4>
-                  <div className="grid grid-cols-2 gap-4">
-                      <div>
-                          <label className="block text-sm font-medium text-slate-700 mb-1">合同总额</label>
-                          <input type="number" step="0.01" {...register('total_amount')} className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-                      </div>
-                      <div>
-                          <label className="block text-sm font-medium text-slate-700 mb-1">{type === 'purchase' ? '已付款' : '已收款'}</label>
-                          <div className="w-full px-3 py-2 bg-slate-100 text-slate-700 border border-slate-200 rounded-lg">
-                            ¥{(type === 'purchase'
-                              ? (editingContract as PurchaseContract | null)?.paid_amount
-                              : (editingContract as SalesContract | null)?.received_amount
-                            )?.toLocaleString() || 0}
-                          </div>
-                      </div>
-                  </div>
-                  <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">{type === 'purchase' ? '已到票金额' : '已开票金额'}</label>
-                      <div className="w-full px-3 py-2 bg-slate-100 text-slate-700 border border-slate-200 rounded-lg">
-                        ¥{(editingContract as any)?.invoiced_amount?.toLocaleString() || 0}
-                      </div>
-                  </div>
-                  <p className="text-xs text-slate-500">
-                    提示：付款/收款/开票到票会自动累加并留痕，请进入“合同详情 → 财务记录”进行登记。
-                  </p>
+                ) : modalLinesLoading ? (
+                  <div className="py-8 text-center text-sm text-slate-400">加载明细中...</div>
+                ) : (
+                  <ContractLinesTable
+                    contractId={editId}
+                    type={type}
+                    lines={draftLines as any}
+                    auditStatus={modalAuditStatus}
+                    onRefresh={() => { void refreshModalExecution(); }}
+                  />
+                )}
               </div>
+            )}
 
-              <DynamicFieldRenderer 
-                  entityType={type === 'purchase' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT'} 
-                  values={customFields} 
-                  onChange={(k, v) => setCustomFields(p => ({...p, [k]: v}))}
-                  location={isEditMode ? 'FORM_EDIT' : 'FORM_CREATE'}
-                  record={watchedValues}
-              />
-          </form>
-          <div className="mt-6 flex justify-end gap-3">
-              <button type="button" onClick={() => setCreateModalOpen(false)} className="px-4 py-2 text-slate-600 bg-slate-100 rounded-lg">取消</button>
-              <button type="submit" form="contractForm" className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">提交</button>
+            <div className="flex justify-end gap-3">
+                <button type="button" onClick={handleModalClose} className="rounded-lg bg-slate-100 px-4 py-2 text-slate-600">取消</button>
+                <button type="submit" form="contractForm" className="rounded-lg bg-blue-600 px-4 py-2 text-white hover:bg-blue-700">{isChangeMode ? '提交变更' : '提交'}</button>
+            </div>
           </div>
       </Modal>
 
 	      {/* VIEW DETAILS MODAL（唯一标准详情入口） */}
-	      <Modal isOpen={viewModalOpen} onClose={() => setViewModalOpen(false)} title="合同详情">
+	      <Modal isOpen={viewModalOpen} onClose={() => { setViewModalOpen(false); setSelectedContractId(null); }} title="合同详情">
 	          {selectedContract ? (
 	              <ContractDetailTabs
 	                  contract={selectedContract}

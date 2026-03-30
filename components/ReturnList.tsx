@@ -11,6 +11,11 @@ import { DetailCustomFields } from './DetailCustomFields';
 import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
 import { DynamicFilterPanel } from './DynamicFilterPanel';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
+import { useStore } from '../store/useStore';
+import {
+  validateOptionalNonNegativeAmount,
+  validateReturnQuantityAgainstShipped,
+} from '../shared/domain/business';
 
 // 扩展信息区块组件 - Requirements: 6.7, 6.8
 interface ExtendedInfoSectionProps {
@@ -74,6 +79,7 @@ export const ReturnList: React.FC = () => {
   const [dynamicSort, setDynamicSort] = useState<SortState | null>(null);
   const [dynamicFilterValues, setDynamicFilterValues] = useState<Record<string, any>>({});
   const [showFilterPanel, setShowFilterPanel] = useState(false);
+  const returnsRefreshVersion = useStore((state) => state.refreshVersions.returns);
 
   // Modals
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -121,7 +127,7 @@ export const ReturnList: React.FC = () => {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [returnsRefreshVersion]);
 
   // Load enum dictionaries for RETURN_TYPE and RETURN_STATUS
   useEffect(() => {
@@ -221,13 +227,26 @@ export const ReturnList: React.FC = () => {
     }
   }, [createForm.contract_line_id, createForm.return_quantity, contractLines]);
 
-  const handleCreate = async (e: React.FormEvent) => {
-      e.preventDefault();
-      try {
-          if (!createForm.customerId) return toast.error('请选择客户');
-          if (!createForm.terminalCustomerId) return toast.error('请选择终端客户');
-          
-          // 构建请求数据，包含合同关联字段 - Requirements: 1.4
+	  const handleCreate = async (e: React.FormEvent) => {
+	      e.preventDefault();
+	      try {
+	          if (!createForm.customerId) return toast.error('请选择客户');
+	          if (!createForm.terminalCustomerId) return toast.error('请选择终端客户');
+            if (!createForm.deviceSn.trim()) return toast.error('请输入设备 SN');
+            if (createForm.sales_contract_id && createForm.contract_line_id) {
+              const selectedLine = contractLines.find((line) => line.id === createForm.contract_line_id);
+              if (!selectedLine) {
+                toast.error('请选择有效的合同明细行');
+                return;
+              }
+              const quantityViolations = validateReturnQuantityAgainstShipped(createForm.return_quantity, selectedLine.shipped_quantity);
+              if (quantityViolations.length > 0) {
+                toast.error(quantityViolations[0].message);
+                return;
+              }
+            }
+	          
+	          // 构建请求数据，包含合同关联字段 - Requirements: 1.4
           const requestData: any = {
             rma_no: createForm.rma_no,
             customerId: createForm.customerId,
@@ -256,13 +275,23 @@ export const ReturnList: React.FC = () => {
       }
   };
 
-  const handleProcess = async () => {
-      if (!selectedReturn) return;
-      if (selectedReturn.type === 'REPLACEMENT' && !processForm.replacementSn) {
-          toast.error('请选择换货发出的新设备');
-          return;
-      }
-      try {
+	  const handleProcess = async () => {
+	      if (!selectedReturn) return;
+	      if (selectedReturn.type === 'REPLACEMENT' && !processForm.replacementSn) {
+	          toast.error('请选择换货发出的新设备');
+	          return;
+	      }
+        if (selectedReturn.type === 'REFUND' && selectedReturn.sales_contract_id) {
+          const deductionViolations = validateOptionalNonNegativeAmount(processForm.actual_deduction, {
+            field: 'actual_deduction',
+            label: '实际抵扣金额',
+          });
+          if (deductionViolations.length > 0) {
+            toast.error(deductionViolations[0].message);
+            return;
+          }
+        }
+	      try {
           // 构建请求数据 - Requirements: 2.2, 3.1, 3.2
           const requestData: any = {
               result: processForm.result,

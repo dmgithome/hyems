@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { PurchaseContract, SalesContract, PurchaseContractLine, SalesContractLine, PaymentRecord, ReceiptRecord, InvoiceRecord, OperationLog, StockDocument, StockDocumentDetail, EntityType, ReturnOrder } from '../types';
+import { PurchaseContract, SalesContract, PurchaseContractLine, SalesContractLine, PaymentRecord, ReceiptRecord, InvoiceRecord, OperationLog, StockDocument, StockDocumentDetail, EntityType, ReturnOrder, ContractVersion, ContractVersionDiffChange } from '../types';
 import { api } from '../services/api';
 import { ContractLinesTable } from './ContractLinesTable';
 import { FinancialRecordsPanel } from './FinancialRecordsPanel';
@@ -13,7 +13,7 @@ interface ContractDetailTabsProps {
   onUpdate?: () => void;
 }
 
-type TabKey = 'basic' | 'lines' | 'financial' | 'docs' | 'logs';
+type TabKey = 'basic' | 'lines' | 'financial' | 'docs' | 'versions' | 'logs';
 
 export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract, type, onUpdate }) => {
   const [activeTab, setActiveTab] = useState<TabKey>('basic');
@@ -24,6 +24,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
   const [receipts, setReceipts] = useState<ReceiptRecord[]>([]);
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
   const [logs, setLogs] = useState<OperationLog[]>([]);
+  const [versions, setVersions] = useState<ContractVersion[]>([]);
   const [documents, setDocuments] = useState<StockDocument[]>([]);
   const [expandedDocIds, setExpandedDocIds] = useState<Set<number>>(() => new Set());
   const [docDetailsMap, setDocDetailsMap] = useState<Record<number, StockDocumentDetail>>({});
@@ -91,6 +92,20 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
     }
   };
 
+  const loadVersions = async () => {
+    try {
+      if (type === 'purchase') {
+        const data = await api.getPurchaseContractVersions(contract.id);
+        setVersions(data);
+      } else {
+        const data = await api.getSalesContractVersions(contract.id);
+        setVersions(data);
+      }
+    } catch (err) {
+      console.error('加载合同版本失败:', err);
+    }
+  };
+
   // 加载出入库单据
   const loadDocuments = async () => {
     try {
@@ -144,6 +159,9 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
           await loadDocuments();
           setExpandedDocIds(new Set());
           break;
+        case 'versions':
+          await loadVersions();
+          break;
         case 'logs':
           await loadLogs();
           break;
@@ -156,7 +174,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
   // 刷新数据
   const handleRefresh = async () => {
     setIsLoading(true);
-    await Promise.all([loadLines(), loadFinancialRecords(), loadReturnOrders(), loadDocuments(), loadLogs()]);
+    await Promise.all([loadLines(), loadFinancialRecords(), loadReturnOrders(), loadDocuments(), loadVersions(), loadLogs()]);
     setIsLoading(false);
     onUpdate?.();
   };
@@ -166,6 +184,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
     { key: 'lines', label: '合同明细', icon: <Package size={16} /> },
     { key: 'financial', label: '财务记录', icon: <CreditCard size={16} /> },
     { key: 'docs', label: '出入库单据', icon: <ClipboardList size={16} /> },
+    { key: 'versions', label: '版本历史', icon: <History size={16} /> },
     { key: 'logs', label: '操作日志', icon: <History size={16} /> },
   ];
 
@@ -208,6 +227,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
                 contractId={contract.id}
                 type={type}
                 lines={lines as any}
+                auditStatus={contract.audit_status}
                 onRefresh={handleRefresh}
               />
             )}
@@ -373,6 +393,10 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
               </div>
             )}
 
+            {activeTab === 'versions' && (
+              <VersionHistoryPanel versions={versions} />
+            )}
+
             {/* 操作日志 */}
             {activeTab === 'logs' && (
               <OperationLogsPanel logs={logs} />
@@ -380,6 +404,136 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
           </>
         )}
       </div>
+    </div>
+  );
+};
+
+const versionActionLabels: Record<string, string> = {
+  CREATE: '创建',
+  UPDATE: '编辑',
+  LINE_ADD: '新增明细',
+  LINE_UPDATE: '修改明细',
+  LINE_DELETE: '删除明细',
+  AUDIT_STATUS: '审核状态变更',
+  CHANGE: '发起变更',
+};
+
+const formatVersionValue = (value: unknown) => {
+  if (value === null || value === undefined || value === '') return '空';
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+};
+
+const ChangeList: React.FC<{ items: ContractVersionDiffChange[] }> = ({ items }) => (
+  <div className="space-y-2">
+    {items.map((change, index) => (
+      <div key={`${change.field}-${index}`} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        <div className="font-medium text-slate-800">{change.field}</div>
+        <div className="mt-1 break-all">旧值：{formatVersionValue(change.before)}</div>
+        <div className="mt-1 break-all">新值：{formatVersionValue(change.after)}</div>
+      </div>
+    ))}
+  </div>
+);
+
+const VersionHistoryPanel: React.FC<{ versions: ContractVersion[] }> = ({ versions }) => {
+  if (versions.length === 0) {
+    return <div className="text-center py-8 text-slate-400 text-sm">暂无版本记录</div>;
+  }
+
+  return (
+    <div className="space-y-4">
+      {versions.map((version) => {
+        const contractChanges = version.diff?.contract_changes || [];
+        const lineChanges = version.diff?.line_changes;
+        return (
+          <div key={version.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+                    V{version.version_no}
+                  </span>
+                  <span className="text-sm font-medium text-slate-900">
+                    {versionActionLabels[version.action] || version.action}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500">
+                  操作人：{version.operator || 'Admin'} · 时间：{version.created_at}
+                </div>
+              </div>
+              {version.reason && (
+                <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                  变更原因：{version.reason}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
+              {version.diff?.summary || '本次版本无差异摘要'}
+            </div>
+
+            {contractChanges.length > 0 && (
+              <div className="mt-4">
+                <div className="mb-2 text-sm font-medium text-slate-800">主单字段变更</div>
+                <ChangeList items={contractChanges} />
+              </div>
+            )}
+
+            {!!lineChanges && (
+              <div className="mt-4 space-y-3">
+                <div className="text-sm font-medium text-slate-800">明细变更</div>
+
+                {(lineChanges.added || []).length > 0 && (
+                  <div>
+                    <div className="mb-2 text-xs font-medium text-emerald-700">新增明细</div>
+                    <div className="space-y-2">
+                      {(lineChanges.added || []).map((line: Record<string, any>, index: number) => (
+                        <div key={`added-${line.id || index}`} className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                          {line.product_name || `明细#${line.id || index}`} · 数量 {line.quantity || 0} · 金额 ¥{Number(line.amount || 0).toLocaleString()}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(lineChanges.removed || []).length > 0 && (
+                  <div>
+                    <div className="mb-2 text-xs font-medium text-rose-700">删除明细</div>
+                    <div className="space-y-2">
+                      {(lineChanges.removed || []).map((line: Record<string, any>, index: number) => (
+                        <div key={`removed-${line.id || index}`} className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                          {line.product_name || `明细#${line.id || index}`} · 数量 {line.quantity || 0} · 金额 ¥{Number(line.amount || 0).toLocaleString()}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(lineChanges.updated || []).length > 0 && (
+                  <div className="space-y-3">
+                    <div className="text-xs font-medium text-slate-700">修改明细</div>
+                    {(lineChanges.updated || []).map((line) => (
+                      <div key={`updated-${line.line_id}`} className="rounded-lg border border-slate-200 p-3">
+                        <div className="mb-2 text-sm font-medium text-slate-800">
+                          {line.product_name || `明细#${line.line_id}`}
+                        </div>
+                        <ChangeList items={line.changes || []} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 };
@@ -453,17 +607,17 @@ const BasicInfoPanel: React.FC<BasicInfoPanelProps> = ({ contract, type }) => {
       </div>
 
       {/* 维保信息（销售合同） */}
-      {!isPurchase && (sc.operation_start_date || sc.operation_end_date) && (
+      {!isPurchase && (sc.warranty_start_date || sc.warranty_end_date || sc.operation_start_date || sc.operation_end_date) && (
         <div className="p-4 bg-amber-50 rounded-lg border border-amber-200">
           <h4 className="text-sm font-bold text-amber-800 mb-3">维保信息</h4>
           <div className="grid grid-cols-2 gap-4 text-sm">
             <div className="space-y-1">
               <span className="text-amber-600">维保开始</span>
-              <p className="font-medium text-amber-900">{sc.operation_start_date || '-'}</p>
+              <p className="font-medium text-amber-900">{sc.warranty_start_date || sc.operation_start_date || '-'}</p>
             </div>
             <div className="space-y-1">
               <span className="text-amber-600">维保结束</span>
-              <p className="font-medium text-amber-900">{sc.operation_end_date || '-'}</p>
+              <p className="font-medium text-amber-900">{sc.warranty_end_date || sc.operation_end_date || '-'}</p>
             </div>
           </div>
         </div>
