@@ -91,7 +91,7 @@ const PanelHeader: React.FC<{ title: string; icon: LucideIcon; tone: ToneKey; ex
   const toneConfig = toneMap[tone];
   return (
     <div className="mb-4 flex items-center gap-3">
-      <div className="flex h-11 w-11 items-center justify-center rounded-[1rem]" style={{ background: toneConfig.iconPanel, color: toneConfig.iconColor }}>
+      <div className="flex h-11 w-11 items-center justify-center rounded-lg" style={{ background: toneConfig.iconPanel, color: toneConfig.iconColor }}>
         <Icon size={20} />
       </div>
       <h3 className="text-lg font-bold" style={{ color: 'var(--ew-text-primary)' }}>{title}</h3>
@@ -113,7 +113,7 @@ const StatCard: React.FC<{
   return (
     <div className="ew-stat-card" style={{ background: toneConfig.statBackground }}>
       <div className="mb-4 flex items-start justify-between">
-        <div className="flex h-12 w-12 items-center justify-center rounded-[1rem]" style={{ background: toneConfig.iconPanel, color: toneConfig.iconColor }}>
+        <div className="flex h-12 w-12 items-center justify-center rounded-lg" style={{ background: toneConfig.iconPanel, color: toneConfig.iconColor }}>
           <Icon size={24} />
         </div>
         {trend && (
@@ -141,7 +141,7 @@ const SummaryTile: React.FC<{
     <button
       type="button"
       onClick={onClick}
-      className="w-full rounded-[1rem] p-4 text-center transition-all duration-200 hover:-translate-y-[1px]"
+      className="w-full rounded-lg p-4 text-center transition-all duration-200 hover:-translate-y-[1px]"
       style={{ background: 'var(--ew-surface-low)' }}
     >
       <div className="text-2xl font-bold" style={{ color: toneConfig.emphasis }}>{value}</div>
@@ -154,7 +154,7 @@ const DashboardTable: React.FC<{
   headers: string[];
   children: React.ReactNode;
 }> = ({ headers, children }) => (
-  <div className="overflow-x-auto rounded-[1.5rem]" style={{ background: 'var(--ew-surface)' }}>
+  <div className="overflow-x-auto rounded-xl" style={{ background: 'var(--ew-surface)' }}>
     <table className="ew-table w-full text-sm">
       <thead>
         <tr>

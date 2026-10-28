@@ -29,7 +29,7 @@ export const Pagination: React.FC<PaginationProps> = ({ currentPage, totalCount,
                     key={i}
                     type="button"
                     onClick={() => onPageChange(i)}
-                    className={currentPage === i ? 'ew-btn-primary h-9 min-w-9 px-0' : 'ew-btn-outline h-9 min-w-9 px-0'}
+                    className={currentPage === i ? 'ew-btn-outline ew-btn-sm min-w-8 font-semibold' : 'ew-btn-subtle ew-btn-sm min-w-8'}
                 >
                     {i}
                 </button>
@@ -38,24 +38,23 @@ export const Pagination: React.FC<PaginationProps> = ({ currentPage, totalCount,
         return pages;
     };
 
-    const edgeButtonClass = 'inline-flex h-9 w-9 items-center justify-center rounded-full border transition-transform duration-200 hover:-translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-40';
+    const edgeButtonClass = 'ew-btn-subtle ew-btn-sm gap-1 px-2.5 disabled:cursor-not-allowed disabled:opacity-40';
 
     return (
-        <div className="flex flex-col gap-3 border-t px-4 py-4 sm:flex-row sm:items-center sm:justify-between" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)' }}>
-            <div className="text-sm" style={{ color: 'var(--ew-text-muted)' }}>
+        <div className="flex flex-col gap-3 border-t border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-sm text-muted-foreground">
                 显示 {Math.min((currentPage - 1) * pageSize + 1, totalCount)} - {Math.min(currentPage * pageSize, totalCount)} 条，共 {totalCount} 条
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1">
                 <button
                     type="button"
                     onClick={() => onPageChange(currentPage - 1)}
                     disabled={currentPage === 1}
                     className={edgeButtonClass}
-                    style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-secondary)', background: 'color-mix(in srgb, var(--ew-surface) 88%, transparent)' }}
                 >
-                    <ChevronLeft size={18} />
+                    <ChevronLeft size={16} /> 上一页
                 </button>
-                <div className="flex gap-2">
+                <div className="flex gap-1">
                     {renderPageNumbers()}
                 </div>
                 <button
@@ -63,9 +62,8 @@ export const Pagination: React.FC<PaginationProps> = ({ currentPage, totalCount,
                     onClick={() => onPageChange(currentPage + 1)}
                     disabled={currentPage === totalPages}
                     className={edgeButtonClass}
-                    style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-secondary)', background: 'color-mix(in srgb, var(--ew-surface) 88%, transparent)' }}
                 >
-                    <ChevronRight size={18} />
+                    下一页 <ChevronRight size={16} />
                 </button>
             </div>
         </div>

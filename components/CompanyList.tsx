@@ -484,7 +484,7 @@ export const CompanyList: React.FC = () => {
               : '管理供应商、客户及物流服务商信息。'}
           </p>
 
-          <div className="mt-3 inline-flex rounded-[1rem] border p-1" style={{ background: 'var(--ew-surface-low)', borderColor: 'var(--ew-outline-soft)' }}>
+          <div className="mt-3 inline-flex rounded-lg border p-1" style={{ background: 'var(--ew-surface-low)', borderColor: 'var(--ew-outline-soft)' }}>
             <button type="button" onClick={() => setActiveTab('PARTNER')} className={activeTab === 'PARTNER' ? 'ew-btn-primary px-4 py-2' : 'ew-btn-outline px-4 py-2'}>
               合作伙伴
             </button>

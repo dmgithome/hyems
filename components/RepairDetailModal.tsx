@@ -384,7 +384,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
                   key={value}
                   type="button"
                   onClick={() => setFormData({ ...formData, problem_category: value })}
-                  className={`flex items-center gap-2 p-3 border-2 rounded-[1rem] transition-all text-sm ${
+                  className={`flex items-center gap-2 p-3 border-2 rounded-lg transition-all text-sm ${
                     formData.problem_category === value
                       ? 'border-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)]'
                       : 'border-[var(--ew-outline-soft)] text-[var(--ew-text-secondary)]'
@@ -478,7 +478,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
           <button
             onClick={handleStartRepair}
             disabled={isUpdatingStatus || activeTicket.status_name === '维修中' || activeTicket.status_name === '已完成'}
-            className="flex flex-col items-center justify-center p-4 border-2 rounded-[1rem] transition-all"
+            className="flex flex-col items-center justify-center p-4 border-2 rounded-lg transition-all"
             style={activeTicket.status_name === '维修中'
               ? { borderColor: 'var(--ew-tertiary)', background: 'var(--ew-tertiary-tint)', color: 'var(--ew-tertiary)' }
               : { borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-secondary)' }}
@@ -490,7 +490,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
           <button
             onClick={handleCompleteRepair}
             disabled={isUpdatingStatus || activeTicket.status_name === '已完成'}
-            className="flex flex-col items-center justify-center p-4 border-2 rounded-[1rem] transition-all"
+            className="flex flex-col items-center justify-center p-4 border-2 rounded-lg transition-all"
             style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-secondary)' }}
           >
             <FileCheck size={24} className="mb-1" />
@@ -499,7 +499,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         </div>
 
         {activeTicket.status_name === '已完成' && (
-          <div className="flex items-center justify-between gap-3 rounded-[1rem] p-3" style={{ background: 'var(--ew-surface-low)' }}>
+          <div className="flex items-center justify-between gap-3 rounded-lg p-3" style={{ background: 'var(--ew-surface-low)' }}>
             <span className="text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
               问题复现时可重新打开，回到维修中{(activeTicket as any).reopen_count ? `（已重新打开 ${(activeTicket as any).reopen_count} 次）` : ''}
             </span>

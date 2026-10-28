@@ -113,7 +113,7 @@ export const OperationLogsPanel: React.FC<OperationLogsPanelProps> = ({ logs }) 
                           <p className="mt-3 text-sm" style={{ color: 'var(--ew-text-secondary)' }}>{log.description}</p>
 
                           {log.field_name && (log.old_value || log.new_value) && (
-                            <div className="mt-3 rounded-[1rem] px-3 py-3 text-xs" style={{ background: 'var(--ew-surface-low)' }}>
+                            <div className="mt-3 rounded-lg px-3 py-3 text-xs" style={{ background: 'var(--ew-surface-low)' }}>
                               <span style={{ color: 'var(--ew-text-muted)' }}>字段：</span>
                               <span className="font-semibold" style={{ color: 'var(--ew-text-primary)' }}>{log.field_name}</span>
                               <div className="mt-2 flex items-center gap-2 break-all">

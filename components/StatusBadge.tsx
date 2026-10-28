@@ -32,7 +32,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border font-semibold tracking-[0.15em] ${sizeClass} ${className}`}
+      className={`inline-flex w-fit shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border font-medium ${sizeClass} ${className}`}
       style={toneStyle.container}
     >
       {showDot && (
@@ -150,12 +150,12 @@ function getStatusDisplay(
 function getSizeClass(size: BadgeSize): string {
   switch (size) {
     case 'sm':
-      return 'px-2 py-0.5 text-[11px]';
+      return 'px-1.5 py-0 text-[11px] leading-5';
     case 'lg':
-      return 'px-3.5 py-1.5 text-sm';
+      return 'px-2.5 py-1 text-sm';
     case 'md':
     default:
-      return 'px-2.5 py-1 text-xs';
+      return 'px-2 py-0.5 text-xs';
   }
 }
 
@@ -165,11 +165,11 @@ function getBadgeToneStyle(color: StatusTone) {
     case 'success':
       return {
         container: {
-          background: 'var(--ew-primary-tint)',
-          color: 'var(--ew-primary)',
-          borderColor: 'color-mix(in srgb, var(--ew-primary) 18%, transparent)',
+          background: 'var(--ew-success-tint)',
+          color: 'var(--ew-success)',
+          borderColor: 'transparent',
         },
-        dot: { background: 'var(--ew-primary)' },
+        dot: { background: 'var(--ew-success)' },
       };
     case 'yellow':
     case 'warning':
@@ -177,7 +177,7 @@ function getBadgeToneStyle(color: StatusTone) {
         container: {
           background: 'var(--ew-tertiary-tint)',
           color: 'var(--ew-tertiary)',
-          borderColor: 'color-mix(in srgb, var(--ew-tertiary) 18%, transparent)',
+          borderColor: 'transparent',
         },
         dot: { background: 'var(--ew-tertiary)' },
       };
@@ -188,7 +188,7 @@ function getBadgeToneStyle(color: StatusTone) {
         container: {
           background: 'var(--ew-secondary-tint)',
           color: 'var(--ew-secondary)',
-          borderColor: 'color-mix(in srgb, var(--ew-secondary) 18%, transparent)',
+          borderColor: 'transparent',
         },
         dot: { background: 'var(--ew-secondary)' },
       };
@@ -198,7 +198,7 @@ function getBadgeToneStyle(color: StatusTone) {
         container: {
           background: 'var(--ew-error-tint)',
           color: 'var(--ew-error)',
-          borderColor: 'color-mix(in srgb, var(--ew-error) 18%, transparent)',
+          borderColor: 'transparent',
         },
         dot: { background: 'var(--ew-error)' },
       };
@@ -207,9 +207,9 @@ function getBadgeToneStyle(color: StatusTone) {
     default:
       return {
         container: {
-          background: 'color-mix(in srgb, var(--ew-surface-highest) 72%, transparent)',
-          color: 'var(--ew-text-secondary)',
-          borderColor: 'var(--ew-outline-soft)',
+          background: 'var(--secondary)',
+          color: 'var(--secondary-foreground)',
+          borderColor: 'transparent',
         },
         dot: { background: 'var(--ew-text-muted)' },
       };

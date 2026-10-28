@@ -69,7 +69,7 @@ const RecordCard: React.FC<{
       {title}
     </h4>
     {!hasData ? (
-      <div className="rounded-[1rem] px-4 py-8 text-center text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-muted)' }}>
+      <div className="rounded-lg px-4 py-8 text-center text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-muted)' }}>
         {emptyText}
       </div>
     ) : (
@@ -196,7 +196,7 @@ export const FinancialRecordsPanel: React.FC<FinancialRecordsPanelProps> = ({
           hasData={(isPurchase ? payments : receipts).length > 0}
         >
           {(isPurchase ? payments : receipts).map((record: PaymentRecord | ReceiptRecord) => (
-            <div key={record.id} className="rounded-[1rem] border px-4 py-3" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)' }}>
+            <div key={record.id} className="rounded-lg border px-4 py-3" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)' }}>
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="font-semibold" style={{ color: 'var(--ew-text-primary)' }}>¥{record.amount.toLocaleString()}</p>
@@ -241,7 +241,7 @@ export const FinancialRecordsPanel: React.FC<FinancialRecordsPanelProps> = ({
           hasData={invoices.length > 0}
         >
           {invoices.map((invoice: InvoiceRecord) => (
-            <div key={invoice.id} className="rounded-[1rem] border px-4 py-3" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)' }}>
+            <div key={invoice.id} className="rounded-lg border px-4 py-3" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)' }}>
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="font-mono text-sm font-semibold" style={{ color: 'var(--ew-text-primary)' }}>{invoice.invoice_no}</p>

@@ -400,7 +400,7 @@ export const InventoryTable: React.FC = () => {
           ) : (
             <>
               <div className="mb-3 text-xs" style={{ color: 'var(--ew-text-muted)' }}>当前汇总数量：<span className="font-mono font-bold" style={{ color: 'var(--ew-text-secondary)' }}>{ctTotalQty}</span></div>
-              <div className="overflow-x-auto rounded-[1.5rem]" style={{ background: 'var(--ew-surface)' }}>
+              <div className="overflow-x-auto rounded-xl" style={{ background: 'var(--ew-surface)' }}>
                 <table className="ew-table w-full text-sm text-left">
                   <thead>
                     <tr>

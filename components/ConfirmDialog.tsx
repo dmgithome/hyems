@@ -44,8 +44,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
     return (
         <Modal isOpen={isOpen} onClose={handleClose} title={title}>
             <div className="space-y-5">
-                <p className="text-sm leading-6" style={{ color: 'var(--ew-text-secondary)' }}>{message}</p>
-                <div className="flex justify-end gap-3 pt-2">
+                <p className="text-sm leading-6 text-muted-foreground">{message}</p>
+                <div className="flex justify-end gap-2 pt-2">
                     <button
                         type="button"
                         onClick={handleClose}

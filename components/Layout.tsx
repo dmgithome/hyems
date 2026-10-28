@@ -1,10 +1,21 @@
-import React, { useMemo, useState } from 'react';
-import { BellRing, CalendarDays, LogOut, Route, Settings, ShieldCheck, Smartphone, UserCog, Workflow } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BellRing, CalendarDays, ChevronsUpDown, LogOut, Moon, PanelLeft, Route, Settings, ShieldCheck, Smartphone, Sun, UserCog, Workflow } from 'lucide-react';
 import { ArrowLeftRight, ClipboardCheck, ClipboardList, ListChecks, PackageMinus, ScanSearch, Settings2, Trash2, Warehouse } from 'lucide-react';
 import { BadgeCheck, BarChart3, Building2, CalendarCheck, FileSearch, GraduationCap, LayoutGrid, Send, SlidersHorizontal, TriangleAlert } from 'lucide-react';
 import { api } from '../services/api';
 import { useStore } from '../store/useStore';
 import { ProfileModal } from './ProfileModal';
+import { cn } from '../lib/utils';
+import { Avatar, AvatarFallback } from './ui/avatar';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from './ui/dropdown-menu';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import {
   LayoutDashboard,
   Package,
@@ -13,9 +24,6 @@ import {
   ArrowUpFromLine,
   Users,
   FileText,
-  Menu,
-  Bell,
-  Search,
   Wrench,
   Monitor,
   Database,
@@ -141,6 +149,9 @@ const navAllowed = (item: NavItem, permissions: ReadonlySet<string>) => {
 export const allowedTabs = (permissions: ReadonlySet<string>): string[] =>
   [...NAV_SECTIONS.flatMap((s) => s.items), CUSTOM_FIELDS_ITEM].filter((i) => navAllowed(i, permissions)).map((i) => i.id);
 
+const SIDEBAR_STORAGE_KEY = 'ew-sidebar';
+
+/** 侧边栏菜单项（portunex 样式：圆角胶囊、选中浅底加粗；收起时只显示图标并以提示显示名称） */
 const SidebarItem: React.FC<{
   item: NavItem;
   active: boolean;
@@ -148,48 +159,47 @@ const SidebarItem: React.FC<{
   onClick: (tab: string) => void;
 }> = ({ item, active, collapsed, onClick }) => {
   const Icon = item.icon;
-
-  return (
+  const button = (
     <button
       type="button"
       onClick={() => onClick(item.id)}
-      title={collapsed ? item.label : undefined}
-      className="group flex w-full items-center gap-3 rounded-[1rem] px-3 py-3 text-sm font-medium transition-all duration-200"
-      style={active
-        ? {
-            background: 'var(--ew-primary-tint)',
-            color: 'var(--ew-primary)',
-            boxShadow: 'inset 4px 0 0 color-mix(in srgb, var(--ew-primary) 75%, transparent)',
-          }
-        : {
-            color: 'var(--ew-text-secondary)',
-          }}
-      onMouseEnter={(event) => {
-        if (!active) {
-          event.currentTarget.style.background = 'color-mix(in srgb, var(--ew-surface-low) 88%, transparent)';
-          event.currentTarget.style.color = 'var(--ew-text-primary)';
-        }
-      }}
-      onMouseLeave={(event) => {
-        if (!active) {
-          event.currentTarget.style.background = 'transparent';
-          event.currentTarget.style.color = 'var(--ew-text-secondary)';
-        }
-      }}
+      data-active={active}
+      className={cn(
+        'flex h-9 w-full items-center gap-2.5 overflow-hidden rounded-full px-3 text-left text-sm text-sidebar-foreground/80 outline-none transition-colors',
+        'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring',
+        'data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-accent-foreground',
+        collapsed && 'mx-auto size-9 justify-center px-0',
+      )}
     >
-      <span className="flex h-9 w-9 items-center justify-center rounded-full" style={{ background: active ? 'color-mix(in srgb, var(--ew-primary) 14%, transparent)' : 'transparent' }}>
-        <Icon size={18} />
-      </span>
+      <Icon className="size-4 shrink-0" />
       {!collapsed && <span className="truncate">{item.label}</span>}
     </button>
   );
+  if (!collapsed) return button;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side="right">{item.label}</TooltipContent>
+    </Tooltip>
+  );
 };
 
+const initials = (name: string | undefined | null) => (name ? name.trim().slice(-2) : '用户');
+
 export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange, theme, onThemeToggle }) => {
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => typeof window !== 'undefined' && window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'collapsed');
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const { currentUser, permissions, setCurrentUser } = useStore();
+
+  useEffect(() => {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? 'collapsed' : 'expanded');
+  }, [collapsed]);
+
+  // 切换页面后让当前菜单项保持在可见范围内
+  useEffect(() => {
+    document.querySelector('aside nav [data-active="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeTab, collapsed]);
 
   const sidebarSections = useMemo(
     () => NAV_SECTIONS
@@ -198,188 +208,172 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
     [permissions]
   );
 
+  const current = useMemo(() => {
+    for (const section of NAV_SECTIONS) {
+      const item = section.items.find((i) => i.id === activeTab);
+      if (item) return { section: section.title, label: item.label };
+    }
+    return activeTab === CUSTOM_FIELDS_ITEM.id ? { section: '系统管理', label: CUSTOM_FIELDS_ITEM.label } : null;
+  }, [activeTab]);
+
   const logout = async () => {
-    setMenuOpen(false);
     await api.logout().catch(() => undefined);
     setCurrentUser(null);
   };
 
   const handleTabChange = (tab: string) => {
     onTabChange(tab);
-    if (window.innerWidth < 992) {
-      setSidebarOpen(false);
-    }
+    setMobileOpen(false);
   };
 
-  return (
-    <div className="relative flex h-screen overflow-hidden" style={{ background: 'var(--ew-surface-low)' }}>
-      <div
-        className={`fixed inset-0 z-30 bg-black/35 backdrop-blur-[2px] transition-opacity duration-200 lg:hidden ${sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
-        onClick={() => setSidebarOpen(false)}
-      />
+  const toggleSidebar = () => {
+    if (window.innerWidth < 1024) setMobileOpen((v) => !v);
+    else setCollapsed((v) => !v);
+  };
 
-      <aside
-        className={`fixed inset-y-0 left-0 z-40 flex flex-col border-r transition-all duration-300 lg:static lg:z-20 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'} ${sidebarOpen ? 'w-72' : 'lg:w-[72px]'}`}
-        style={{
-          background: 'color-mix(in srgb, var(--ew-surface) 82%, transparent)',
-          borderColor: 'var(--ew-outline-soft)',
-          backdropFilter: 'blur(20px)',
-          boxShadow: 'var(--ew-shadow-md)',
-        }}
-      >
-        <div className="flex h-16 items-center justify-between border-b px-5" style={{ borderColor: 'var(--ew-outline-soft)' }}>
-          <div className="flex items-center gap-3 overflow-hidden">
-            <div
-              className="flex h-10 w-10 items-center justify-center rounded-[1rem] font-bold"
-              style={{
-                background: 'linear-gradient(135deg, var(--ew-primary) 0%, var(--ew-primary-container) 100%)',
-                color: 'var(--ew-on-primary)',
-                boxShadow: 'var(--ew-shadow-sm)',
-              }}
-            >
-              E
-            </div>
-            {sidebarOpen && (
-              <div className="min-w-0">
-                <div className="truncate text-base font-semibold" style={{ color: 'var(--ew-text-primary)' }}>EquipFlow</div>
-                <div className="ew-kicker">ethereal workspace</div>
-              </div>
-            )}
-          </div>
+  const subtitle = currentUser?.acting_delegation
+    ? `代理中：${currentUser.acting_delegation.delegate_name}`
+    : [currentUser?.department_name, currentUser?.title].filter(Boolean).join(' · ');
+  // 移动端抽屉始终展开显示
+  const narrow = collapsed && !mobileOpen;
 
-          <button
-            type="button"
-            onClick={() => setSidebarOpen((current) => !current)}
-            className="hidden rounded-full p-2 transition-transform duration-200 hover:-translate-y-[1px] lg:inline-flex"
-            style={{ color: 'var(--ew-text-secondary)' }}
-            aria-label="切换侧边栏"
-          >
-            <Menu size={18} />
-          </button>
-        </div>
-
-        <nav className="flex-1 overflow-y-auto px-3 py-5">
-          {sidebarSections.map((section) => (
-            <div key={section.title} className="mb-6">
-              <div className="px-3 pb-2">
-                <div className="ew-kicker">{sidebarOpen ? section.title : '...'}</div>
-              </div>
-              <div className="space-y-1.5">
-                {section.items.map((item) => (
-                  <SidebarItem
-                    key={item.id}
-                    item={item}
-                    active={activeTab === item.id}
-                    collapsed={!sidebarOpen}
-                    onClick={handleTabChange}
-                  />
-                ))}
-              </div>
-            </div>
-          ))}
-        </nav>
-
-        {navAllowed(CUSTOM_FIELDS_ITEM, permissions) && (
-          <div className="border-t p-3" style={{ borderColor: 'var(--ew-outline-soft)' }}>
-            <SidebarItem
-              item={CUSTOM_FIELDS_ITEM}
-              active={activeTab === 'custom_fields'}
-              collapsed={!sidebarOpen}
-              onClick={handleTabChange}
-            />
+  const sidebar = (
+    <aside
+      className={cn(
+        'fixed inset-y-0 left-0 z-40 flex flex-col bg-sidebar text-sidebar-foreground transition-[width,transform] duration-200 ease-linear lg:static lg:z-auto lg:translate-x-0',
+        mobileOpen ? 'translate-x-0 shadow-xl' : '-translate-x-full',
+        narrow ? 'w-16' : 'w-64',
+      )}
+    >
+      <div className={cn('flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-border/60', narrow ? 'justify-center px-2' : 'px-4')}>
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-sm font-semibold text-primary-foreground">E</div>
+        {!narrow && (
+          <div className="min-w-0 leading-tight">
+            <div className="truncate text-base font-semibold">EquipFlow</div>
+            <div className="truncate text-xs text-muted-foreground">智能设备管理</div>
           </div>
         )}
-      </aside>
+      </div>
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden lg:pl-0">
-        <header
-          className="sticky top-0 z-10 flex h-16 items-center justify-between border-b px-4 sm:px-6"
-          style={{
-            background: 'color-mix(in srgb, var(--ew-surface) 80%, transparent)',
-            borderColor: 'var(--ew-outline-soft)',
-            backdropFilter: 'blur(18px)',
-          }}
-        >
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setSidebarOpen((current) => !current)}
-              className="inline-flex rounded-full p-2 transition-transform duration-200 hover:-translate-y-[1px] lg:hidden"
-              style={{ color: 'var(--ew-text-secondary)' }}
-              aria-label="打开侧边栏"
-            >
-              <Menu size={20} />
-            </button>
-            <div className="hidden md:block">
-              <div className="relative w-72 max-w-[40vw]">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2" size={16} style={{ color: 'var(--ew-text-muted)' }} />
-                <input type="text" placeholder="搜索全局信息..." className="ew-input pl-10" />
-              </div>
+      <nav className={cn('flex-1 overflow-y-auto overflow-x-hidden py-3', narrow ? 'px-2' : 'px-3')}>
+        {sidebarSections.map((section, index) => (
+          <div key={section.title} className={cn(index > 0 && 'mt-4')}>
+            {narrow
+              ? index > 0 && <div className="mx-auto mb-3 h-px w-6 bg-sidebar-border" />
+              : <div className="px-3 pb-1.5 text-xs font-medium text-muted-foreground">{section.title}</div>}
+            <div className="flex flex-col gap-0.5">
+              {section.items.map((item) => (
+                <SidebarItem key={item.id} item={item} active={activeTab === item.id} collapsed={narrow} onClick={handleTabChange} />
+              ))}
             </div>
           </div>
+        ))}
+        {navAllowed(CUSTOM_FIELDS_ITEM, permissions) && (
+          <div className="mt-4 border-t border-sidebar-border/60 pt-3">
+            <SidebarItem item={CUSTOM_FIELDS_ITEM} active={activeTab === CUSTOM_FIELDS_ITEM.id} collapsed={narrow} onClick={handleTabChange} />
+          </div>
+        )}
+      </nav>
 
-          <div className="flex items-center gap-3 sm:gap-4">
-            <button type="button" onClick={onThemeToggle} className="ew-btn-outline px-4 py-2">
-              {theme === 'dark' ? '切换浅色' : '切换深色'}
-            </button>
-
+      <div className={cn('shrink-0 border-t border-sidebar-border/60', narrow ? 'p-2' : 'p-3')}>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
             <button
               type="button"
-              className="relative inline-flex rounded-full p-2 transition-transform duration-200 hover:-translate-y-[1px]"
-              style={{ color: 'var(--ew-text-secondary)' }}
-              aria-label="通知"
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-xl p-2 text-left outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring data-[state=open]:bg-sidebar-accent',
+                narrow && 'justify-center p-1',
+              )}
             >
-              <Bell size={20} />
-              <span
-                className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full"
-                style={{ background: 'var(--ew-error)', boxShadow: '0 0 0 2px var(--ew-surface)' }}
-              />
-            </button>
-
-            <div className="relative border-l pl-4" style={{ borderColor: 'var(--ew-outline-soft)' }}>
-              <button type="button" className="flex items-center gap-3" onClick={() => setMenuOpen((v) => !v)}>
-                <div className="hidden text-right sm:block">
-                  <div className="text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>{currentUser?.display_name ?? ''}</div>
-                  <div className="text-xs" style={{ color: currentUser?.acting_delegation ? 'var(--ew-tertiary)' : 'var(--ew-text-muted)' }}>
-                    {currentUser?.acting_delegation
-                      ? `代理中：${currentUser.acting_delegation.delegate_name}`
-                      : [currentUser?.department_name, currentUser?.title].filter(Boolean).join(' · ')}
-                  </div>
-                </div>
-                <div className="flex h-10 w-10 items-center justify-center rounded-full" style={{ background: 'var(--ew-surface-highest)', color: 'var(--ew-text-secondary)' }}>
-                  <Users size={18} />
-                </div>
-              </button>
-              {menuOpen && (
+              <Avatar className="size-8 rounded-full">
+                <AvatarFallback className="rounded-full bg-sidebar-accent text-xs font-medium">{initials(currentUser?.display_name)}</AvatarFallback>
+              </Avatar>
+              {!narrow && (
                 <>
-                  <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
-                  <div
-                    className="absolute right-0 top-12 z-50 w-48 overflow-hidden rounded-xl border py-1 text-sm"
-                    style={{ background: 'var(--ew-surface)', borderColor: 'var(--ew-outline-soft)', boxShadow: 'var(--ew-shadow-md)' }}
-                  >
-                    <button type="button" className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-[var(--ew-surface-low)]" onClick={() => { setMenuOpen(false); setProfileOpen(true); }}>
-                      <Settings size={15} /> 个人设置
-                    </button>
-                    <a href="/mobile.html" target="_blank" rel="noreferrer" className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-[var(--ew-surface-low)]" onClick={() => setMenuOpen(false)}>
-                      <Smartphone size={15} /> 打开手机端
-                    </a>
-                    <button type="button" className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-[var(--ew-surface-low)]" style={{ color: 'var(--ew-error)' }} onClick={logout}>
-                      <LogOut size={15} /> 退出登录
-                    </button>
+                  <div className="grid min-w-0 flex-1 text-sm leading-tight">
+                    <span className="truncate font-semibold">{currentUser?.display_name ?? ''}</span>
+                    <span className={cn('truncate text-xs', currentUser?.acting_delegation ? 'text-[var(--warning)]' : 'text-muted-foreground')}>{subtitle || '—'}</span>
                   </div>
+                  <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" />
                 </>
               )}
-            </div>
-          </div>
-        </header>
-
-        <ProfileModal isOpen={profileOpen} onClose={() => setProfileOpen(false)} />
-        <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6" style={{ background: 'var(--ew-surface-low)' }}>
-          <div className="mx-auto h-full max-w-[1600px]">
-            {children}
-          </div>
-        </main>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side={narrow ? 'right' : 'top'} align="end" className="min-w-56 rounded-lg">
+            <DropdownMenuLabel className="font-normal">
+              <div className="text-sm font-medium">{currentUser?.display_name}</div>
+              <div className="text-xs text-muted-foreground">{currentUser?.mobile}</div>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setProfileOpen(true)}>
+              <Settings className="size-4" /> 个人设置
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <a href="/mobile.html" target="_blank" rel="noreferrer">
+                <Smartphone className="size-4" /> 打开手机端
+              </a>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onThemeToggle}>
+              {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />} {theme === 'dark' ? '浅色模式' : '深色模式'}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onClick={logout}>
+              <LogOut className="size-4" /> 退出登录
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
-    </div>
+    </aside>
+  );
+
+  return (
+    <TooltipProvider delayDuration={0}>
+      <div className="relative flex h-screen overflow-hidden bg-sidebar">
+        <div
+          className={cn('fixed inset-0 z-30 bg-black/50 transition-opacity duration-200 lg:hidden', mobileOpen ? 'opacity-100' : 'pointer-events-none opacity-0')}
+          onClick={() => setMobileOpen(false)}
+        />
+        {sidebar}
+
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden border-(--main-layout-border) bg-background lg:my-3 lg:mr-3 lg:rounded-3xl lg:border">
+          <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border/60 px-4">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="inline-flex size-8 items-center justify-center rounded-md text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+              aria-label="切换侧边栏"
+            >
+              <PanelLeft className="size-4" />
+            </button>
+            <div className="mx-1 h-4 w-px bg-border" />
+            {current ? (
+              <div className="flex min-w-0 items-center gap-1.5 text-sm">
+                <span className="hidden text-muted-foreground sm:inline">{current.section}</span>
+                <span className="hidden text-muted-foreground sm:inline">/</span>
+                <span className="truncate font-medium text-foreground">{current.label}</span>
+              </div>
+            ) : <span className="text-sm text-muted-foreground">EquipFlow</span>}
+            <div className="ml-auto flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onThemeToggle}
+                className="inline-flex size-8 items-center justify-center rounded-md text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                aria-label={theme === 'dark' ? '切换浅色' : '切换深色'}
+                title={theme === 'dark' ? '切换浅色' : '切换深色'}
+              >
+                {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+              </button>
+            </div>
+          </header>
+
+          <ProfileModal isOpen={profileOpen} onClose={() => setProfileOpen(false)} />
+          <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
+            <div className="mx-auto h-full max-w-[1600px]">
+              {children}
+            </div>
+          </main>
+        </div>
+      </div>
+    </TooltipProvider>
   );
 };

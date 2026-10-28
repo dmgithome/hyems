@@ -64,7 +64,7 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
 export function getColorClass(color: ProgressColor): string {
   switch (color) {
     case 'green':
-      return 'bg-[var(--ew-primary)]';
+      return 'bg-[var(--ew-success)]';
     case 'yellow':
       return 'bg-[var(--ew-tertiary)]';
     case 'gray':
@@ -76,12 +76,12 @@ export function getColorClass(color: ProgressColor): string {
 export function getColorStyle(color: ProgressColor): string {
   switch (color) {
     case 'green':
-      return 'linear-gradient(135deg, var(--ew-primary) 0%, var(--ew-primary-container) 100%)';
+      return 'var(--ew-success)';
     case 'yellow':
-      return 'linear-gradient(135deg, var(--ew-tertiary) 0%, color-mix(in srgb, var(--ew-tertiary) 70%, var(--ew-primary) 30%) 100%)';
+      return 'var(--ew-tertiary)';
     case 'gray':
     default:
-      return 'color-mix(in srgb, var(--ew-surface-highest) 90%, var(--ew-text-muted) 10%)';
+      return 'color-mix(in oklab, var(--muted-foreground) 35%, transparent)';
   }
 }
 

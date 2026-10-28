@@ -387,7 +387,7 @@ export const CustomFieldManager: React.FC = () => {
                         <p className="ew-page-subtitle mt-1">选择业务单据对象，为其扩展自定义属性。</p>
                     </div>
 
-                    <div className="flex items-center gap-4 rounded-[1rem] border p-1.5" style={{ background: 'var(--ew-surface)', borderColor: 'var(--ew-outline-soft)' }}>
+                    <div className="flex items-center gap-4 rounded-lg border p-1.5" style={{ background: 'var(--ew-surface)', borderColor: 'var(--ew-outline-soft)' }}>
                         <span className="text-sm font-medium pl-3" style={{ color: 'var(--ew-text-muted)' }}>配置对象:</span>
                         <div className="relative">
                             <select

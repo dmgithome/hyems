@@ -100,7 +100,7 @@ export const PaymentTermsEditor: React.FC<EditorProps> = ({ type, total, value, 
       </div>
 
       {value.length === 0 ? (
-        <div className="rounded-[1rem] px-4 py-6 text-center text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-muted)' }}>
+        <div className="rounded-lg px-4 py-6 text-center text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-muted)' }}>
           未设置款项。可选择常用组合，或不设置（收付款按合同总额统计）。
         </div>
       ) : (
@@ -232,7 +232,7 @@ export const PaymentTermsPanel: React.FC<PanelProps> = ({ type, contractId }) =>
         <div className="ew-banner ew-banner-warning">款项合计 {yuan(view.terms_total)} 与合同总额 {yuan(view.total_amount)} 不一致，提交审批前需调整。</div>
       )}
       {!view.has_terms ? (
-        <div className="rounded-[1rem] px-4 py-6 text-center text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-muted)' }}>未设置款项</div>
+        <div className="rounded-lg px-4 py-6 text-center text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-muted)' }}>未设置款项</div>
       ) : (
         <div className="overflow-x-auto">
           <table className="ew-table w-full text-sm">

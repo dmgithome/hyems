@@ -552,7 +552,7 @@ export const ReturnList: React.FC = () => {
                         return (
                             <label
                                 key={item.id}
-                                className={`border rounded-[1rem] p-3 cursor-pointer flex items-center justify-center gap-2 ${selected ? 'border-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] ring-1 ring-[var(--ew-secondary)]' : 'border-[var(--ew-outline-soft)]'}`}
+                                className={`border rounded-lg p-3 cursor-pointer flex items-center justify-center gap-2 ${selected ? 'border-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] ring-1 ring-[var(--ew-secondary)]' : 'border-[var(--ew-outline-soft)]'}`}
                             >
                                 <input
                                     type="radio"

@@ -75,7 +75,7 @@ export const DynamicFilterPanel: React.FC<DynamicFilterPanelProps> = ({
   }
 
   return (
-    <div className="rounded-[1rem] p-4" style={{ background: 'var(--ew-surface-low)' }}>
+    <div className="rounded-lg p-4" style={{ background: 'var(--ew-surface-low)' }}>
       <div className="mb-3 flex items-center justify-between">
         <div>
           <div className="ew-kicker">filters</div>

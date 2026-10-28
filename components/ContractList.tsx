@@ -706,7 +706,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
           </div>
 
           {showDynamicFilterPanel && filters.length > 0 && (
-            <div className="rounded-[1rem] bg-[var(--ew-surface-container)] p-4">
+            <div className="rounded-lg bg-[var(--ew-surface-container)] p-4">
               <DynamicFilterPanel
                 filters={filters}
                 values={dynamicFilterValues}

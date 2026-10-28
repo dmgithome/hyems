@@ -280,7 +280,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
                           </div>
                         </div>
 
-                        <div className="overflow-x-auto rounded-[1.5rem]" style={{ background: 'var(--ew-surface)' }}>
+                        <div className="overflow-x-auto rounded-xl" style={{ background: 'var(--ew-surface)' }}>
                           <table className="ew-table w-full text-sm">
                             <thead>
                               <tr>
@@ -358,7 +358,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
                               <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>暂无单据行</div>
                             ) : (
                               (docDetailsMap[doc.id]?.lines || []).map(line => (
-                                <div key={line.id} className="rounded-[1rem] border p-3" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)' }}>
+                                <div key={line.id} className="rounded-lg border p-3" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)' }}>
                                   <div className="flex justify-between text-xs" style={{ color: 'var(--ew-text-secondary)' }}>
                                     <div className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>{line.product_name || `型号#${line.product_model_id}`}</div>
                                     <div>仓位: {line.warehouse || '-'} · 数量: {line.quantity}</div>
@@ -421,7 +421,7 @@ const formatVersionValue = (value: unknown) => {
 const ChangeList: React.FC<{ items: ContractVersionDiffChange[] }> = ({ items }) => (
   <div className="space-y-2">
     {items.map((change, index) => (
-      <div key={`${change.field}-${index}`} className="rounded-[1rem] border px-3 py-3 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)', color: 'var(--ew-text-secondary)' }}>
+      <div key={`${change.field}-${index}`} className="rounded-lg border px-3 py-3 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)', color: 'var(--ew-text-secondary)' }}>
         <div className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>{change.field}</div>
         <div className="mt-1 break-all">旧值：{formatVersionValue(change.before)}</div>
         <div className="mt-1 break-all">新值：{formatVersionValue(change.after)}</div>
@@ -455,7 +455,7 @@ const VersionHistoryPanel: React.FC<{ versions: ContractVersion[] }> = ({ versio
               {version.reason && <div className="ew-pill ew-pill-warning">变更原因：{version.reason}</div>}
             </div>
 
-            <div className="mt-3 rounded-[1rem] px-3 py-3 text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-secondary)' }}>
+            <div className="mt-3 rounded-lg px-3 py-3 text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-secondary)' }}>
               {version.diff?.summary || '本次版本无差异摘要'}
             </div>
 
@@ -475,7 +475,7 @@ const VersionHistoryPanel: React.FC<{ versions: ContractVersion[] }> = ({ versio
                     <div className="mb-2 text-xs font-medium" style={{ color: 'var(--ew-primary)' }}>新增明细</div>
                     <div className="space-y-2">
                       {(lineChanges.added || []).map((line: Record<string, any>, index: number) => (
-                        <div key={`added-${line.id || index}`} className="rounded-[1rem] border px-3 py-2 text-xs" style={{ borderColor: 'color-mix(in srgb, var(--ew-primary) 18%, transparent)', background: 'var(--ew-primary-tint)', color: 'var(--ew-primary)' }}>
+                        <div key={`added-${line.id || index}`} className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: 'color-mix(in srgb, var(--ew-primary) 18%, transparent)', background: 'var(--ew-primary-tint)', color: 'var(--ew-primary)' }}>
                           {line.product_name || `明细#${line.id || index}`} · 数量 {line.quantity || 0} · 金额 ¥{Number(line.amount || 0).toLocaleString()}
                         </div>
                       ))}
@@ -488,7 +488,7 @@ const VersionHistoryPanel: React.FC<{ versions: ContractVersion[] }> = ({ versio
                     <div className="mb-2 text-xs font-medium" style={{ color: 'var(--ew-error)' }}>删除明细</div>
                     <div className="space-y-2">
                       {(lineChanges.removed || []).map((line: Record<string, any>, index: number) => (
-                        <div key={`removed-${line.id || index}`} className="rounded-[1rem] border px-3 py-2 text-xs" style={{ borderColor: 'color-mix(in srgb, var(--ew-error) 18%, transparent)', background: 'var(--ew-error-tint)', color: 'var(--ew-error)' }}>
+                        <div key={`removed-${line.id || index}`} className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: 'color-mix(in srgb, var(--ew-error) 18%, transparent)', background: 'var(--ew-error-tint)', color: 'var(--ew-error)' }}>
                           {line.product_name || `明细#${line.id || index}`} · 数量 {line.quantity || 0} · 金额 ¥{Number(line.amount || 0).toLocaleString()}
                         </div>
                       ))}
@@ -500,7 +500,7 @@ const VersionHistoryPanel: React.FC<{ versions: ContractVersion[] }> = ({ versio
                   <div className="space-y-3">
                     <div className="text-xs font-medium" style={{ color: 'var(--ew-text-secondary)' }}>修改明细</div>
                     {(lineChanges.updated || []).map((line) => (
-                      <div key={`updated-${line.line_id}`} className="rounded-[1rem] border p-3" style={{ borderColor: 'var(--ew-outline-soft)' }}>
+                      <div key={`updated-${line.line_id}`} className="rounded-lg border p-3" style={{ borderColor: 'var(--ew-outline-soft)' }}>
                         <div className="mb-2 text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>{line.product_name || `明细#${line.line_id}`}</div>
                         <ChangeList items={line.changes || []} />
                       </div>
@@ -514,17 +514,17 @@ const VersionHistoryPanel: React.FC<{ versions: ContractVersion[] }> = ({ versio
               <div className="mt-4 space-y-2">
                 <div className="text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>款项变更</div>
                 {(termChanges.added || []).map((t, index) => (
-                  <div key={`term-added-${t.id || index}`} className="rounded-[1rem] border px-3 py-2 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-primary)' }}>
+                  <div key={`term-added-${t.id || index}`} className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-primary)' }}>
                     新增 {t.name} · ¥{Number(t.amount || 0).toLocaleString()}
                   </div>
                 ))}
                 {(termChanges.removed || []).map((t, index) => (
-                  <div key={`term-removed-${t.id || index}`} className="rounded-[1rem] border px-3 py-2 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-error)' }}>
+                  <div key={`term-removed-${t.id || index}`} className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-error)' }}>
                     删除 {t.name} · ¥{Number(t.amount || 0).toLocaleString()}
                   </div>
                 ))}
                 {(termChanges.updated || []).map((t) => (
-                  <div key={`term-updated-${t.term_id}`} className="rounded-[1rem] border p-3" style={{ borderColor: 'var(--ew-outline-soft)' }}>
+                  <div key={`term-updated-${t.term_id}`} className="rounded-lg border p-3" style={{ borderColor: 'var(--ew-outline-soft)' }}>
                     <div className="mb-2 text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>{t.name || `款项#${t.term_id}`}</div>
                     <ChangeList items={t.changes || []} />
                   </div>
@@ -588,7 +588,7 @@ const BasicInfoPanel: React.FC<BasicInfoPanelProps> = ({ contract, type }) => {
       {(isPurchase ? pc.notes : sc.remarks) && (
         <div className="ew-card">
           <span className="text-sm" style={{ color: 'var(--ew-text-muted)' }}>备注</span>
-          <p className="mt-2 rounded-[1rem] p-3 text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-secondary)' }}>{isPurchase ? pc.notes : sc.remarks}</p>
+          <p className="mt-2 rounded-lg p-3 text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-secondary)' }}>{isPurchase ? pc.notes : sc.remarks}</p>
         </div>
       )}
 

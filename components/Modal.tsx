@@ -11,6 +11,7 @@ interface ModalProps {
   wide?: boolean;
 }
 
+/** 弹窗：外观同 shadcn Dialog（遮罩、圆角卡片、右上角关闭），行为保持原样（Esc 关闭、不锁焦点，便于内嵌下拉与子弹窗） */
 export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, footer, wide }) => {
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -23,44 +24,31 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
   if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity"
-      style={{
-        background: 'rgba(0, 0, 0, 0.38)',
-        backdropFilter: 'blur(10px)',
-      }}
-    >
+    <div className="animate-in fade-in-0 fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 duration-150">
       <div
-        className={`flex max-h-[90vh] w-full ${wide ? 'max-w-5xl' : 'max-w-2xl'} flex-col overflow-hidden rounded-[1.5rem] border`}
-        style={{
-          background: 'color-mix(in srgb, var(--ew-surface) 90%, transparent)',
-          borderColor: 'var(--ew-outline-soft)',
-          boxShadow: 'var(--ew-shadow-lg)',
-          backdropFilter: 'blur(20px)',
-        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={`animate-in fade-in-0 zoom-in-95 relative flex max-h-[90vh] w-full ${wide ? 'max-w-5xl' : 'max-w-2xl'} flex-col overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-lg duration-150`}
       >
-        <div className="flex items-center justify-between border-b px-6 py-5" style={{ borderColor: 'var(--ew-outline-soft)' }}>
-          <div>
-            <div className="ew-kicker">dialog</div>
-            <h3 className="mt-1 text-lg font-bold" style={{ color: 'var(--ew-text-primary)' }}>{title}</h3>
-          </div>
+        <div className="flex items-start justify-between gap-4 px-6 pt-6 pb-4">
+          <h3 className="text-lg leading-none font-semibold">{title}</h3>
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex rounded-full p-2 transition-transform duration-200 hover:-translate-y-[1px]"
-            style={{ color: 'var(--ew-text-secondary)' }}
+            className="-mt-1 -mr-2 inline-flex size-7 items-center justify-center rounded-md text-muted-foreground opacity-70 transition-opacity hover:bg-accent hover:opacity-100"
             aria-label="关闭弹窗"
           >
-            <X size={18} />
+            <X className="size-4" />
           </button>
         </div>
 
-        <div className="overflow-y-auto p-6 custom-scrollbar">
+        <div className="overflow-y-auto px-6 pb-6">
           {children}
         </div>
 
         {footer && (
-          <div className="flex justify-end gap-3 border-t px-6 py-5" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
+          <div className="flex justify-end gap-2 border-t border-border bg-[var(--ew-surface-low)] px-6 py-4">
             {footer}
           </div>
         )}

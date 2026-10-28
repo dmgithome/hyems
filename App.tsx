@@ -158,13 +158,13 @@ const App: React.FC = () => {
   if (authStatus === 'anonymous' || !currentUser) {
     return (
       <>
-        <LoginPage />
+        <LoginPage theme={theme} onThemeToggle={toggleTheme} />
         <Toaster position="top-right" richColors theme={theme} />
       </>
     );
   }
   if (currentUser.must_change_password) {
-    return <ForceChangePasswordPage />;
+    return <ForceChangePasswordPage theme={theme} onThemeToggle={toggleTheme} />;
   }
   if (tabs.length === 0) {
     return (

@@ -130,11 +130,11 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({ entityType, en
       </div>
       {hint && <p className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>{hint}</p>}
       {items.length === 0 ? (
-        <div className="rounded-[1rem] px-4 py-6 text-center text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-muted)' }}>暂无附件</div>
+        <div className="rounded-lg px-4 py-6 text-center text-sm" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-muted)' }}>暂无附件</div>
       ) : (
         <div className="space-y-2">
           {items.map((a) => (
-            <div key={a.id} className="flex items-center justify-between gap-3 rounded-[1rem] border px-3 py-2" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)' }}>
+            <div key={a.id} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)' }}>
               <div className="min-w-0">
                 <a href={api.attachmentUrl(a.id)} target="_blank" rel="noreferrer" className="block truncate text-sm font-medium" style={{ color: 'var(--ew-secondary)' }}>{a.file_name}</a>
                 <div className="mt-0.5 text-xs" style={{ color: 'var(--ew-text-muted)' }}>
