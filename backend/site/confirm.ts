@@ -128,10 +128,12 @@ export class SiteConfirmService extends SiteCore {
 
   /** 把一行移出进行中的短信批（作废、改为现场签名）：链接在这一行时转给批内其余行，其余记录仍可用原链接确认 */
   private detachRow(row: any, status: string, note: string | null) {
+    // 链接可能刚由同批前一行转来：按库里当前值判断，不用调用方事先读出的行
+    const token = (this.db.prepare('SELECT token_hash FROM site_confirmations WHERE id = ?').get(row.id) as any)?.token_hash ?? null;
     this.db.prepare(`UPDATE site_confirmations SET status = ?, token_hash = NULL, closed_note = COALESCE(?, closed_note) WHERE id = ? AND status = 'SENT'`).run(status, note, row.id);
-    if (row.token_hash && row.batch_no) {
+    if (token && row.batch_no) {
       const next = this.db.prepare(`SELECT id FROM site_confirmations WHERE batch_no = ? AND status = 'SENT' AND id <> ? ORDER BY id LIMIT 1`).get(row.batch_no, row.id) as any;
-      if (next) this.db.prepare('UPDATE site_confirmations SET token_hash = ? WHERE id = ?').run(row.token_hash, next.id);
+      if (next) this.db.prepare('UPDATE site_confirmations SET token_hash = ? WHERE id = ?').run(token, next.id);
     }
   }
 
@@ -302,12 +304,10 @@ export class SiteConfirmService extends SiteCore {
     let reminded = 0;
     const rows = this.db.prepare(`SELECT * FROM site_confirmations WHERE status = 'SENT' AND mode = 'SMS' ORDER BY id`).all() as any[];
     const keyOf = (r: any) => r.batch_no ?? `#${r.id}`;
-    const seen = new Set<string>();
-    for (const c of rows) {
-      const key = keyOf(c);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const group = rows.filter((r) => keyOf(r) === key);
+    const groups = new Map<string, any[]>();
+    for (const r of rows) groups.set(keyOf(r), [...(groups.get(keyOf(r)) ?? []), r]);
+    for (const group of groups.values()) {
+      const c = group[0];
       const hours = workHoursBetween(c.sent_at, now, cal);
       if (!group.some((r) => r.resent_at) && hours >= day) {
         this.resend(c.id);

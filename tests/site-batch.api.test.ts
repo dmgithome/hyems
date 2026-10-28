@@ -313,6 +313,22 @@ describe('巡查养护一键批量（WP2）', () => {
     }
   });
 
+  it('按批短信：其中两条改为现场签名后，第三条仍可用原链接确认', async () => {
+    const plans = [0, 1, 2].map(() => makePlan(makeDevice('GZ', '甲'), 'MONTHLY', 'E', '甲'));
+    const out = await batchComplete(U.E.client, plans);
+    const ids = plans.map((p) => recordOf(out, p));
+    const phone = '13900000304';
+    await U.E.client.ok('/site-confirmations/batch', { method: 'POST', body: { biz_type: 'INSPECTION', biz_ids: ids, mode: 'SMS', phone } });
+    const token = smsToken(phone);
+    const sign = await upload(U.E.client, ids[0]);
+    await U.E.client.ok('/site-confirmations/batch', { method: 'POST', body: { biz_type: 'INSPECTION', biz_ids: ids.slice(0, 2), mode: 'SIGNATURE', signer_name: '甲主任', signature_attachment_id: sign.id } });
+    expect(confirmRows(ids[2]).at(-1)).toMatchObject({ status: 'SENT' });
+    expect(confirmRows(ids[2]).at(-1).token_hash).toBeTruthy();
+    expect((await anon.ok<any>(`/public/confirm/${token}`)).count).toBe(1);
+    await anon.ok(`/public/confirm/${token}`, { method: 'POST', body: { action: 'CONFIRM' } });
+    expect(ids.map((id) => rec(id).status)).toEqual(['CONFIRMED', 'CONFIRMED', 'CONFIRMED']);
+  });
+
   it('批量改派、批量调整日期：沿用单条规则，不能处理的列出原因；新执行人只收到一条提醒', async () => {
     const pa = makePlan(makeDevice('GZ', '乙'), 'MONTHLY', 'E', '乙');
     const pb = makePlan(makeDevice('GZ', '乙'), 'QUARTERLY', 'E', '乙');

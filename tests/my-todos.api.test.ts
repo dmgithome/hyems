@@ -133,9 +133,10 @@ describe('我的待办（WP6）', () => {
     rawDb.prepare(`INSERT INTO acceptances (acceptance_no, sales_contract_id, terminal_customer_id, lead_engineer_id, tests_json, status, created_at) VALUES (?, 1, ?, ?, ?, 'ACCEPTED', ?)`)
       .run('YS-WP6-2', t1, U.E.id, tests, new Date().toISOString());
 
-    // 维修：一院、二院各 1 张待接单
+    // 维修：一院、二院各 1 张待接单；一院另有 1 张派给 E、已取消（误报）的不算待办
     repair(t1, '待办一院');
     repair(t2, '待办二院');
+    rawDb.prepare(`UPDATE repair_tickets SET status_id = 'CANCELLED', status_name = '已取消', technician_id = ? WHERE id = ?`).run(U.E.id, repair(t1, '待办一院'));
 
     // SPD 核查：S 是一院驻场；上月核查未提交、更早的已提交
     rawDb.prepare(`INSERT INTO site_profiles (terminal_customer_id, site_staff_ids, engineer_id) VALUES (?, ?, ?)`).run(t1, JSON.stringify([U.S.id]), U.E.id);

@@ -18,8 +18,8 @@ import { FlowError } from '../flow/common';
 const CHUNK = 400;
 
 /** 读一批序列号的设备事实（不做数据范围过滤）；返回 Map<SN, 事实>，没有的 SN 不在 Map 里 */
-export function readSerialFacts(db: Database.Database, sns: string[]): Map<string, SerialFacts & { _scope: { purchase_contract_id: number | null; sales_contract_id: number | null } }> {
-  const out = new Map<string, SerialFacts & { _scope: { purchase_contract_id: number | null; sales_contract_id: number | null } }>();
+export function readSerialFacts(db: Database.Database, sns: string[]): Map<string, SerialFacts & { _scope: { purchase_contract_id: number | null; sales_contract_id: number | null; site_location_id: number | null } }> {
+  const out = new Map<string, SerialFacts & { _scope: { purchase_contract_id: number | null; sales_contract_id: number | null; site_location_id: number | null } }>();
   const unique = Array.from(new Set(sns.map((s) => String(s).trim()).filter(Boolean)));
   for (let i = 0; i < unique.length; i += CHUNK) {
     const part = unique.slice(i, i + CHUNK);
@@ -29,7 +29,8 @@ export function readSerialFacts(db: Database.Database, sns: string[]): Map<strin
         COALESCE(w.counts_available, 1) AS counts_available, d.bin_id, b.code AS bin_code, d.location, d.inbound_at,
         r.contract_id AS reserved_for, rc.contract_no AS reserved_contract_no,
         d.purchase_contract_id, d.sales_contract_id, sc.contract_no AS sales_contract_no, sc.customer_id, sc.sign_company_name AS customer_name,
-        sc.terminal_customer_id, sc.terminal_customer_name
+        sc.terminal_customer_id, sc.terminal_customer_name,
+        d.site_location_id, sl.terminal_customer_id AS site_terminal_id, st.name AS site_terminal_name, sl_cust.id AS site_customer_id, sl_cust.name AS site_customer_name
       FROM devices d
       LEFT JOIN products p ON p.id = d.product_model_id
       LEFT JOIN warehouses w ON w.id = d.warehouse_id
@@ -37,6 +38,10 @@ export function readSerialFacts(db: Database.Database, sns: string[]): Map<strin
       LEFT JOIN stock_reservations r ON r.serial_number = d.serial_number AND r.status = 'ACTIVE'
       LEFT JOIN sales_contracts rc ON rc.id = r.contract_id
       LEFT JOIN sales_contracts sc ON sc.id = d.sales_contract_id
+      -- 没有销售合同的医院在用设备（期初导入）：医院取安装位置，客户取医院的主客户
+      LEFT JOIN site_locations sl ON sl.id = d.site_location_id
+      LEFT JOIN companies st ON st.id = sl.terminal_customer_id
+      LEFT JOIN companies sl_cust ON sl_cust.id = (SELECT l.customer_id FROM terminal_customer_links l WHERE l.terminal_customer_id = sl.terminal_customer_id ORDER BY l.is_primary DESC, l.id LIMIT 1)
       WHERE d.serial_number IN (${part.map(() => '?').join(',')})
     `).all(...part) as any[];
     for (const r of rows) {
@@ -49,9 +54,11 @@ export function readSerialFacts(db: Database.Database, sns: string[]): Map<strin
         bin_id: r.bin_id ?? null, bin_code: r.bin_code ?? null, location: r.location ?? null, inbound_at: r.inbound_at ?? null,
         reserved_for: r.reserved_for ?? null, reserved_contract_no: r.reserved_contract_no ?? null,
         purchase_contract_id: r.purchase_contract_id ?? null, sales_contract_id: r.sales_contract_id ?? null, sales_contract_no: r.sales_contract_no ?? null,
-        customer_id: r.customer_id ?? null, customer_name: r.customer_name ?? null,
-        terminal_customer_id: r.terminal_customer_id ?? null, terminal_customer_name: r.terminal_customer_name ?? null,
-        _scope: { purchase_contract_id: r.purchase_contract_id ?? null, sales_contract_id: r.sales_contract_id ?? null },
+        customer_id: r.sales_contract_id ? r.customer_id ?? null : r.site_customer_id ?? null,
+        customer_name: r.sales_contract_id ? r.customer_name ?? null : r.site_customer_name ?? null,
+        terminal_customer_id: r.sales_contract_id ? r.terminal_customer_id ?? null : r.site_terminal_id ?? null,
+        terminal_customer_name: r.sales_contract_id ? r.terminal_customer_name ?? null : r.site_terminal_name ?? null,
+        _scope: { purchase_contract_id: r.purchase_contract_id ?? null, sales_contract_id: r.sales_contract_id ?? null, site_location_id: r.site_location_id ?? null },
       });
     }
   }
@@ -59,7 +66,7 @@ export function readSerialFacts(db: Database.Database, sns: string[]): Map<strin
 }
 
 /** 数据范围外的设备：不返回合同、客户、医院（物料、状态、位置照常，入库查重、出库可用性需要） */
-const hideOutOfScope = (f: SerialFacts & { _scope: { purchase_contract_id: number | null; sales_contract_id: number | null } }): SerialFacts => {
+const hideOutOfScope = (f: SerialFacts & { _scope: { purchase_contract_id: number | null; sales_contract_id: number | null; site_location_id: number | null } }): SerialFacts => {
   const { _scope, ...facts } = f;
   if (scopeCanSee('DEVICE', _scope)) return facts;
   return {

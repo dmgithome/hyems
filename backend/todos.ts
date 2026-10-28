@@ -191,7 +191,7 @@ export function createTodoCollector(db: Database.Database, deps: TodoDeps) {
     // S4 维修工单：我处理中的；有维修权限时加上范围内待接单的
     section('维修工单', () => {
       const notAcceptedHours = Number(deps.notify.rule('REPAIR_NOT_ACCEPTED')?.params.hours ?? 4);
-      const repairs = scopeFilter('REPAIR', db.prepare(`SELECT * FROM repair_tickets WHERE status_id != 'COMPLETED' ORDER BY id DESC`).all() as any[])
+      const repairs = scopeFilter('REPAIR', db.prepare(`SELECT * FROM repair_tickets WHERE status_id NOT IN ('COMPLETED', 'CANCELLED') ORDER BY id DESC`).all() as any[])
         .filter((r) => r.technician_id === user.id || (r.status_id === 'PENDING' && can('repair.edit')));
       for (const r of repairs) {
         const reported = r.reported_at ?? `${r.created_at}T00:00:00+08:00`;

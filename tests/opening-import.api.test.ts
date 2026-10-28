@@ -440,6 +440,10 @@ describe('期初数据导入（WP3）', () => {
     expect(await seen(U.S2.client)).toEqual([]);
     expect((await U.S.client.call(`/device-history/${encodeURIComponent(sn2)}`)).status).toBe(200);
     expect((await U.S2.client.call(`/device-history/${encodeURIComponent(sn2)}`)).status).toBe(404);
+    // 序列号查询（报修、退货带出）：没有销售合同的在用设备按安装位置带出医院与主客户；范围外不带出
+    const look = async (client: ApiClient) => (await client.ok<any>('/devices/lookup', { method: 'POST', body: { serial_numbers: [sn2], context: { mode: 'any' } } })).results[0];
+    expect(await look(U.S.client)).toMatchObject({ terminal_customer_id: loc.terminal_customer_id, terminal_customer_name: HOSPITAL, customer_name: CUSTOMER });
+    expect(await look(U.S2.client)).toMatchObject({ terminal_customer_id: null, customer_name: null });
   });
 
   it('导入记录', async () => {
