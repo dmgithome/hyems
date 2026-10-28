@@ -48,6 +48,8 @@ const purchaseContractBaseSchema = z.object({
   created_at: z.string().min(1, '签订日期必填'),
   warranty_start_date: z.string().optional(),
   warranty_end_date: z.string().optional(),
+  /** 交货期（S2 自动环节“全部入库”的时限可按它计算） */
+  delivery_deadline: z.string().optional(),
   notes: z.string().optional(),
   custom_fields: customFieldsSchema,
   lines: contractLinesPayloadSchema,

@@ -54,6 +54,7 @@ function missingPermission(req: Request, user: AuthUser, match: { rule: RouteRul
   const requirement = match.rule.permission;
   if (requirement === 'PUBLIC' || requirement === 'LOGIN') return null;
   const resolved = typeof requirement === 'function' ? requirement(req, match.params) : requirement;
+  if (resolved === 'LOGIN' || resolved === 'PUBLIC') return null;
   const codes = Array.isArray(resolved) ? resolved : [resolved];
   if (codes.some((code) => user.permissions.has(code))) return null;
   return codes.map(permissionLabel).join(' 或 ');
@@ -102,6 +103,11 @@ const SCOPE_GUARDS: ScopeGuard[] = [
       return table ? db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(Number(m[1])) : null;
     },
   },
+  {
+    pattern: /^\/api\/contracts\/(purchase|sales)\/(\d+)(?:\/|$)/i,
+    entity: (m) => (m[1].toUpperCase() === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT'),
+    load: (db, m) => db.prepare(`SELECT * FROM ${m[1].toUpperCase() === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts'} WHERE id = ?`).get(Number(m[2])),
+  },
   { pattern: /^\/api\/repairs\/(\d+)(?:\/|$)/, entity: () => 'REPAIR', load: byId('repair_tickets') },
   { pattern: /^\/api\/returns\/(\d+)(?:\/|$)/, entity: () => 'RETURN', load: byId('return_orders') },
   { pattern: /^\/api\/loans\/(\d+)(?:\/|$)/, entity: () => 'LOAN', load: byId('loan_orders') },
@@ -133,6 +139,25 @@ function outOfScope(db: Database.Database, req: Request, scope: RequestScope): b
     return Boolean(row) && !scope.canSee(entity, row);
   }
   return false;
+}
+
+/**
+ * 合同流程审批环节的处理人可看该合同金额（S1 需求 8.4）：
+ * 只对单份合同的详情与子资源放开，列表仍按权限脱敏。
+ */
+function isApproverOfRequestedContract(db: Database.Database, req: Request, user: AuthUser): boolean {
+  if (user.id <= 0) return false;
+  const m =
+    /^\/api\/(purchase|sales)-contracts\/(\d+)(?:\/|$)/.exec(req.path) ??
+    /^\/api\/contracts\/(purchase|sales)\/(\d+)(?:\/|$)/i.exec(req.path);
+  if (!m) return false;
+  try {
+    return Boolean(db.prepare(`
+      SELECT 1 FROM contract_flow_tasks WHERE contract_type = ? AND contract_id = ? AND step_kind = 'APPROVE' AND (handler_id = ? OR principal_id = ?) LIMIT 1
+    `).get(m[1].toUpperCase(), Number(m[2]), user.id, user.id));
+  } catch {
+    return false; // 流程表尚未创建
+  }
 }
 
 export function createAuthMiddleware(db: Database.Database) {
@@ -176,7 +201,7 @@ export function createAuthMiddleware(db: Database.Database) {
         return res.status(404).json({ error: '记录不存在' });
       }
 
-      if (!canViewAmounts(authUser)) {
+      if (!canViewAmounts(authUser) && !isApproverOfRequestedContract(db, req, authUser)) {
         const extraKeys = amountExtraKeys(db);
         if (WRITE_METHODS.has(req.method) && containsAmountField(req.body, extraKeys)) {
           return res.status(403).json({ error: `缺少权限：${permissionLabel('contract.amount.view')}（不能提交金额）`, code: 'FORBIDDEN' });

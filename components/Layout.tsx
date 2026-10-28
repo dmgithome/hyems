@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { LogOut, Settings, ShieldCheck, UserCog } from 'lucide-react';
+import { CalendarDays, LogOut, Route, Settings, ShieldCheck, UserCog, Workflow } from 'lucide-react';
 import { api } from '../services/api';
 import { useStore } from '../store/useStore';
 import { ProfileModal } from './ProfileModal';
@@ -38,8 +38,8 @@ interface NavItem {
   icon: LucideIcon;
   label: string;
   id: string;
-  /** 具备该权限点才显示菜单 */
-  perm: string;
+  /** 具备其中任一权限点才显示菜单；空数组表示登录即可 */
+  perm: string | string[];
 }
 
 interface NavSection {
@@ -62,6 +62,7 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     title: '商务管理',
     items: [
+      { icon: Route, label: '合同跟踪', id: 'contract-tracking', perm: [] },
       { icon: FileText, label: '采购合同', id: 'purchase-contracts', perm: 'purchase_contract.view' },
       { icon: FileText, label: '销售合同', id: 'sales-contracts', perm: 'sales_contract.view' },
       { icon: Users, label: '合作伙伴', id: 'partners', perm: 'partner.view' },
@@ -90,15 +91,22 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { icon: UserCog, label: '用户与部门', id: 'users', perm: 'system.user.manage' },
       { icon: ShieldCheck, label: '角色与权限', id: 'roles', perm: 'system.role.manage' },
+      { icon: Workflow, label: '合同流程配置', id: 'flow-config', perm: 'flow.config.manage' },
+      { icon: CalendarDays, label: '工作日历', id: 'work-calendar', perm: ['system.config.manage', 'flow.config.manage'] },
     ],
   },
 ];
 
 const CUSTOM_FIELDS_ITEM: NavItem = { icon: Sliders, label: '业务字段配置', id: 'custom_fields', perm: 'system.config.manage' };
 
+const navAllowed = (item: NavItem, permissions: ReadonlySet<string>) => {
+  const perms = Array.isArray(item.perm) ? item.perm : [item.perm];
+  return perms.length === 0 || perms.some((p) => permissions.has(p));
+};
+
 /** 当前用户可进入的页面（菜单按权限过滤，后端仍会校验） */
 export const allowedTabs = (permissions: ReadonlySet<string>): string[] =>
-  [...NAV_SECTIONS.flatMap((s) => s.items), CUSTOM_FIELDS_ITEM].filter((i) => permissions.has(i.perm)).map((i) => i.id);
+  [...NAV_SECTIONS.flatMap((s) => s.items), CUSTOM_FIELDS_ITEM].filter((i) => navAllowed(i, permissions)).map((i) => i.id);
 
 const SidebarItem: React.FC<{
   item: NavItem;
@@ -152,7 +160,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
 
   const sidebarSections = useMemo(
     () => NAV_SECTIONS
-      .map((section) => ({ ...section, items: section.items.filter((item) => permissions.has(item.perm)) }))
+      .map((section) => ({ ...section, items: section.items.filter((item) => navAllowed(item, permissions)) }))
       .filter((section) => section.items.length > 0),
     [permissions]
   );
@@ -238,7 +246,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
           ))}
         </nav>
 
-        {permissions.has(CUSTOM_FIELDS_ITEM.perm) && (
+        {navAllowed(CUSTOM_FIELDS_ITEM, permissions) && (
           <div className="border-t p-3" style={{ borderColor: 'var(--ew-outline-soft)' }}>
             <SidebarItem
               item={CUSTOM_FIELDS_ITEM}

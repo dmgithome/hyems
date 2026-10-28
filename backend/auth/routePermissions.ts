@@ -19,13 +19,11 @@ export interface RouteRule {
   permission: PermissionRequirement;
 }
 
-/** 审核状态变更：提交 / 撤回用 submit，作废用 void，通过 / 驳回用 flow.intervene（S2 起改走合同流程） */
-const auditStatusPermission = (prefix: 'purchase_contract' | 'sales_contract') => (req: Request) => {
-  const next = String(req.body?.audit_status || '');
-  if (next === 'VOID') return `${prefix}.void`;
-  if (next === 'APPROVED' || next === 'REJECTED') return 'flow.intervene';
-  return `${prefix}.submit`;
-};
+/** 审核状态接口只保留作废（需 void）；其余状态变化走合同流程，接口直接返回 409 说明 */
+const auditStatusPermission = (prefix: 'purchase_contract' | 'sales_contract') => (req: Request) =>
+  String(req.body?.audit_status || '') === 'VOID' ? `${prefix}.void` : 'LOGIN';
+
+const contractPermPrefix = (type: string) => (String(type).toUpperCase() === 'PURCHASE' ? 'purchase_contract' : 'sales_contract');
 
 const ENTITY_VIEW_PERMISSION: Record<string, string> = {
   PURCHASE_CONTRACT: 'purchase_contract.view',
@@ -63,6 +61,43 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'POST', path: '/api/delegations/:id/cancel', permission: 'LOGIN' },
   { method: 'PUT', path: '/api/purchase-contracts/:id/owner', permission: 'contract.owner.transfer' },
   { method: 'PUT', path: '/api/sales-contracts/:id/owner', permission: 'contract.owner.transfer' },
+
+  // 合同流程（S2）：任务处理、发起人操作的细分规则在流程引擎里判断
+  { method: 'GET', path: '/api/contract-flows/conditions', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/contract-flows/config/:contractType', permission: 'LOGIN' },
+  { method: 'PUT', path: '/api/contract-flows/config/:contractType', permission: 'flow.config.manage' },
+  { method: 'GET', path: '/api/work-calendar', permission: 'LOGIN' },
+  { method: 'PUT', path: '/api/work-calendar', permission: ['system.config.manage', 'flow.config.manage'] },
+  { method: 'POST', path: '/api/work-calendar/import', permission: ['system.config.manage', 'flow.config.manage'] },
+  { method: 'GET', path: '/api/contracts/:type/:id/flow', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/contracts/:type/:id/flow/preview', permission: (_req, p) => `${contractPermPrefix(p.type)}.submit` },
+  { method: 'POST', path: '/api/contracts/:type/:id/flow/submit', permission: (_req, p) => `${contractPermPrefix(p.type)}.submit` },
+  { method: 'POST', path: '/api/contracts/:type/:id/flow/withdraw', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/contracts/:type/:id/flow/urge', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/contracts/:type/:id/flow/offline-approval', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/contracts/:type/:id/flow/intervene', permission: 'flow.intervene' },
+  { method: 'POST', path: '/api/contracts/:type/:id/revoke-approval', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/contracts/:type/:id/change-requests', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/change-requests/:id/withdraw', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/contracts/:type/:id/followups', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/followups/:id/done', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/flow-tasks', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/flow-tasks/:id/approve', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/flow-tasks/:id/return', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/flow-tasks/:id/reject', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/flow-tasks/:id/comment', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/flow-tasks/:id/complete', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/flow-tasks/:id/manual-confirm', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/flow-tasks/:id/transfer', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/flow-tasks/:id/resubmit-step', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/contract-tracking', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/contract-tracking/board', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/contract-tracking/digest', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/contracts/owner-transfer', permission: 'contract.owner.transfer' },
+  // 附件：所属对象可见即可上传、查看（在接口内判断）
+  { method: 'POST', path: '/api/attachments', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/attachments', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/attachments/:id/download', permission: 'LOGIN' },
 
   // 合作伙伴（列表供各业务下拉选择，登录即可读）
   { method: 'GET', path: '/api/companies', permission: 'LOGIN' },

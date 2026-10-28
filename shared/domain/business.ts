@@ -495,6 +495,18 @@ export function validateContractAuditTransition(
   return [];
 }
 
+/**
+ * 受控转换“撤销审核”（APPROVED → DRAFT）：不在常规转换表内，
+ * 只供合同流程引擎在撤销审核申请被确认后调用（S2 需求 12.4）。
+ */
+export function validateContractRevokeApproval(currentStatus: unknown): RuleViolation[] {
+  const current = String(currentStatus || 'DRAFT').trim();
+  if (current !== 'APPROVED') {
+    return [{ field: 'audit_status', message: '只有已审核的合同可以撤销审核' }];
+  }
+  return [];
+}
+
 function hasBalancedParentheses(formula: string): boolean {
   let depth = 0;
   for (const char of formula) {

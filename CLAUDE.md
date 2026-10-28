@@ -45,6 +45,8 @@ pnpm tsc -p "tsconfig.json" --noEmit
 - `EMS_AUTH_MODE=off`：仅测试用，以内置用户 `Admin`（全部权限）放行全部请求；默认登录模式。`vite.config.ts` 的 `test.env` 已为测试设置为 `off`，需要登录的测试文件（如 `tests/auth.api.test.ts`）在导入后端前改为 `on`。
 - `EMS_CORS_ORIGIN`：允许携带 Cookie 直连后端的前端来源（逗号分隔，默认 `http://localhost:3000`）；开发时前端经 Vite 代理同源访问 `/api`，一般不需要。
 - `EMS_API_TARGET`（前端 `.env.local`）：Vite 代理 `/api` 的目标，默认 `http://localhost:3001`。
+- `EMS_UPLOAD_DIR`：附件存放目录（默认 `backend/uploads`，已在 `.gitignore`）。
+- 合同流程（S2）代码在 `backend/flow/`：引擎 `engine.ts`（审批、办理、自动环节、逆向流程、不卡壳）、视图 `views.ts`（当前环节、流程轴、跟踪、看板）、调度 `scheduler.ts`（预警、超时、转交、代理、跟进，每 5 分钟）、接口 `routes.ts`；规则在 `shared/domain/contractFlow.ts`、`shared/domain/workCalendar.ts`。合同审核状态只能经由流程变化（`PUT .../audit-status` 只保留作废）；入库、出库、收付款、发票要求合同已审核；执行类写接口成功后调用 `flowEngine.recheckAuto`。测试里用 `tests/helpers/flow.ts` 的 `approveContractViaFlow` 让合同审核通过。
 - 用户体系代码在 `backend/auth/`：路由权限表 `routePermissions.ts`、认证 / 权限 / 数据范围 / 金额脱敏中间件 `middleware.ts`、组织接口 `routes.ts`。新增接口必须在路由权限表登记（`tests/auth.api.test.ts` 会检查）；写库时操作人用 `actorName()` / `actorId()`，不要读请求体 `operator`。
 
 ## 架构总览（先看这一段就能开工）

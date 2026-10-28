@@ -4,6 +4,9 @@ import { Layout, allowedTabs } from './components/Layout';
 import { LoginPage, ForceChangePasswordPage } from './components/LoginPage';
 import { UserAdmin } from './components/UserAdmin';
 import { RoleAdmin } from './components/RoleAdmin';
+import { ContractTrackingPage } from './components/flow/ContractTrackingPage';
+import { FlowConfigPage } from './components/flow/FlowConfigPage';
+import { WorkCalendarPage } from './components/flow/WorkCalendarPage';
 import { api } from './services/api';
 import { useStore } from './store/useStore';
 import { Dashboard } from './components/Dashboard';
@@ -95,6 +98,9 @@ const App: React.FC = () => {
       case 'custom_fields': return <CustomFieldManager />;
       case 'users': return <UserAdmin />;
       case 'roles': return <RoleAdmin />;
+      case 'contract-tracking': return <ContractTrackingPage />;
+      case 'flow-config': return <FlowConfigPage />;
+      case 'work-calendar': return <WorkCalendarPage />;
       default:
         return (
           <div className="flex flex-col items-center justify-center h-96 text-slate-400">

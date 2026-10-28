@@ -31,6 +31,8 @@ import { useCan, useCanViewAmounts, useStore } from '../store/useStore';
 import { UserPicker } from './UserPicker';
 import { Modal } from './Modal';
 import { CONTRACT_OWNER_ROLES } from '../shared/domain/permissions';
+import { CurrentStepsCell, StuckFlag } from './flow/flowUi';
+import type { ContractTrackingRow } from '../types';
 
 type ExecutionFilterOption = 'ALL' | 'NOT_STARTED' | 'PARTIAL' | 'COMPLETED';
 type FinancialFilterOption = 'ALL' | 'NOT_STARTED' | 'PARTIAL' | 'COMPLETED';
@@ -65,7 +67,7 @@ const getAuditLabel = (status?: string) => {
     case 'PENDING_APPROVAL':
       return '待审核';
     case 'REJECTED':
-      return '已驳回';
+      return '不同意';
     case 'VOID':
       return '已作废';
     default:
@@ -127,6 +129,13 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const [allEnums, setAllEnums] = useState<Record<string, EnumItem[]>>({});
   const contractRefreshVersion = useStore((state) => state.refreshVersions.contracts);
   const currentUser = useStore((state) => state.currentUser);
+  // 当前环节与处理人（合同跟踪数据）
+  const [currentSteps, setCurrentSteps] = useState<Map<number, ContractTrackingRow>>(new Map());
+  useEffect(() => {
+    api.getContractTracking({ box: 'all', type })
+      .then((rows) => setCurrentSteps(new Map(rows.map((r) => [r.contract_id, r]))))
+      .catch(() => setCurrentSteps(new Map()));
+  }, [type, contractRefreshVersion]);
 
   // 权限（仅界面显隐，后端仍会校验）
   const permPrefix = type === 'purchase' ? 'purchase_contract' : 'sales_contract';
@@ -461,6 +470,18 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
         }
       }
 
+      if (isChangeMode) {
+        // 已审核合同的修改是变更单：审批通过后才写入合同
+        const cr = result?.change_request;
+        if (cr?.status === 'APPLY_FAILED') toast.error(`变更单 ${cr.change_no} 未生效：${cr.apply_error}`);
+        else if (cr?.status === 'APPROVED') toast.success(`变更单 ${cr.change_no} 已生效`);
+        else toast.success(`变更单 ${cr?.change_no ?? ''} 已提交审批，审批期间合同按原内容继续执行`);
+        setChangeReason('');
+        loadData();
+        setWorkbenchMode('view');
+        return;
+      }
+
       const savedId = Number(result?.id || activeContractId);
       const nextAuditStatus = (result?.audit_status || 'DRAFT') as AuditStatus;
       const nextFormValues = buildFormValuesFromPayload(payload);
@@ -474,7 +495,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
       await loadWorkbenchLines(savedId, { markAsClean: true });
       loadData();
 
-      toast.success(isChangeMode ? '合同变更已提交，当前工作台已切回编辑态' : '合同保存成功');
+      toast.success('合同保存成功');
     } catch (err: any) {
       console.error(err);
       toast.error(err?.message || (isChangeMode ? '发起合同变更失败' : '操作失败'));
@@ -679,6 +700,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
                   {type === 'purchase' ? <th>付款进度</th> : <><th>收款进度</th><th>开票进度</th></>}
                   <th>{type === 'purchase' ? '到货情况' : '出库情况'}</th>
                   <th>审核状态</th>
+                  <th>当前环节 / 处理人</th>
                   {columns.map((column) => (
                     <DynamicColumnHeader key={column.key} column={column} sortState={dynamicSort} onSort={handleDynamicSort} />
                   ))}
@@ -688,13 +710,13 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
               <tbody>
                 {isLoading ? (
                   <tr>
-                    <td colSpan={(type === 'sales' ? 10 : 7) + (canViewAmounts ? 2 : 0) + columns.length} className="px-6 py-10 text-center text-[var(--ew-text-muted)]">
+                    <td colSpan={(type === 'sales' ? 11 : 8) + (canViewAmounts ? 2 : 0) + columns.length} className="px-6 py-10 text-center text-[var(--ew-text-muted)]">
                       加载数据中...
                     </td>
                   </tr>
                 ) : currentContracts.length === 0 ? (
                   <tr>
-                    <td colSpan={(type === 'sales' ? 10 : 7) + (canViewAmounts ? 2 : 0) + columns.length} className="px-6 py-10 text-center text-[var(--ew-text-muted)]">
+                    <td colSpan={(type === 'sales' ? 11 : 8) + (canViewAmounts ? 2 : 0) + columns.length} className="px-6 py-10 text-center text-[var(--ew-text-muted)]">
                       暂无合同记录。
                     </td>
                   </tr>
@@ -719,6 +741,10 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
                       <td>{type === 'purchase' ? contract.inbound_status || '未到货' : contract.outbound_status || '未出库'}</td>
                       <td>
                         <span className={`ew-pill ${getAuditToneClass(contract.audit_status)}`}>{getAuditLabel(contract.audit_status)}</span>
+                      </td>
+                      <td style={{ minWidth: 200 }}>
+                        <CurrentStepsCell steps={currentSteps.get(contract.id)?.current_steps ?? []} compact />
+                        {currentSteps.get(contract.id)?.stuck && <StuckFlag reasons={currentSteps.get(contract.id)!.stuck_reasons} />}
                       </td>
                       {columns.map((column) => (
                         <td key={column.key} className="px-4 py-4">
@@ -853,7 +879,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
       <form id="contractWorkbenchForm" onSubmit={handleSubmit(onSubmit)} className="space-y-6">
         {isChangeMode && (
           <div className="ew-banner ew-banner-warning">
-            当前是变更流程。提交后合同会回到草稿状态，执行区会基于最新版本继续工作。
+            当前是发起变更单：提交后按“变更单经过的审批环节”审批，通过后才写入合同；审批期间合同按原内容继续执行。
           </div>
         )}
 
@@ -1045,7 +1071,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
 
         <div className="ew-toolbar justify-end">
           <button type="button" onClick={handleReturnToList} className="ew-btn-outline">取消</button>
-          <button type="submit" className="ew-btn-primary">{isChangeMode ? '提交变更' : '保存合同'}</button>
+          <button type="submit" className="ew-btn-primary">{isChangeMode ? '提交变更单' : '保存合同'}</button>
         </div>
       </form>
 

@@ -20,10 +20,11 @@ import { ContractLinesTable } from './ContractLinesTable';
 import { FinancialRecordsPanel } from './FinancialRecordsPanel';
 import { OperationLogsPanel } from './OperationLogsPanel';
 import { DetailCustomFields } from './DetailCustomFields';
-import { FileText, Package, CreditCard, History, ClipboardList, ChevronDown, ChevronRight } from 'lucide-react';
+import { FileText, Package, CreditCard, History, ClipboardList, ChevronDown, ChevronRight, Route } from 'lucide-react';
+import { FlowPanel } from './flow/FlowPanel';
 import { useCanViewAmounts } from '../store/useStore';
 
-type TabKey = 'basic' | 'lines' | 'financial' | 'docs' | 'versions' | 'logs';
+type TabKey = 'flow' | 'basic' | 'lines' | 'financial' | 'docs' | 'versions' | 'logs';
 
 interface ContractDetailTabsProps {
   contract: PurchaseContract | SalesContract;
@@ -34,7 +35,8 @@ interface ContractDetailTabsProps {
 const tabToneClass = (active: boolean) => active ? 'ew-btn-primary px-4 py-2' : 'ew-btn-outline px-4 py-2';
 
 export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract, type, onUpdate }) => {
-  const [activeTab, setActiveTab] = useState<TabKey>('basic');
+  // 合同跟踪的核心是流程：详情默认打开“流程”页签
+  const [activeTab, setActiveTab] = useState<TabKey>('flow');
   const canViewAmounts = useCanViewAmounts();
   const [lines, setLines] = useState<(PurchaseContractLine | SalesContractLine)[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
@@ -172,6 +174,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
   };
 
   const tabs: { key: TabKey; label: string; icon: React.ReactNode }[] = [
+    { key: 'flow', label: '流程', icon: <Route size={16} /> },
     { key: 'basic', label: '基本信息', icon: <FileText size={16} /> },
     { key: 'lines', label: '合同明细', icon: <Package size={16} /> },
     // 无金额权限时不显示财务记录（后端同样置空金额）
@@ -197,6 +200,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
           <div className="ew-card text-center" style={{ color: 'var(--ew-text-muted)' }}>加载中...</div>
         ) : (
           <>
+            {activeTab === 'flow' && <FlowPanel type={type} contractId={contract.id} onChanged={onUpdate} />}
             {activeTab === 'basic' && <BasicInfoPanel contract={contract} type={type} />}
 
             {activeTab === 'lines' && (

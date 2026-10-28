@@ -163,7 +163,7 @@ describe('用户体系（EMS_AUTH_MODE=on）', () => {
     await fc.assert(
       fc.asyncProperty(fc.string({ maxLength: 12 }), async (forged) => {
         const contract = await createPurchase(a.client, { operator: forged });
-        await a.client.ok(`/purchase-contracts/${contract.id}/audit-status`, { method: 'PUT', body: { audit_status: 'PENDING_APPROVAL', operator: forged } });
+        await a.client.ok(`/purchase-contracts/${contract.id}`, { method: 'PUT', body: { notes: `备注-${forged}-${Math.random()}`, operator: forged } });
         const row = rawDb.prepare('SELECT created_by_id, owner_id FROM purchase_contracts WHERE id = ?').get(contract.id) as any;
         expect(row).toEqual({ created_by_id: a.id, owner_id: a.id });
         const versions = rawDb.prepare("SELECT operator, operator_id FROM contract_versions WHERE contract_type = 'PURCHASE' AND contract_id = ?").all(contract.id) as any[];
@@ -275,10 +275,18 @@ describe('用户体系（EMS_AUTH_MODE=on）', () => {
     const line = await b.ok<{ id: number }>(`/purchase-contracts/${contract.id}/lines`, {
       method: 'POST', body: { product_model_id: product.id, quantity: 2, unit_price: 100 },
     });
-    await b.ok(`/purchase-contracts/${contract.id}/audit-status`, { method: 'PUT', body: { audit_status: 'PENDING_APPROVAL' } });
-    // 发起人不能自己审核通过
-    expect((await b.call(`/purchase-contracts/${contract.id}/audit-status`, { method: 'PUT', body: { audit_status: 'APPROVED' } })).status).toBe(403);
-    await head.client.ok(`/purchase-contracts/${contract.id}/audit-status`, { method: 'PUT', body: { audit_status: 'APPROVED', operator: '冒名' } });
+    // 合同流程：一个审批环节，由部门负责人审批
+    await admin.ok('/contract-flows/config/PURCHASE', {
+      method: 'PUT',
+      body: { steps: [{ name: '部门负责人审批', kind: 'APPROVE', handler_type: 'USERS', handler_user_ids: [head.id], pass_mode: 'ANY', overdue_action: 'REMIND', enabled: true }], settings: { change_step_seqs: 'ALL' } },
+    });
+    const submitted = await b.ok(`/contracts/purchase/${contract.id}/flow/submit`, { method: 'POST', body: {} });
+    expect(submitted.contract.audit_status).toBe('PENDING_APPROVAL');
+    const taskId = submitted.current_steps.length ? (rawDb.prepare("SELECT id FROM contract_flow_tasks WHERE contract_id = ? AND contract_type = 'PURCHASE' AND status = 'PENDING'").get(contract.id) as any).id : 0;
+    // 发起人不能自己审核通过；审核状态也不能直接改
+    expect((await b.call(`/flow-tasks/${taskId}/approve`, { method: 'POST', body: {} })).status).toBe(403);
+    expect((await b.call(`/purchase-contracts/${contract.id}/audit-status`, { method: 'PUT', body: { audit_status: 'APPROVED' } })).status).toBe(409);
+    await head.client.ok(`/flow-tasks/${taskId}/approve`, { method: 'POST', body: { comment: '同意', operator: '冒名' } });
     expect(rawDb.prepare('SELECT approved_by, approved_by_id FROM purchase_contracts WHERE id = ?').get(contract.id)).toEqual({
       approved_by: head.name, approved_by_id: head.id,
     });

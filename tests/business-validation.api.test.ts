@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { addLineAndApprove, approveContractViaFlow, useSingleApprovalFlow } from './helpers/flow';
 
 type BackendModule = typeof import('../backend/server');
 
@@ -267,6 +268,7 @@ describe('Business validation API (E2E)', () => {
       }),
     });
 
+    await addLineAndApprove(apiFetch, 'sales', sales.id, 100);
     const result = await apiFetchError(`/sales-contracts/${sales.id}/receipts`, {
       method: 'POST',
       body: JSON.stringify({
@@ -309,6 +311,7 @@ describe('Business validation API (E2E)', () => {
       }),
     });
 
+    await addLineAndApprove(apiFetch, 'sales', sales.id, 100);
     const result = await apiFetchError(`/contracts/${sales.id}/invoices`, {
       method: 'POST',
       body: JSON.stringify({
@@ -373,6 +376,7 @@ describe('Business validation API (E2E)', () => {
       }),
     });
     const sn = `SN-RET-${randomUUID().slice(0, 6)}`;
+    await approveContractViaFlow(apiFetch, 'purchase', purchase.id);
     await apiFetch(`/purchase-contracts/${purchase.id}/inbound`, {
       method: 'POST',
       body: JSON.stringify({
@@ -403,6 +407,7 @@ describe('Business validation API (E2E)', () => {
         unit_price: 100,
       }),
     });
+    await approveContractViaFlow(apiFetch, 'sales', sales.id);
     await apiFetch(`/sales-contracts/${sales.id}/outbound`, {
       method: 'POST',
       body: JSON.stringify({
@@ -486,6 +491,7 @@ describe('Business validation API (E2E)', () => {
       }),
     });
     const sn = `SN-REP-${randomUUID().slice(0, 6)}`;
+    await approveContractViaFlow(apiFetch, 'purchase', purchase.id);
     await apiFetch(`/purchase-contracts/${purchase.id}/inbound`, {
       method: 'POST',
       body: JSON.stringify({
@@ -516,6 +522,7 @@ describe('Business validation API (E2E)', () => {
         unit_price: 100,
       }),
     });
+    await approveContractViaFlow(apiFetch, 'sales', sales.id);
     await apiFetch(`/sales-contracts/${sales.id}/outbound`, {
       method: 'POST',
       body: JSON.stringify({
@@ -827,6 +834,7 @@ describe('Business validation API (E2E)', () => {
       }),
     });
     const sn = `SN-DEL-${randomUUID().slice(0, 6)}`;
+    await approveContractViaFlow(apiFetch, 'purchase', purchase.id);
     await apiFetch(`/purchase-contracts/${purchase.id}/inbound`, {
       method: 'POST',
       body: JSON.stringify({
@@ -932,6 +940,7 @@ describe('Business validation API (E2E)', () => {
       }),
     });
 
+    const { product, line } = await addLineAndApprove(apiFetch, 'sales', sales.id, 100);
     await apiFetch(`/sales-contracts/${sales.id}/receipts`, {
       method: 'POST',
       body: JSON.stringify({
@@ -941,10 +950,12 @@ describe('Business validation API (E2E)', () => {
       }),
     });
 
-    const result = await apiFetchError(`/sales-contracts/${sales.id}`, {
-      method: 'PUT',
+    // 已收款的合同已审核，压缩总额只能走变更单；预校验阶段即被拒绝
+    const result = await apiFetchError(`/sales-contracts/${sales.id}/change`, {
+      method: 'POST',
       body: JSON.stringify({
-        total_amount: 70,
+        reason: '压缩总额',
+        lines: [{ id: line.id, product_model_id: product.id, quantity: 1, unit_price: 70 }],
       }),
     });
 
@@ -987,12 +998,10 @@ describe('Business validation API (E2E)', () => {
       }),
     });
 
-    const result = await apiFetchError(`/purchase-contracts/${purchase.id}/audit-status`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        audit_status: 'APPROVED',
-        operator: 'Tester',
-      }),
+    await useSingleApprovalFlow(apiFetch, 'PURCHASE');
+    const result = await apiFetchError(`/contracts/purchase/${purchase.id}/flow/submit`, {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
 
     expect(result.status).toBe(400);
@@ -1043,16 +1052,8 @@ describe('Business validation API (E2E)', () => {
       }),
     });
 
-    const auditResult = await apiFetch<{ success: boolean; audit_status: string }>(`/sales-contracts/${sales.id}/audit-status`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        audit_status: 'APPROVED',
-        operator: 'Tester',
-      }),
-    });
-
-    expect(auditResult.success).toBe(true);
-    expect(auditResult.audit_status).toBe('APPROVED');
+    const axis = await approveContractViaFlow(apiFetch, 'sales', sales.id);
+    expect(axis.contract.audit_status).toBe('APPROVED');
 
     const contractUpdate = await apiFetchError(`/sales-contracts/${sales.id}`, {
       method: 'PUT',
@@ -1105,13 +1106,7 @@ describe('Business validation API (E2E)', () => {
       }),
     });
 
-    await apiFetch(`/purchase-contracts/${purchase.id}/audit-status`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        audit_status: 'APPROVED',
-        operator: 'Tester',
-      }),
-    });
+    await approveContractViaFlow(apiFetch, 'purchase', purchase.id);
 
     const result = await apiFetchError(`/purchase-contracts/${purchase.id}/change`, {
       method: 'POST',
@@ -1168,54 +1163,33 @@ describe('Business validation API (E2E)', () => {
       }),
     });
 
-    await apiFetch(`/sales-contracts/${sales.id}/audit-status`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        audit_status: 'APPROVED',
-        operator: 'Tester',
-      }),
-    });
+    await approveContractViaFlow(apiFetch, 'sales', sales.id);
 
-    const changeResult = await apiFetch<{ success: boolean; audit_status: string }>(`/sales-contracts/${sales.id}/change`, {
+    // 已审核合同的修改走变更单：审批通过后写入合同、记录新版本，合同保持已审核
+    const changeResult = await apiFetch<{ success: boolean; audit_status: string; change_request: { status: string } }>(`/sales-contracts/${sales.id}/change`, {
       method: 'POST',
       body: JSON.stringify({
-        total_amount: 120,
         remarks: '商务条款调整',
         reason: '客户追加采购数量',
         operator: 'Tester',
+        lines: [{ id: line.id, product_model_id: product.id, quantity: 2, unit_price: 60 }],
       }),
     });
 
     expect(changeResult.success).toBe(true);
-    expect(changeResult.audit_status).toBe('DRAFT');
+    expect(changeResult.change_request.status).toBe('APPROVED');
+    expect(changeResult.audit_status).toBe('APPROVED');
 
-    const lineUpdate = await apiFetch<{ success: boolean }>(`/sales-contracts/${sales.id}/lines/${line.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        quantity: 2,
-        unit_price: 60,
-      }),
-    });
-
-    expect(lineUpdate.success).toBe(true);
-
-    const approveAgain = await apiFetch<{ success: boolean; audit_status: string }>(`/sales-contracts/${sales.id}/audit-status`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        audit_status: 'APPROVED',
-        operator: 'Tester',
-      }),
-    });
-
-    expect(approveAgain.success).toBe(true);
-    expect(approveAgain.audit_status).toBe('APPROVED');
+    const contracts = await apiFetch<any[]>('/sales-contracts');
+    const changed = contracts.find((c) => c.id === sales.id);
+    expect(Number(changed.total_amount)).toBe(120);
+    expect(changed.remarks).toBe('商务条款调整');
 
     const versions = await apiFetch<Array<{ action: string; reason?: string | null; diff?: { summary?: string } | null }>>(`/sales-contracts/${sales.id}/versions`);
 
-    expect(versions.length).toBeGreaterThanOrEqual(6);
-    expect(versions[0].action).toBe('AUDIT_STATUS');
-    expect(versions.some((version) => version.action === 'CHANGE' && version.reason === '客户追加采购数量')).toBe(true);
-    expect(versions.some((version) => version.action === 'LINE_UPDATE')).toBe(true);
+    expect(versions[0].action).toBe('CHANGE_APPLIED');
+    expect(versions.some((version) => version.action === 'CHANGE_APPLIED' && version.reason === '客户追加采购数量')).toBe(true);
+    expect(versions.some((version) => version.action === 'AUDIT_STATUS')).toBe(true);
     expect(versions.some((version) => typeof version.diff?.summary === 'string' && version.diff.summary.length > 0)).toBe(true);
   });
 });

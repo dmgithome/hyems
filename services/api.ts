@@ -44,6 +44,8 @@ import { notifyRefresh, useStore } from '../store/useStore';
 import type { RefreshDomain } from '../store/useStore';
 import type {
     CurrentUser, Department, Role, UserDetail, UserSummary, UserInput, Delegation, HandoverPreview,
+    FlowStepConfig, AutoConditionDef, ContractDateField, WorkCalendarView, FlowContractType, FlowAxis, FlowPreview,
+    MyTaskItem, ContractTrackingRow, TrackingBoard,
 } from '../types';
 import type { PermissionDef } from '../shared/domain/permissions';
 
@@ -569,6 +571,47 @@ export const api = {
     createDelegation: (data: { user_id?: number; delegate_user_id: number; start_at: string; end_at: string; reason?: string }) =>
         mutate<Delegation>('/delegations', json('POST', data), ['users']),
     cancelDelegation: (id: number) => mutate<{ success: boolean }>(`/delegations/${id}/cancel`, json('POST'), ['users']),
+    // Contract flow（S2）
+    getFlowConfig: (type: 'PURCHASE' | 'SALES') =>
+        request(`/contract-flows/config/${type}`) as Promise<{ contract_type: string; steps: FlowStepConfig[]; settings: { change_step_seqs: 'ALL' | number[]; stuck_returned_work_hours: number }; conditions: AutoConditionDef[]; date_fields: ContractDateField[] }>,
+    saveFlowConfig: (type: 'PURCHASE' | 'SALES', steps: FlowStepConfig[], settings: { change_step_seqs: 'ALL' | number[]; stuck_returned_work_hours?: number }) =>
+        mutate<any>(`/contract-flows/config/${type}`, json('PUT', { steps, settings }), ['contracts']),
+    getWorkCalendar: () => request('/work-calendar') as Promise<WorkCalendarView>,
+    saveWorkCalendar: (data: { segments: Array<[string, string]>; workdays: number[]; days?: Array<{ date: string; is_workday: boolean | null; remark?: string | null }> }) =>
+        mutate<WorkCalendarView>('/work-calendar', json('PUT', data), ['contracts']),
+    getContractFlow: (type: FlowContractType, id: number) => request(`/contracts/${type}/${id}/flow`) as Promise<FlowAxis>,
+    previewContractFlow: (type: FlowContractType, id: number) => request(`/contracts/${type}/${id}/flow/preview`, json('POST', {})) as Promise<FlowPreview>,
+    submitContractFlow: (type: FlowContractType, id: number, urgent: boolean) =>
+        mutate<FlowAxis>(`/contracts/${type}/${id}/flow/submit`, json('POST', { urgent }), ['contracts', 'stats']),
+    withdrawContractFlow: (type: FlowContractType, id: number) => mutate<FlowAxis>(`/contracts/${type}/${id}/flow/withdraw`, json('POST', {}), ['contracts']),
+    urgeContractFlow: (type: FlowContractType, id: number) => mutate<FlowAxis>(`/contracts/${type}/${id}/flow/urge`, json('POST', {}), ['contracts']),
+    offlineApproval: (type: FlowContractType, id: number, data: { task_id: number; approver_name: string; approved_date: string; comment?: string }) =>
+        mutate<FlowAxis>(`/contracts/${type}/${id}/flow/offline-approval`, json('POST', data), ['contracts']),
+    interveneContractFlow: (type: FlowContractType, id: number, data: { action: 'REASSIGN' | 'SKIP' | 'RETURN'; task_id: number; to_user_id?: number; to_seq?: number; reason: string }) =>
+        mutate<FlowAxis>(`/contracts/${type}/${id}/flow/intervene`, json('POST', data), ['contracts']),
+    requestRevokeApproval: (type: FlowContractType, id: number, reason: string) =>
+        mutate<FlowAxis>(`/contracts/${type}/${id}/revoke-approval`, json('POST', { reason }), ['contracts']),
+    requestTerminate: (type: FlowContractType, id: number, reason: string) =>
+        mutate<any>(`/${type}-contracts/${id}/change`, json('POST', { kind: 'TERMINATE', reason }), ['contracts']),
+    withdrawChangeRequest: (crId: number) => mutate<FlowAxis>(`/change-requests/${crId}/withdraw`, json('POST', {}), ['contracts']),
+    addFollowup: (type: FlowContractType, id: number, data: { content: string; next_action_at?: string | null }) =>
+        mutate<FlowAxis>(`/contracts/${type}/${id}/followups`, json('POST', data), ['contracts']),
+    doneFollowup: (followupId: number) => mutate<FlowAxis>(`/followups/${followupId}/done`, json('POST', {}), ['contracts']),
+    flowTaskAction: (taskId: number, action: 'approve' | 'return' | 'reject' | 'comment' | 'complete' | 'manual-confirm' | 'transfer' | 'resubmit-step', body: Record<string, unknown> = {}) =>
+        mutate<FlowAxis>(`/flow-tasks/${taskId}/${action}`, json('POST', body), ['contracts', 'inventory', 'stats']),
+    getMyFlowTasks: (box: 'pending' | 'done' = 'pending') =>
+        request(`/flow-tasks?box=${box}`) as Promise<{ items: MyTaskItem[]; overdue?: number; warn?: number }>,
+    getContractTracking: (params: { box?: 'mine' | 'handling' | 'all'; type?: 'purchase' | 'sales'; stuck?: boolean } = {}) => {
+        const qs = new URLSearchParams();
+        if (params.box) qs.set('box', params.box);
+        if (params.type) qs.set('type', params.type);
+        if (params.stuck) qs.set('stuck', '1');
+        return request(`/contract-tracking?${qs.toString()}`) as Promise<ContractTrackingRow[]>;
+    },
+    getTrackingBoard: () => request('/contract-tracking/board') as Promise<TrackingBoard>,
+    uploadAttachment: (data: { entity_type: string; entity_id: number; kind: string; file_name: string; data_base64: string; remark?: string }) =>
+        request('/attachments', json('POST', data)) as Promise<{ id: number; file_name: string; kind: string }>,
+    attachmentUrl: (id: number) => `${API_URL}/attachments/${id}/download`,
     transferContractOwner: (type: 'purchase' | 'sales', id: number, owner_id: number, reason?: string) =>
         mutate<{ success: boolean; owner_id: number; owner_name: string }>(
             `/${type}-contracts/${id}/owner`, json('PUT', { owner_id, reason }), ['contracts']
@@ -635,7 +678,7 @@ export const api = {
     updatePurchaseContract: (id: number, data: PurchaseContractUpdateInput) =>
         mutate<{ success: boolean }>(`/purchase-contracts/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
     changePurchaseContract: (id: number, data: PurchaseContractChangeInput) =>
-        mutate<{ success: boolean; audit_status: string }>(`/purchase-contracts/${id}/change`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
+        mutate<{ success: boolean; audit_status: string; change_request: { id: number; change_no: string; status: string; apply_error: string | null } }>(`/purchase-contracts/${id}/change`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
     getPurchaseContractVersions: (id: number) =>
         request(`/purchase-contracts/${id}/versions`) as Promise<ContractVersion[]>,
     purchaseContractInbound: (id: number, data: PurchaseInboundInput) =>
@@ -649,7 +692,7 @@ export const api = {
     updateSalesContract: (id: number, data: SalesContractUpdateInput) =>
         mutate<{ success: boolean }>(`/sales-contracts/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
     changeSalesContract: (id: number, data: SalesContractChangeInput) =>
-        mutate<{ success: boolean; audit_status: string }>(`/sales-contracts/${id}/change`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
+        mutate<{ success: boolean; audit_status: string; change_request: { id: number; change_no: string; status: string; apply_error: string | null } }>(`/sales-contracts/${id}/change`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
     getSalesContractVersions: (id: number) =>
         request(`/sales-contracts/${id}/versions`) as Promise<ContractVersion[]>,
     salesContractOutbound: (id: number, data: SalesOutboundInput) =>

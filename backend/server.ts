@@ -36,6 +36,7 @@ import {
     validateAmountNotExceedLimit,
     validateContractAmountExactMatch,
     validateContractAuditTransition,
+    validateContractRevokeApproval,
     validateContractLineAmountWithinTotal,
     validateEnumItemPayload,
     validateEnumTypePayload,
@@ -52,6 +53,9 @@ import {
     validateTrackedAmountWithinContractTotal,
     roundCurrencyAmount,
 } from '../shared/domain/business';
+import { assertExecutable, buildKeyContent } from '../shared/domain/contractFlow';
+import { localDate } from '../shared/domain/workCalendar';
+import { FlowError, initFlowSchema, runFlowSchedulerOnce, setupFlow, startFlowScheduler, type ContractOps } from './flow';
 import { getCompanyTypeLabel } from '../shared/domain/company';
 import {
     actorId,
@@ -101,6 +105,8 @@ app.use(cors({
     origin: (process.env.EMS_CORS_ORIGIN || 'http://localhost:3000').split(',').map((o) => o.trim()),
     credentials: true,
 }));
+// 附件以 base64 上传，单独放宽请求体上限（须在全局 JSON 解析之前）
+app.use('/api/attachments', express.json({ limit: '30mb' }));
 app.use(express.json());
 
 // Request Logger
@@ -367,6 +373,9 @@ const syncSalesContractAggregates = (contractId: number) => {
 
 const getContractEditBlockMessage = (contractType: ContractTypeCode, contract: any): string | null => {
     const auditStatus = getContractAuditStatus(contract);
+    if (auditStatus === 'PENDING_APPROVAL') {
+        return `${getContractLabel(contractType)}正在审批中，请先撤回`;
+    }
     if (auditStatus === 'APPROVED') {
         return getFrozenContractMessage(contractType);
     }
@@ -376,12 +385,13 @@ const getContractEditBlockMessage = (contractType: ContractTypeCode, contract: a
     return null;
 };
 
-const getContractOperationalBlockMessage = (contractType: ContractTypeCode, contract: any): string | null => {
+/** 执行门禁：入库、出库、收付款、发票登记要求合同已审核（S2 需求 7.3） */
+const getContractOperationalBlockMessage = (contractType: ContractTypeCode, contract: any, operation: string): string | null => {
     const auditStatus = getContractAuditStatus(contract);
-    if (auditStatus === 'REJECTED' || auditStatus === 'VOID') {
+    if (auditStatus === 'VOID') {
         return getBlockedOperationalStatusMessage(contractType, auditStatus);
     }
-    return null;
+    return assertExecutable(auditStatus, operation);
 };
 
 const validatePurchaseContractAmounts = (
@@ -657,6 +667,10 @@ const getContractSnapshot = (contractType: ContractTypeCode, contractId: number)
         adjustment_amount: roundCurrencyAmount(contract.adjustment_amount || 0),
         audit_status: getContractAuditStatus(contract),
     };
+    // 流程与版本的记账字段不进快照，避免每次版本都出现无意义的差异
+    delete contractSnapshot.flow_id;
+    delete contractSnapshot.current_version_no;
+    delete contractSnapshot.last_changed_at;
 
     if (contractType === 'PURCHASE') {
         delete contractSnapshot.paid_amount;
@@ -767,7 +781,7 @@ const recordContractVersion = (
     contractType: ContractTypeCode,
     contractId: number,
     action: string,
-    options: { reason?: string } = {}
+    options: { reason?: string; changeRequestId?: number } = {}
 ) => {
     const snapshot = getContractSnapshot(contractType, contractId);
     if (!snapshot) return null;
@@ -795,8 +809,9 @@ const recordContractVersion = (
             reason,
             operator,
             operator_id,
+            change_request_id,
             created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
     `).run(
         contractType,
         contractId,
@@ -806,8 +821,11 @@ const recordContractVersion = (
         diff ? JSON.stringify(diff) : null,
         options.reason || null,
         actorName(),
-        actorId()
+        actorId(),
+        options.changeRequestId ?? null
     );
+    db.prepare(`UPDATE ${getContractTableName(contractType)} SET current_version_no = ?, last_changed_at = ? WHERE id = ?`)
+        .run(versionNo, new Date().toISOString(), contractId);
 
     return {
         version_no: versionNo,
@@ -1706,6 +1724,7 @@ const ensureEnumSeed = () => {
 
 initSchema();
 initAuthSchema(db);
+initFlowSchema(db);
 ensureEnumSeed();
 
 // --- HELPERS ---
@@ -2868,6 +2887,126 @@ app.delete('/api/products/:id', (req, res) => {
 });
 
 // 3. CONTRACTS
+// ============================================
+// 合同流程（S2）：引擎读写合同的适配层，实现见 backend/flow
+// ============================================
+const contractOps: ContractOps = {
+    info: (type, id) => {
+        const c = db.prepare(`SELECT * FROM ${getContractTableName(type)} WHERE id = ?`).get(id) as any;
+        if (!c) return null;
+        return {
+            id,
+            type,
+            contract_no: c.contract_no,
+            title: type === 'PURCHASE' ? (c.supplier_name || '') : (c.project_name || c.sign_company_name || ''),
+            audit_status: getContractAuditStatus(c),
+            owner_id: c.owner_id ?? null,
+            created_by_id: c.created_by_id ?? null,
+            dates: { delivery_deadline: c.delivery_deadline ?? null, warranty_end_date: c.warranty_end_date ?? null },
+        };
+    },
+    validateForSubmit: (type, id) => {
+        const contract = db.prepare(`SELECT * FROM ${getContractTableName(type)} WHERE id = ?`).get(id) as any;
+        const lineSummary = getContractLineSummary(type, id);
+        if (lineSummary.line_count <= 0) return [{ field: 'lines', message: '提交审批前必须至少存在一条合同明细' }];
+        return [
+            ...validateContractAmountExactMatch(lineSummary.goods_amount, contract.total_amount, contract.adjustment_amount || 0),
+            ...(type === 'PURCHASE'
+                ? validatePurchaseContractAmounts(id, contract.total_amount, contract.adjustment_amount || 0)
+                : validateSalesContractAmounts(id, contract.total_amount, contract.adjustment_amount || 0)),
+        ];
+    },
+    keyContent: (type, id) => {
+        const c = db.prepare(`SELECT * FROM ${getContractTableName(type)} WHERE id = ?`).get(id) as any;
+        const lines = db.prepare(`SELECT id, product_model_id, quantity, unit_price FROM ${getContractLineTableName(type)} WHERE contract_id = ?`).all(id) as any[];
+        return buildKeyContent({
+            partner_id: type === 'PURCHASE' ? c.supplier_id : c.customer_id,
+            adjustment_amount: c.adjustment_amount,
+            total_amount: c.total_amount,
+            lines,
+        });
+    },
+    facts: (type, id) => {
+        const c = db.prepare(`SELECT * FROM ${getContractTableName(type)} WHERE id = ?`).get(id) as any;
+        const lines = getContractLineSummary(type, id);
+        const finance: any = type === 'PURCHASE' ? getPurchaseFinancialSummary(id) : getSalesFinancialSummary(id);
+        return {
+            planned_quantity: lines.planned_quantity,
+            executed_quantity: lines.executed_quantity,
+            total_amount: Number(c?.total_amount || 0),
+            paid_amount: Number(finance.paid_amount || 0),
+            received_amount: Number(finance.received_amount || 0),
+            invoiced_amount: Number(finance.invoiced_amount || 0),
+            dates: { delivery_deadline: c?.delivery_deadline ?? null, warranty_end_date: c?.warranty_end_date ?? null },
+            today: localDate(Date.now()),
+        };
+    },
+    evidenceDocNo: (type, id, condition) => {
+        if (condition === 'INBOUND_ALL' || condition === 'OUTBOUND_ALL') {
+            return (db.prepare(`SELECT doc_no FROM stock_documents WHERE contract_type = ? AND contract_id = ? ORDER BY id DESC LIMIT 1`).get(type, id) as any)?.doc_no ?? null;
+        }
+        if (condition === 'INVOICE_ALL') {
+            return (db.prepare(`SELECT invoice_no FROM invoice_records WHERE contract_type = ? AND contract_id = ? ORDER BY id DESC LIMIT 1`).get(type, id) as any)?.invoice_no ?? null;
+        }
+        if (condition === 'PAID_RATIO') {
+            const row = db.prepare(`SELECT id FROM payment_records WHERE contract_id = ? ORDER BY id DESC LIMIT 1`).get(id) as any;
+            return row ? `付款记录 #${row.id}` : null;
+        }
+        if (condition === 'RECEIVED_RATIO') {
+            const row = db.prepare(`SELECT id FROM receipt_records WHERE contract_id = ? ORDER BY id DESC LIMIT 1`).get(id) as any;
+            return row ? `收款记录 #${row.id}` : null;
+        }
+        return null;
+    },
+    hasExecutionOrFinance: (type, id) => {
+        const lines = getContractLineSummary(type, id);
+        const finance: any = type === 'PURCHASE' ? getPurchaseFinancialSummary(id) : getSalesFinancialSummary(id);
+        return lines.executed_quantity > 0 || Number(finance.paid_amount || 0) > 0 || Number(finance.received_amount || 0) > 0 || Number(finance.invoiced_amount || 0) > 0;
+    },
+    setAuditStatus: (type, id, next, opts = {}) => {
+        const table = getContractTableName(type);
+        const contract = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as any;
+        const current = getContractAuditStatus(contract);
+        if (current === next) return;
+        const violations = opts.revoke ? validateContractRevokeApproval(current) : validateContractAuditTransition(current, next);
+        if (violations.length > 0) throw new FlowError(409, getFirstRuleViolationMessage(violations), violations);
+        const approved = next === 'APPROVED';
+        db.prepare(`UPDATE ${table} SET audit_status = ?, approved_at = ?, approved_by = ?, approved_by_id = ? WHERE id = ?`).run(
+            next,
+            approved ? (opts.approvedAt ?? new Date().toISOString()) : null,
+            approved ? (opts.approvedBy ?? null) : null,
+            approved ? (opts.approvedById ?? null) : null,
+            id
+        );
+        const entity = type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT';
+        logContractFieldChange(entity, id, 'audit_status', current, next);
+        createOperationLog(entity, id, 'STATUS_CHANGE', opts.reason ? `审核状态变更为 ${next}，${opts.reason}` : `审核状态变更为 ${next}`);
+    },
+    recordVersion: (type, id, action, opts = {}) => {
+        recordContractVersion(type, id, action, { reason: opts.reason, changeRequestId: opts.changeRequestId });
+    },
+    currentVersionNo: (type, id) =>
+        Number((db.prepare('SELECT MAX(version_no) AS v FROM contract_versions WHERE contract_type = ? AND contract_id = ?').get(type, id) as any)?.v || 0),
+    dryRunChange: (type, id, body) => {
+        const rollback = new Error('dry-run');
+        let diff: unknown = null;
+        const before = getContractSnapshot(type, id);
+        try {
+            db.transaction(() => {
+                applyContractChange(type, id, body, { reason: '预校验' });
+                diff = computeContractSnapshotDiff(before, getContractSnapshot(type, id));
+                throw rollback;
+            })();
+        } catch (error) {
+            if (error !== rollback) toFlowError(error);
+        }
+        return { diff };
+    },
+    applyChange: (type, id, body, opts) => applyContractChange(type, id, body, opts),
+};
+
+const flowEngine = setupFlow(app, db, contractOps);
+
 app.get('/api/purchase-contracts', (req, res) => {
     const rows = attachUserNames(scopeFilter('PURCHASE_CONTRACT', db.prepare('SELECT * FROM purchase_contracts ORDER BY id DESC').all() as any[]));
     // 执行状态按“合同明细行计划 vs 执行汇总”计算（正确进销存口径）
@@ -2974,6 +3113,7 @@ app.post('/api/purchase-contracts', (req, res) => {
                     created_at,
                     warranty_start_date,
                     warranty_end_date,
+                    delivery_deadline,
                     notes,
                     custom_fields,
                     payment_progress_id,
@@ -2990,6 +3130,7 @@ app.post('/api/purchase-contracts', (req, res) => {
                     @created_at,
                     @warranty_start_date,
                     @warranty_end_date,
+                    @delivery_deadline,
                     @notes,
                     @custom_fields,
                     @payment_progress_id,
@@ -3007,6 +3148,7 @@ app.post('/api/purchase-contracts', (req, res) => {
                 created_at: data.created_at,
                 warranty_start_date: data.warranty_start_date ?? null,
                 warranty_end_date: data.warranty_end_date ?? null,
+                delivery_deadline: data.delivery_deadline ?? null,
                 notes: data.notes ?? null,
                 custom_fields: JSON.stringify(data.custom_fields || {}),
                 payment_progress_id: 'NOT_STARTED',
@@ -3115,6 +3257,7 @@ app.put('/api/purchase-contracts/:id', (req, res) => {
                     created_at=@created_at,
                     warranty_start_date=@warranty_start_date,
                     warranty_end_date=@warranty_end_date,
+                    delivery_deadline=@delivery_deadline,
                     notes=@notes,
                     custom_fields=@custom_fields
                 WHERE id=@id
@@ -3480,6 +3623,10 @@ app.put('/api/purchase-contracts/:id/audit-status', (req, res) => {
     if (!contract) {
         return res.status(404).json({ error: '采购合同不存在' });
     }
+    // 审批、退回、撤回等审核状态变化只能经由合同流程（S2 需求 7.4）；这里只保留作废
+    if (req.body?.audit_status !== 'VOID') {
+        return res.status(409).json({ error: '审核状态由合同流程变更（提交审批、审批、撤回），这里只能作废' });
+    }
 
     const parsed = contractAuditUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -3558,6 +3705,7 @@ app.put('/api/purchase-contracts/:id/audit-status', (req, res) => {
             recordContractVersion('PURCHASE', contractId, 'AUDIT_STATUS', { reason });
         });
         tx();
+        flowEngine.cancelForVoid('PURCHASE', contractId);
         res.json({
             success: true,
             audit_status: nextStatus,
@@ -3575,6 +3723,10 @@ app.put('/api/sales-contracts/:id/audit-status', (req, res) => {
     const contract = db.prepare('SELECT * FROM sales_contracts WHERE id = ?').get(contractId) as any;
     if (!contract) {
         return res.status(404).json({ error: '销售合同不存在' });
+    }
+    // 审批、退回、撤回等审核状态变化只能经由合同流程（S2 需求 7.4）；这里只保留作废
+    if (req.body?.audit_status !== 'VOID') {
+        return res.status(409).json({ error: '审核状态由合同流程变更（提交审批、审批、撤回），这里只能作废' });
     }
 
     const parsed = contractAuditUpdateSchema.safeParse(req.body);
@@ -3654,6 +3806,7 @@ app.put('/api/sales-contracts/:id/audit-status', (req, res) => {
             recordContractVersion('SALES', contractId, 'AUDIT_STATUS', { reason });
         });
         tx();
+        flowEngine.cancelForVoid('SALES', contractId);
         res.json({
             success: true,
             audit_status: nextStatus,
@@ -3666,300 +3819,186 @@ app.put('/api/sales-contracts/:id/audit-status', (req, res) => {
     }
 });
 
-app.post('/api/purchase-contracts/:id/change', (req, res) => {
-    const contractId = Number(req.params.id);
+// ============================================
+// 合同变更（S2）：已审核合同的修改与终止走“变更单 / 终止申请”，
+// 审批通过后由流程引擎调用 applyContractChange 写入；发起时先在回滚事务里预校验并算出差异。
+// ============================================
+const toFlowError = (error: any): never => {
+    if (error instanceof FlowError) throw error;
+    if (error?.status) throw new FlowError(error.status, error.message, error.details);
+    throw error;
+};
+
+const applyPurchaseContractChange = (contractId: number, body: Record<string, unknown>, opts: { reason: string; changeRequestId?: number }) => {
     const contract = db.prepare('SELECT * FROM purchase_contracts WHERE id = ?').get(contractId) as any;
-    if (!contract) {
-        return res.status(404).json({ error: '采购合同不存在' });
-    }
-    if (getContractAuditStatus(contract) !== 'APPROVED') {
-        return res.status(409).json({ error: '仅审核通过的采购合同允许发起变更' });
-    }
-    if (typeof req.body?.reason !== 'string' || req.body.reason.trim() === '') {
-        return res.status(400).json({ error: '变更原因必填' });
-    }
-
-    const parsed = purchaseContractChangeSchema.safeParse(req.body);
+    if (!contract) throw new FlowError(404, '采购合同不存在');
+    const parsed = purchaseContractChangeSchema.safeParse({ ...body, reason: opts.reason });
     if (!parsed.success) {
         const details = parsed.error.flatten();
-        return res.status(400).json({ error: getFirstValidationMessage(details), details });
+        throw new FlowError(400, getFirstValidationMessage(details), details);
     }
+    // operator 由会话决定，从 patch 中剔除，避免被当作合同字段写入
+    const { reason, operator: _ignoredOperator, lines, ...patch } = parsed.data as any;
+    const amountViolations = validateOptionalAmount(patch.adjustment_amount, { field: 'adjustment_amount', label: '调整金额' });
+    if (amountViolations.length > 0) throw new FlowError(400, getFirstRuleViolationMessage(amountViolations), amountViolations);
+    const dateViolations = validatePurchaseContractDates({ ...contract, ...patch });
+    if (dateViolations.length > 0) throw new FlowError(400, dateViolations[0].message, dateViolations);
 
+    const customFieldsJson = patch.custom_fields !== undefined ? JSON.stringify(patch.custom_fields || {}) : (contract.custom_fields || '{}');
+    const effectiveSupplierId = patch.supplier_id !== undefined ? Number(patch.supplier_id) : Number(contract.supplier_id);
+    const supplier = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(effectiveSupplierId) as any;
+    if (!supplier) throw new FlowError(404, '供应商不存在');
+    if (String(supplier.type_code || '').toUpperCase() !== 'SUPPLIER') throw new FlowError(400, 'supplier_id 必须指向供应商类型合作伙伴');
+    if (patch.supplier_id !== undefined && patch.supplier_name === undefined) patch.supplier_name = supplier?.name || '';
+
+    const effectiveAdjustmentAmount = patch.adjustment_amount !== undefined ? Number(patch.adjustment_amount) : Number(contract.adjustment_amount || 0);
+    let lineDraftResult: ReturnType<typeof prepareContractLineDrafts> | null = null;
     try {
-        // operator 由会话决定，从 patch 中剔除，避免被当作合同字段写入
-        const { reason, operator: _ignoredOperator, lines, ...patch } = parsed.data as any;
-        const amountViolations = validateOptionalAmount(patch.adjustment_amount, {
-            field: 'adjustment_amount',
-            label: '调整金额',
-        });
-        if (amountViolations.length > 0) {
-            return res.status(400).json({ error: getFirstRuleViolationMessage(amountViolations), details: amountViolations });
-        }
-
-        const customFieldsJson = patch.custom_fields !== undefined
-            ? JSON.stringify(patch.custom_fields || {})
-            : (contract.custom_fields || '{}');
-
-        const effectiveSupplierId = patch.supplier_id !== undefined ? Number(patch.supplier_id) : Number(contract.supplier_id);
-        const supplier = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(effectiveSupplierId) as any;
-        if (!supplier) {
-            return res.status(404).json({ error: '供应商不存在' });
-        }
-        if (String(supplier.type_code || '').toUpperCase() !== 'SUPPLIER') {
-            return res.status(400).json({ error: 'supplier_id 必须指向供应商类型合作伙伴' });
-        }
-        if (patch.supplier_id !== undefined && patch.supplier_name === undefined) {
-            patch.supplier_name = supplier?.name || '';
-        }
-
-        const effectiveAdjustmentAmount = patch.adjustment_amount !== undefined
-            ? Number(patch.adjustment_amount)
-            : Number(contract.adjustment_amount || 0);
-        const lineDraftResult = Array.isArray(lines) && lines.length > 0
-            ? prepareContractLineDrafts('PURCHASE', contractId, lines as ContractLineDraftPayload[])
-            : null;
-        const effectiveTotalAmount = lineDraftResult
-            ? computeDerivedContractTotal(lineDraftResult.nextGoodsAmount, effectiveAdjustmentAmount)
-            : patch.total_amount !== undefined
-                ? Number(patch.total_amount)
-                : Number(contract.total_amount || 0);
-
-        const contractAmountViolations = lineDraftResult
-            ? validateContractTrackedAmounts('PURCHASE', contractId, effectiveTotalAmount)
-            : validatePurchaseContractAmounts(contractId, effectiveTotalAmount, effectiveAdjustmentAmount);
-        if (contractAmountViolations.length > 0) {
-            return res.status(400).json({ error: getFirstRuleViolationMessage(contractAmountViolations), details: contractAmountViolations });
-        }
-
-        const nextPatch = {
-            ...patch,
-            total_amount: effectiveTotalAmount,
-            adjustment_amount: effectiveAdjustmentAmount,
-        };
-
-        const tx = db.transaction(() => {
-            db.prepare(`
-                UPDATE purchase_contracts SET
-                    contract_no=@contract_no,
-                    supplier_id=@supplier_id,
-                    supplier_name=@supplier_name,
-                    total_amount=@total_amount,
-                    adjustment_amount=@adjustment_amount,
-                    created_at=@created_at,
-                    warranty_start_date=@warranty_start_date,
-                    warranty_end_date=@warranty_end_date,
-                    notes=@notes,
-                    custom_fields=@custom_fields,
-                    audit_status='DRAFT',
-                    approved_at=NULL,
-                    approved_by=NULL
-                WHERE id=@id
-            `).run({
-                ...contract,
-                ...nextPatch,
-                custom_fields: customFieldsJson,
-                id: contractId,
-            });
-
-            if (lineDraftResult) {
-                applyContractLineDrafts('PURCHASE', contractId, lineDraftResult.prepared);
-            }
-            syncPurchaseContractAggregates(contractId);
-            logContractChange(contractId, 'PURCHASE', contract, nextPatch);
-
-            const keyFields = ['total_amount', 'adjustment_amount', 'warranty_start_date', 'warranty_end_date', 'notes'];
-            keyFields.forEach(field => {
-                if (nextPatch[field] !== undefined && String(contract[field] || '') !== String(nextPatch[field] || '')) {
-                    logContractFieldChange(
-                        'PURCHASE_CONTRACT',
-                        contractId,
-                        field,
-                        contract[field],
-                        nextPatch[field]
-                    );
-                }
-            });
-
-            logContractFieldChange(
-                'PURCHASE_CONTRACT',
-                contractId,
-                'audit_status',
-                getContractAuditStatus(contract),
-                'DRAFT'
-            );
-            createOperationLog(
-                'PURCHASE_CONTRACT',
-                contractId,
-                'UPDATE',
-                `发起合同变更，合同状态回退为 DRAFT，原因: ${reason}`
-            );
-            recordContractVersion('PURCHASE', contractId, 'CHANGE', { reason });
-        });
-        tx();
-        res.json({ success: true, audit_status: 'DRAFT', total_amount: effectiveTotalAmount });
-    } catch (error: any) {
-        if (error?.status) {
-            return res.status(error.status).json({ error: error.message, details: error.details });
-        }
-        console.error('发起采购合同变更失败', error);
-        res.status(500).json({ error: '发起采购合同变更失败' });
+        lineDraftResult = Array.isArray(lines) && lines.length > 0 ? prepareContractLineDrafts('PURCHASE', contractId, lines as ContractLineDraftPayload[]) : null;
+    } catch (error) {
+        toFlowError(error);
     }
-});
+    const effectiveTotalAmount = lineDraftResult
+        ? computeDerivedContractTotal(lineDraftResult.nextGoodsAmount, effectiveAdjustmentAmount)
+        : patch.total_amount !== undefined ? Number(patch.total_amount) : Number(contract.total_amount || 0);
+    const contractAmountViolations = lineDraftResult
+        ? validateContractTrackedAmounts('PURCHASE', contractId, effectiveTotalAmount)
+        : validatePurchaseContractAmounts(contractId, effectiveTotalAmount, effectiveAdjustmentAmount);
+    if (contractAmountViolations.length > 0) throw new FlowError(400, getFirstRuleViolationMessage(contractAmountViolations), contractAmountViolations);
 
-app.post('/api/sales-contracts/:id/change', (req, res) => {
-    const contractId = Number(req.params.id);
+    const nextPatch = { ...patch, total_amount: effectiveTotalAmount, adjustment_amount: effectiveAdjustmentAmount };
+    db.transaction(() => {
+        db.prepare(`
+            UPDATE purchase_contracts SET
+                contract_no=@contract_no,
+                supplier_id=@supplier_id,
+                supplier_name=@supplier_name,
+                total_amount=@total_amount,
+                adjustment_amount=@adjustment_amount,
+                created_at=@created_at,
+                warranty_start_date=@warranty_start_date,
+                warranty_end_date=@warranty_end_date,
+                delivery_deadline=@delivery_deadline,
+                notes=@notes,
+                custom_fields=@custom_fields
+            WHERE id=@id
+        `).run({ ...contract, ...nextPatch, custom_fields: customFieldsJson, id: contractId });
+        if (lineDraftResult) applyContractLineDrafts('PURCHASE', contractId, lineDraftResult.prepared);
+        syncPurchaseContractAggregates(contractId);
+        logContractChange(contractId, 'PURCHASE', contract, nextPatch);
+        ['total_amount', 'adjustment_amount', 'warranty_start_date', 'warranty_end_date', 'delivery_deadline', 'notes'].forEach((field) => {
+            if (nextPatch[field] !== undefined && String(contract[field] || '') !== String(nextPatch[field] || '')) {
+                logContractFieldChange('PURCHASE_CONTRACT', contractId, field, contract[field], nextPatch[field]);
+            }
+        });
+        createOperationLog('PURCHASE_CONTRACT', contractId, 'UPDATE', `变更生效，原因: ${reason}`);
+        recordContractVersion('PURCHASE', contractId, 'CHANGE_APPLIED', { reason, changeRequestId: opts.changeRequestId });
+    })();
+};
+
+const applySalesContractChange = (contractId: number, body: Record<string, unknown>, opts: { reason: string; changeRequestId?: number }) => {
     const contract = db.prepare('SELECT * FROM sales_contracts WHERE id = ?').get(contractId) as any;
-    if (!contract) {
-        return res.status(404).json({ error: '销售合同不存在' });
-    }
-    if (getContractAuditStatus(contract) !== 'APPROVED') {
-        return res.status(409).json({ error: '仅审核通过的销售合同允许发起变更' });
-    }
-    if (typeof req.body?.reason !== 'string' || req.body.reason.trim() === '') {
-        return res.status(400).json({ error: '变更原因必填' });
-    }
-
-    const parsed = salesContractChangeSchema.safeParse(req.body);
+    if (!contract) throw new FlowError(404, '销售合同不存在');
+    const parsed = salesContractChangeSchema.safeParse({ ...body, reason: opts.reason });
     if (!parsed.success) {
         const details = parsed.error.flatten();
-        return res.status(400).json({ error: getFirstValidationMessage(details), details });
+        throw new FlowError(400, getFirstValidationMessage(details), details);
+    }
+    const { reason, operator: _ignoredOperator, lines, ...patch } = parsed.data as any;
+    const amountViolations = validateOptionalAmount(patch.adjustment_amount, { field: 'adjustment_amount', label: '调整金额' });
+    if (amountViolations.length > 0) throw new FlowError(400, getFirstRuleViolationMessage(amountViolations), amountViolations);
+
+    const customFieldsJson = patch.custom_fields !== undefined ? JSON.stringify(patch.custom_fields || {}) : (contract.custom_fields || '{}');
+    if (patch.customer_id !== undefined && patch.sign_company_name === undefined) {
+        const customer = db.prepare('SELECT name FROM companies WHERE id=?').get(patch.customer_id) as any;
+        patch.sign_company_name = customer?.name || '';
+    }
+    const effectiveCustomerId = patch.customer_id !== undefined ? Number(patch.customer_id) : Number(contract.customer_id);
+    if (patch.customer_id !== undefined && !getCustomerCompany(effectiveCustomerId)) throw new FlowError(400, '请选择有效客户');
+    const effectiveTerminalId = patch.terminal_customer_id !== undefined ? Number(patch.terminal_customer_id) : Number(contract.terminal_customer_id || 0);
+    if (effectiveTerminalId) {
+        const terminal = getTerminalCustomerOfCompany(effectiveCustomerId, effectiveTerminalId);
+        if (!terminal) throw new FlowError(400, '终端客户不属于该客户或不存在');
+        patch.terminal_customer_name = terminal.name;
     }
 
+    const effectiveAdjustmentAmount = patch.adjustment_amount !== undefined ? Number(patch.adjustment_amount) : Number(contract.adjustment_amount || 0);
+    let lineDraftResult: ReturnType<typeof prepareContractLineDrafts> | null = null;
     try {
-        // operator 由会话决定，从 patch 中剔除，避免被当作合同字段写入
-        const { reason, operator: _ignoredOperator, lines, ...patch } = parsed.data as any;
-        const amountViolations = validateOptionalAmount(patch.adjustment_amount, {
-            field: 'adjustment_amount',
-            label: '调整金额',
+        lineDraftResult = Array.isArray(lines) && lines.length > 0 ? prepareContractLineDrafts('SALES', contractId, lines as ContractLineDraftPayload[]) : null;
+    } catch (error) {
+        toFlowError(error);
+    }
+    const effectiveTotalAmount = lineDraftResult
+        ? computeDerivedContractTotal(lineDraftResult.nextGoodsAmount, effectiveAdjustmentAmount)
+        : patch.total_amount !== undefined ? Number(patch.total_amount) : Number(contract.total_amount || 0);
+    const contractAmountViolations = lineDraftResult
+        ? validateContractTrackedAmounts('SALES', contractId, effectiveTotalAmount)
+        : validateSalesContractAmounts(contractId, effectiveTotalAmount, effectiveAdjustmentAmount);
+    if (contractAmountViolations.length > 0) throw new FlowError(400, getFirstRuleViolationMessage(contractAmountViolations), contractAmountViolations);
+
+    const nextPatch = { ...patch, total_amount: effectiveTotalAmount, adjustment_amount: effectiveAdjustmentAmount };
+    db.transaction(() => {
+        db.prepare(`
+            UPDATE sales_contracts SET
+                contract_no=@contract_no,
+                customer_id=@customer_id,
+                terminal_customer_id=@terminal_customer_id,
+                terminal_customer_name=@terminal_customer_name,
+                sign_company_name=@sign_company_name,
+                project_name=@project_name,
+                total_amount=@total_amount,
+                adjustment_amount=@adjustment_amount,
+                warranty_start_date=@warranty_start_date,
+                warranty_end_date=@warranty_end_date,
+                signed_date=@signed_date,
+                delivery_deadline=@delivery_deadline,
+                remarks=@remarks,
+                custom_fields=@custom_fields
+            WHERE id=@id
+        `).run({ ...contract, ...nextPatch, custom_fields: customFieldsJson, id: contractId });
+        if (lineDraftResult) applyContractLineDrafts('SALES', contractId, lineDraftResult.prepared);
+        syncSalesContractAggregates(contractId);
+        logContractChange(contractId, 'SALES', contract, nextPatch);
+        ['total_amount', 'adjustment_amount', 'project_name', 'delivery_deadline', 'remarks', 'warranty_start_date', 'warranty_end_date'].forEach((field) => {
+            if (nextPatch[field] !== undefined && String(contract[field] || '') !== String(nextPatch[field] || '')) {
+                logContractFieldChange('SALES_CONTRACT', contractId, field, contract[field], nextPatch[field]);
+            }
         });
-        if (amountViolations.length > 0) {
-            return res.status(400).json({ error: getFirstRuleViolationMessage(amountViolations), details: amountViolations });
-        }
+        createOperationLog('SALES_CONTRACT', contractId, 'UPDATE', `变更生效，原因: ${reason}`);
+        recordContractVersion('SALES', contractId, 'CHANGE_APPLIED', { reason, changeRequestId: opts.changeRequestId });
+    })();
+};
 
-        const customFieldsJson = patch.custom_fields !== undefined
-            ? JSON.stringify(patch.custom_fields || {})
-            : (contract.custom_fields || '{}');
+const applyContractChange = (type: ContractTypeCode, contractId: number, body: Record<string, unknown>, opts: { reason: string; changeRequestId?: number }) =>
+    type === 'PURCHASE' ? applyPurchaseContractChange(contractId, body, opts) : applySalesContractChange(contractId, body, opts);
 
-        if (patch.customer_id !== undefined && patch.sign_company_name === undefined) {
-            const customer = db.prepare('SELECT name FROM companies WHERE id=?').get(patch.customer_id) as any;
-            patch.sign_company_name = customer?.name || '';
-        }
-
-        const effectiveCustomerId = patch.customer_id !== undefined ? Number(patch.customer_id) : Number(contract.customer_id);
-        if (patch.customer_id !== undefined) {
-            const customerCompany = getCustomerCompany(effectiveCustomerId);
-            if (!customerCompany) {
-                return res.status(400).json({ error: '请选择有效客户' });
-            }
-        }
-        const effectiveTerminalId = patch.terminal_customer_id !== undefined
-            ? Number(patch.terminal_customer_id)
-            : Number(contract.terminal_customer_id || 0);
-        if (effectiveTerminalId) {
-            const terminal = getTerminalCustomerOfCompany(effectiveCustomerId, effectiveTerminalId);
-            if (!terminal) {
-                return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
-            }
-            patch.terminal_customer_name = terminal.name;
-        }
-
-        const effectiveAdjustmentAmount = patch.adjustment_amount !== undefined
-            ? Number(patch.adjustment_amount)
-            : Number(contract.adjustment_amount || 0);
-        const lineDraftResult = Array.isArray(lines) && lines.length > 0
-            ? prepareContractLineDrafts('SALES', contractId, lines as ContractLineDraftPayload[])
-            : null;
-        const effectiveTotalAmount = lineDraftResult
-            ? computeDerivedContractTotal(lineDraftResult.nextGoodsAmount, effectiveAdjustmentAmount)
-            : patch.total_amount !== undefined
-                ? Number(patch.total_amount)
-                : Number(contract.total_amount || 0);
-
-        const contractAmountViolations = lineDraftResult
-            ? validateContractTrackedAmounts('SALES', contractId, effectiveTotalAmount)
-            : validateSalesContractAmounts(contractId, effectiveTotalAmount, effectiveAdjustmentAmount);
-        if (contractAmountViolations.length > 0) {
-            return res.status(400).json({ error: getFirstRuleViolationMessage(contractAmountViolations), details: contractAmountViolations });
-        }
-
-        const nextPatch = {
-            ...patch,
-            total_amount: effectiveTotalAmount,
-            adjustment_amount: effectiveAdjustmentAmount,
-        };
-
-        const tx = db.transaction(() => {
-            db.prepare(`
-                UPDATE sales_contracts SET
-                    contract_no=@contract_no,
-                    customer_id=@customer_id,
-                    terminal_customer_id=@terminal_customer_id,
-                    terminal_customer_name=@terminal_customer_name,
-                    sign_company_name=@sign_company_name,
-                    project_name=@project_name,
-                    total_amount=@total_amount,
-                    adjustment_amount=@adjustment_amount,
-                    warranty_start_date=@warranty_start_date,
-                    warranty_end_date=@warranty_end_date,
-                    signed_date=@signed_date,
-                    delivery_deadline=@delivery_deadline,
-                    remarks=@remarks,
-                    custom_fields=@custom_fields,
-                    audit_status='DRAFT',
-                    approved_at=NULL,
-                    approved_by=NULL
-                WHERE id=@id
-            `).run({
-                ...contract,
-                ...nextPatch,
-                custom_fields: customFieldsJson,
-                id: contractId,
-            });
-
-            if (lineDraftResult) {
-                applyContractLineDrafts('SALES', contractId, lineDraftResult.prepared);
-            }
-            syncSalesContractAggregates(contractId);
-            logContractChange(contractId, 'SALES', contract, nextPatch);
-
-            const keyFields = ['total_amount', 'adjustment_amount', 'project_name', 'delivery_deadline', 'remarks', 'warranty_start_date', 'warranty_end_date'];
-            keyFields.forEach(field => {
-                if (nextPatch[field] !== undefined && String(contract[field] || '') !== String(nextPatch[field] || '')) {
-                    logContractFieldChange(
-                        'SALES_CONTRACT',
-                        contractId,
-                        field,
-                        contract[field],
-                        nextPatch[field]
-                    );
-                }
-            });
-
-            logContractFieldChange(
-                'SALES_CONTRACT',
-                contractId,
-                'audit_status',
-                getContractAuditStatus(contract),
-                'DRAFT'
-            );
-            createOperationLog(
-                'SALES_CONTRACT',
-                contractId,
-                'UPDATE',
-                `发起合同变更，合同状态回退为 DRAFT，原因: ${reason}`
-            );
-            recordContractVersion('SALES', contractId, 'CHANGE', { reason });
+/** 发起变更 / 终止：kind=TERMINATE 为终止申请，其余为变更单 */
+const createContractChangeRoute = (type: ContractTypeCode) => (req: express.Request, res: express.Response) => {
+    const contractId = Number(req.params.id);
+    try {
+        const { kind, reason, ...body } = (req.body || {}) as Record<string, any>;
+        const crId = flowEngine.createChangeRequest(type, contractId, {
+            kind: kind === 'TERMINATE' ? 'TERMINATE' : 'MODIFY',
+            reason: typeof reason === 'string' ? reason : '',
+            body,
         });
-        tx();
-        res.json({ success: true, audit_status: 'DRAFT', total_amount: effectiveTotalAmount });
+        flowEngine.flushRechecks();
+        const contract = db.prepare(`SELECT audit_status FROM ${getContractTableName(type)} WHERE id = ?`).get(contractId) as any;
+        const cr = db.prepare('SELECT id, change_no, kind, status, apply_error FROM contract_change_requests WHERE id = ?').get(crId) as any;
+        res.json({ success: true, change_request: cr, audit_status: getContractAuditStatus(contract) });
     } catch (error: any) {
-        if (error?.status) {
+        flowEngine.pendingRecheck.clear();
+        if (error instanceof FlowError || error?.status) {
             return res.status(error.status).json({ error: error.message, details: error.details });
         }
-        console.error('发起销售合同变更失败', error);
-        res.status(500).json({ error: '发起销售合同变更失败' });
+        console.error('发起合同变更失败', error);
+        res.status(500).json({ error: '发起合同变更失败' });
     }
-});
+};
+
+app.post('/api/purchase-contracts/:id/change', createContractChangeRoute('PURCHASE'));
+app.post('/api/sales-contracts/:id/change', createContractChangeRoute('SALES'));
 
 app.get('/api/purchase-contracts/:id/versions', (req, res) => {
     const contractId = Number(req.params.id);
@@ -4464,7 +4503,7 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
     const contractId = Number(req.params.id);
     const contract = db.prepare('SELECT * FROM purchase_contracts WHERE id=?').get(contractId) as any;
     if (!contract) return res.status(404).json({ error: '采购合同不存在' });
-    const operationBlockedMessage = getContractOperationalBlockMessage('PURCHASE', contract);
+    const operationBlockedMessage = getContractOperationalBlockMessage('PURCHASE', contract, '入库');
     if (operationBlockedMessage) {
         return res.status(409).json({ error: operationBlockedMessage });
     }
@@ -4635,6 +4674,7 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
 
     try {
         tx();
+        flowEngine.recheckAuto('PURCHASE', contractId);
         res.json({ success: true, count: uniqueSns.length });
     } catch (e: any) {
         console.error('采购入库失败', e);
@@ -4646,7 +4686,7 @@ app.post('/api/sales-contracts/:id/outbound', (req, res) => {
     const contractId = Number(req.params.id);
     const contract = db.prepare('SELECT * FROM sales_contracts WHERE id=?').get(contractId) as any;
     if (!contract) return res.status(404).json({ error: '销售合同不存在' });
-    const operationBlockedMessage = getContractOperationalBlockMessage('SALES', contract);
+    const operationBlockedMessage = getContractOperationalBlockMessage('SALES', contract, '出库');
     if (operationBlockedMessage) {
         return res.status(409).json({ error: operationBlockedMessage });
     }
@@ -4827,6 +4867,7 @@ app.post('/api/sales-contracts/:id/outbound', (req, res) => {
 
     try {
         tx();
+        flowEngine.recheckAuto('SALES', contractId);
         res.json({ success: true, count: uniqueSns.length });
     } catch (e: any) {
         console.error('销售出库失败', e);
@@ -5846,6 +5887,8 @@ app.put('/api/returns/:id/process', (req, res) => {
 
     try {
         tx();
+        // 退款抵扣会减少已收款：重新判断收款类自动环节
+        if (rma.sales_contract_id) flowEngine.recheckAuto('SALES', Number(rma.sales_contract_id));
         res.json({ 
             success: true,
             actual_deduction: finalDeduction
@@ -7033,7 +7076,7 @@ app.post('/api/purchase-contracts/:id/payments', (req, res) => {
     const contractId = Number(req.params.id);
     const contract = db.prepare('SELECT * FROM purchase_contracts WHERE id=?').get(contractId) as any;
     if (!contract) return res.status(404).json({ error: '采购合同不存在' });
-    const operationBlockedMessage = getContractOperationalBlockMessage('PURCHASE', contract);
+    const operationBlockedMessage = getContractOperationalBlockMessage('PURCHASE', contract, '登记付款');
     if (operationBlockedMessage) {
         return res.status(409).json({ error: operationBlockedMessage });
     }
@@ -7078,6 +7121,7 @@ app.post('/api/purchase-contracts/:id/payments', (req, res) => {
     
     try {
         const result = tx();
+        flowEngine.recheckAuto('PURCHASE', contractId);
         res.json({ 
             id: result.id, 
             paid_amount: result.newPaidAmount,
@@ -7109,7 +7153,7 @@ app.post('/api/sales-contracts/:id/receipts', (req, res) => {
     const contractId = Number(req.params.id);
     const contract = db.prepare('SELECT * FROM sales_contracts WHERE id=?').get(contractId) as any;
     if (!contract) return res.status(404).json({ error: '销售合同不存在' });
-    const operationBlockedMessage = getContractOperationalBlockMessage('SALES', contract);
+    const operationBlockedMessage = getContractOperationalBlockMessage('SALES', contract, '登记收款');
     if (operationBlockedMessage) {
         return res.status(409).json({ error: operationBlockedMessage });
     }
@@ -7154,6 +7198,7 @@ app.post('/api/sales-contracts/:id/receipts', (req, res) => {
     
     try {
         const result = tx();
+        flowEngine.recheckAuto('SALES', contractId);
         res.json({ 
             id: result.id, 
             received_amount: result.newReceivedAmount,
@@ -7201,7 +7246,7 @@ app.post('/api/contracts/:id/invoices', (req, res) => {
     const tableName = contract_type === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts';
     const contract = db.prepare(`SELECT * FROM ${tableName} WHERE id=?`).get(contractId) as any;
     if (!contract) return res.status(404).json({ error: '合同不存在' });
-    const operationBlockedMessage = getContractOperationalBlockMessage(contract_type as ContractTypeCode, contract);
+    const operationBlockedMessage = getContractOperationalBlockMessage(contract_type as ContractTypeCode, contract, contract_type === 'PURCHASE' ? '登记到票' : '登记开票');
     if (operationBlockedMessage) {
         return res.status(409).json({ error: operationBlockedMessage });
     }
@@ -7259,6 +7304,7 @@ app.post('/api/contracts/:id/invoices', (req, res) => {
     
     try {
         const result = tx();
+        flowEngine.recheckAuto(contract_type as ContractTypeCode, contractId);
         res.json({ 
             id: result.id, 
             invoiced_amount: result.newInvoicedAmount,
@@ -7687,6 +7733,10 @@ app.get('/api/stats/repair-stats', (req, res) => {
 });
 
 let server: ReturnType<typeof app.listen> | null = null;
+let stopFlowScheduler: (() => void) | null = null;
+
+/** 供测试按指定时间跑一次合同流程调度 */
+export const runFlowScheduler = (now?: Date) => runFlowSchedulerOnce(flowEngine, now);
 
 /** 供测试检查路由权限表覆盖全部接口 */
 export { app };
@@ -7694,6 +7744,7 @@ export { app };
 export const startServer = (port: number = PORT) => {
     if (server) return server;
     startAuthJobs(db);
+    stopFlowScheduler = startFlowScheduler(flowEngine);
     server = app.listen(port, () => {
         const actualPort = (server?.address() as any)?.port ?? port;
         console.log(`EMS Backend running on http://localhost:${actualPort}`);
@@ -7703,6 +7754,8 @@ export const startServer = (port: number = PORT) => {
 
 export const stopServer = () => {
     stopAuthJobs();
+    stopFlowScheduler?.();
+    stopFlowScheduler = null;
     if (!server) return;
     server.close();
     server = null;

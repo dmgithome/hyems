@@ -31,8 +31,8 @@
 - 任一写接口成功后，应返回最新聚合值，并触发受影响读模型刷新
 
 ### 当前状态
-- `待补齐`
-  - 当前仓库未检出统一的 `audit_status`、`approved_at`、`approved_by`、`is_locked`、`current_version` 等字段，也未检出统一审核 / 变更单接口
+- `已落地`（S2 合同流程）：合同审核状态只经由合同流程变化；审批中与已审核冻结；已审核合同的修改走变更单（快照、diff、原因、审批、版本）
+  - 唯一的常规转换表外的转换是“撤销审核”（`APPROVED → DRAFT`，`validateContractRevokeApproval`），只供流程引擎在撤销审核申请被确认后调用
 
 ---
 
@@ -290,7 +290,7 @@
 - 派生：
   - `approved_at`、`approved_by` 在审核通过时写入
   - 状态变更写入操作日志
-- 权限：提交 / 撤回 `purchase_contract.submit`；作废 `purchase_contract.void`；通过 / 驳回 `flow.intervene`
+- 权限：只能作废（`purchase_contract.void`）；提交、审批、退回、撤回一律经合同流程（第 14 节），其余目标状态返回 409
 - 操作人：取自登录会话写 `operator` / `operator_id`，忽略请求体 `operator`
 - 当前状态：`已落地`
 
@@ -469,7 +469,7 @@
 - 派生：
   - `approved_at`、`approved_by` 在审核通过时写入
   - 状态变更写入操作日志
-- 权限：提交 / 撤回 `sales_contract.submit`；作废 `sales_contract.void`；通过 / 驳回 `flow.intervene`
+- 权限：只能作废（`sales_contract.void`）；提交、审批、退回、撤回一律经合同流程（第 14 节），其余目标状态返回 409
 - 操作人：取自登录会话写 `operator` / `operator_id`，忽略请求体 `operator`
 - 当前状态：`已落地`
 
@@ -821,53 +821,70 @@
 
 ---
 
-## 14. 合同流程（规划中，见 `.kiro/specs/contract-flow`）
+## 14. 合同流程（见 `.kiro/specs/contract-flow`，代码在 `backend/flow/`）
 
 ### `PUT /api/contract-flows/config/:contractType`
 - 必填：每个环节 `seq`、`name`、`kind`、`handler_type`
-- 规则：至少一个审批环节；审批环节全部排在办理、自动环节之前；`USERS` 时名单非空且全部在职；时限 > 0；`CONTRACT_DATE` 仅自动环节可用且日期字段存在；`FORWARD` 时转交对象有效、时长 > 0；自动条件适用于该合同类型且已可用
+- 权限：`flow.config.manage`
+- 规则：至少一个审批环节；审批环节全部排在办理、自动环节之前；`USERS` 名单中的人员全部在职（名单为空可保存，但提交合同时拒绝）；时限 > 0；`CONTRACT_DATE` 仅自动环节可用且日期字段存在；`FORWARD` 时转交对象有效、时长 > 0；自动条件适用于该合同类型且已可用
 - 派生：仅影响之后提交的合同
-- 当前状态：`待补齐`
+- 当前状态：`已落地`
 
 ### `POST /api/contracts/:type/:id/flow/submit`
-- 关系：流程各环节处理人已配置；合同为 `DRAFT` 或 `REJECTED`；无运行中流程
-- 规则：≥1 明细；`总额 = 明细合计 + 调整项`；总额 ≥ 已付 / 已收与已开票；存在款项时款项合计 = 总额
+- 权限：`{purchase|sales}_contract.submit`；操作人即发起人
+- 关系：流程各环节处理人已配置（否则 409 并通知系统管理员）；合同为 `DRAFT` 或 `REJECTED`；无运行中流程
+- 规则：≥1 明细；`总额 = 明细合计 + 调整项`；总额 ≥ 已付 / 已收与已开票；款项合计 = 总额（S3 上线后）
+- 续审：退回 / 撤回后关键内容（对方、调整金额、总额、明细产品数量单价）未变从原环节继续，变了或不同意后新一轮
 - 派生：流程副本、首个环节任务（含自动通过与自动环节即时判断）、`audit_status = PENDING_APPROVAL`、事件
-- 当前状态：`待补齐`
+- 当前状态：`已落地`
 
 ### `POST /api/flow-tasks/:id/approve | return | reject | comment | complete | manual-confirm | transfer | resubmit-step`
-- 关系：任务 `PENDING`；操作人为处理人（或代理人）
+- 权限：登录即可；只有任务处理人能操作（403“这一步不在你名下”）
 - 规则：同意 / 完成时必传附件已上传；退回目标为发起人或已完成审批环节（办理环节为上一环节或合同负责人）；退回、不同意、转交、手工确认原因必填；不同意仅限审批环节；手工确认仅限自动环节
 - 派生：条件更新防并发；环节完成判定；下一环节到达；合同审核状态；`approved_at / approved_by`；版本快照；事件
 - 刷新域：合同列表与详情、合同跟踪、待我处理
-- 当前状态：`待补齐`
+- 当前状态：`已落地`
 
 ### `POST /api/contracts/:type/:id/flow/withdraw | urge | offline-approval | intervene`
-- 规则：撤回限发起人且处于审批阶段；催办同一环节 2 个工作小时一次；代录须上传签字页并填写线下审批人与日期、只能记“同意”；干预需 `flow.intervene` 且原因必填
-- 当前状态：`待补齐`
+- 权限：撤回、催办限发起人、合同负责人或有 `flow.intervene` 者；代录限发起人或系统管理员；干预需 `flow.intervene`
+- 规则：撤回须处于审批阶段；催办同一环节 2 个工作小时一次；代录须上传签字页并填写线下审批人与日期、只能记“同意”；干预需 `flow.intervene` 且原因必填
+- 当前状态：`已落地`
 
 ### `POST /api/contracts/:type/:id/revoke-approval`
-- 规则：合同 `APPROVED`；无入库、出库、收付款、发票记录；无未结束申请
+- 权限：发起人或合同负责人；由最后审批环节的实际同意人确认
+- 规则：合同 `APPROVED`；无入库、出库、收付款、发票记录（确认时再查一次）；无未结束申请
 - 派生：撤销申请；确认后执行环节取消、合同 `DRAFT`（受控转换 `revokeApproval`）、版本 `REVOKED`
-- 当前状态：`待补齐`
+- 当前状态：`已落地`
 
 ### `POST /api/{purchase|sales}-contracts/:id/change`（改为创建变更 / 终止申请）
-- 关系：合同 `APPROVED`；无未结束申请
-- 规则：原因必填；变更内容重放全部合同规则（对方类型、日期先后、明细数量 ≥ 已执行、总额 ≥ 已付 / 已收与已开票、`总额 = 明细合计 + 调整项`、款项合计 = 总额）
+- 权限：`{purchase|sales}_contract.change`；`kind = TERMINATE` 为终止申请
+- 关系：合同 `APPROVED`、流程未终止；无未结束申请（409）
+- 规则：原因必填；发起时在回滚事务里预演写入，校验失败直接 400 并给出差异；变更内容重放全部合同规则（对方类型、日期先后、明细数量 ≥ 已执行、总额 ≥ 已付 / 已收与已开票、`总额 = 明细合计 + 调整项`、款项合计 = 总额）
 - 生效：基准版本一致；短事务写入、重算聚合、版本 `CHANGE_APPLIED` / `TERMINATED`、自动环节重新判断；失败 `APPLY_FAILED` 退回
-- 当前状态：`待补齐`
+- 当前状态：`已落地`
 
 ### 冻结与执行门禁（第 3、4 节追加）
 - 主单、明细、款项写接口：`PENDING_APPROVAL`、`APPROVED` 均拒绝
 - 入库、出库、付款、收款、发票：合同须 `APPROVED`
 - `PUT .../audit-status`：仅允许 `VOID`
 - 每个执行类写接口成功后调用 `recheckAuto`
-- 当前状态：`待补齐`
+- 当前状态：`已落地`
+
+### `POST /api/attachments`（S3 通用附件表先行）
+- 规则：所属对象（合同、流程任务、变更单）对当前用户可见；种类在 `ATTACHMENT_KIND` 内；≤20MB；按文件头识别 JPG / PNG / WEBP / PDF
+- 派生：按 sha256 存盘（`EMS_UPLOAD_DIR`，默认 `backend/uploads`），同内容只存一份；下载经鉴权
+- 当前状态：`已落地`
+
+### `PUT /api/work-calendar`、`POST /api/work-calendar/import`
+- 权限：`system.config.manage` 或 `flow.config.manage`
+- 规则：时段格式 HH:MM 且开始早于结束；工作日为 1～7；日期 YYYY-MM-DD
+- 派生：之后到达的环节按新日历计算截止时间
+- 当前状态：`已落地`
 
 ### `POST /api/contracts/:type/:id/followups`、`/api/followups/:id/done`、`POST /api/contracts/owner-transfer`
 - 规则：跟进内容必填、只增不改；移交需 `contract.owner.transfer`，新负责人在职且具备合同发起人或部门负责人角色
 - 派生：移交时“合同负责人”环节同步转交，到达时间不变
-- 当前状态：`待补齐`
+- 当前状态：`已落地`
 
 ---
 

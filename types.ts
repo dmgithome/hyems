@@ -2215,3 +2215,193 @@ export const DATA_SCOPE_LABELS: Record<DataScopeType, string> = {
   CUSTOMER: '指定客户',
   TERMINAL_CUSTOMER: '指定终端客户',
 };
+
+// --------------------------------------------
+// 合同流程（S2 contract-flow）
+// --------------------------------------------
+export type { FlowStepConfig, FlowStepKind, AutoConditionDef, ContractDateField } from './shared/domain/contractFlow';
+
+export type FlowContractType = 'purchase' | 'sales';
+export type SlaState = 'OK' | 'WARN' | 'OVERDUE';
+
+export interface CurrentStepView {
+  source: 'DRAFT' | 'RETURNED' | 'FLOW' | 'CHANGE';
+  step_name: string;
+  step_kind?: string;
+  task_type?: string;
+  handlers: Array<{ id: number; name: string; on_behalf_of?: string | null }>;
+  arrived_at: string | null;
+  due_at?: string | null;
+  stay_work_hours: number;
+  sla: SlaState;
+  overdue_work_hours: number;
+  urgent: boolean;
+}
+
+export interface FlowTaskView {
+  id: number;
+  flow_id: number;
+  contract_type: 'PURCHASE' | 'SALES';
+  contract_id: number;
+  round_no: number;
+  step_seq: number;
+  step_name: string;
+  step_kind: 'APPROVE' | 'HANDLE' | 'AUTO';
+  task_type: 'NORMAL' | 'RESUBMIT' | 'CHANGE' | 'REVOKE_CONFIRM';
+  batch: number;
+  change_request_id: number | null;
+  handler_id: number;
+  handler_name: string;
+  principal_id: number | null;
+  principal_name: string | null;
+  status: string;
+  status_label: string;
+  arrived_at: string;
+  warn_at: string | null;
+  due_at: string | null;
+  done_at: string | null;
+  done_by: number | null;
+  done_by_name: string | null;
+  comment: string | null;
+  evidence_doc_no: string | null;
+  offline_approver: string | null;
+  offline_date: string | null;
+  reopen_count: number;
+  sla: SlaState;
+  used_work_hours: number;
+  attachments: Array<{ id: number; kind: string; kind_label: string; file_name: string; mime: string; size: number }>;
+}
+
+export interface MyFlowTask extends FlowTaskView {
+  ops: string[];
+  return_targets: Array<{ value: string | number; label: string }>;
+  required_attachment_kind: string | null;
+  hint: string | null;
+}
+
+export interface FlowStepView {
+  seq: number;
+  name: string;
+  kind: 'APPROVE' | 'HANDLE' | 'AUTO';
+  handler_type: string;
+  pass_mode: string;
+  time_limit?: number | null;
+  time_unit?: string | null;
+  due_date_field?: string | null;
+  required_attachment_kind?: string | null;
+  required_attachment_label?: string | null;
+  auto_condition?: string | null;
+  auto_condition_name?: string | null;
+  hint?: string | null;
+  state: string;
+  tasks: FlowTaskView[];
+}
+
+export interface ChangeRequestView {
+  id: number;
+  change_no: string;
+  kind: 'MODIFY' | 'TERMINATE' | 'REVOKE_APPROVAL';
+  kind_label: string;
+  status: string;
+  reason: string;
+  apply_error: string | null;
+  created_by_name: string;
+  created_at: string;
+  diff: any;
+  tasks: FlowTaskView[];
+}
+
+export interface FollowupView {
+  id: number;
+  content: string;
+  next_action_at: string | null;
+  owner_id: number;
+  owner_name: string;
+  status: 'OPEN' | 'DONE';
+  created_at: string;
+  done_at: string | null;
+}
+
+export interface FlowAxis {
+  contract: { type: 'PURCHASE' | 'SALES'; id: number; contract_no: string; title: string; audit_status: string; owner_id: number | null; owner_name: string };
+  flow: null | { id: number; round_no: number; status: string; phase: string; urgent: number; submitter_id: number; submitter_name: string; submitted_at: string; returned_at: string | null; finished_at: string | null };
+  steps: FlowStepView[];
+  history: FlowTaskView[];
+  logs: Array<{ id: number; action: string; operator: string; comment: string | null; payload: any; created_at: string; source: string }>;
+  change_requests: ChangeRequestView[];
+  followups: FollowupView[];
+  current_steps: CurrentStepView[];
+  progress: { done: number; total: number };
+  stuck: { stuck: boolean; reasons: string[] };
+  my_tasks: MyFlowTask[];
+  actions: {
+    can_submit: boolean;
+    can_withdraw: boolean;
+    can_urge: boolean;
+    offline_tasks: Array<{ id: number; step_name: string; handler_name: string }>;
+    can_intervene: boolean;
+    can_revoke: boolean;
+    can_change: boolean;
+    can_terminate: boolean;
+    can_withdraw_request: number | null;
+    intervene_return_targets: Array<{ seq: number; name: string }>;
+  };
+}
+
+export interface FlowPreview {
+  steps: Array<{
+    seq: number; name: string; kind: string; pass_mode: string; time_limit?: number | null; time_unit?: string | null;
+    due_date_field?: string | null; auto_condition?: string | null; auto_condition_param?: string | null;
+    handlers: Array<{ id: number; name: string; on_behalf_of: string | null }>;
+    no_handler: boolean; unconfigured: boolean; auto_pass: string | null;
+  }>;
+  violations: Array<{ field: string; message: string }>;
+  unconfigured: boolean;
+  resume: { seq: number; name: string } | null;
+  audit_status: string;
+}
+
+export interface ContractTrackingRow {
+  contract_type: 'PURCHASE' | 'SALES';
+  contract_id: number;
+  contract_no: string;
+  partner_name: string;
+  project_name: string | null;
+  terminal_customer_name: string | null;
+  total_amount: number | null;
+  audit_status: string;
+  owner_id: number | null;
+  owner_name: string;
+  current_steps: CurrentStepView[];
+  progress: { done: number; total: number };
+  stuck: boolean;
+  stuck_reasons: string[];
+  flow_status: string | null;
+}
+
+export interface MyTaskItem extends FlowTaskView {
+  contract_no: string;
+  contract_title: string;
+  total_amount: number | null;
+  urgent: boolean;
+  submitter_name: string;
+  change_no: string | null;
+  change_kind_label: string | null;
+  stay_work_hours: number;
+}
+
+export interface TrackingBoard {
+  by_handler: Array<{
+    handler_id: number; handler_name: string; contract_count: number; task_count: number; overdue_count: number; max_stay_work_hours: number;
+    tasks: Array<{ task_id: number; contract_type: 'PURCHASE' | 'SALES'; contract_id: number; contract_no: string; step_name: string; sla: SlaState; stay_work_hours: number }>;
+  }>;
+  by_step: Array<{ step_name: string; done_count: number; avg_work_hours: number; overdue_ratio: number }>;
+}
+
+export interface WorkCalendarView {
+  segments: Array<[string, string]>;
+  workdays: number[];
+  utc_offset_minutes: number;
+  daily_work_hours: number;
+  days: Array<{ date: string; is_workday: boolean; remark: string | null }>;
+}

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { approveContractViaFlow } from './helpers/flow';
 
 type BackendModule = typeof import('../backend/server');
 
@@ -112,6 +113,7 @@ describe('Contracts API (E2E)', () => {
       }),
     });
     const inboundSns = [`SN-IT-${randomUUID().slice(0, 6)}-1`, `SN-IT-${randomUUID().slice(0, 6)}-2`];
+    await approveContractViaFlow(apiFetch, 'purchase', purchase.id);
     await apiFetch<{ success: boolean; count: number }>(`/purchase-contracts/${purchase.id}/inbound`, {
       method: 'POST',
       body: JSON.stringify({
@@ -150,6 +152,7 @@ describe('Contracts API (E2E)', () => {
       }),
     });
     const outboundSn = inboundSns[0];
+    await approveContractViaFlow(apiFetch, 'sales', sales.id);
     await apiFetch<{ success: boolean; count: number }>(`/sales-contracts/${sales.id}/outbound`, {
       method: 'POST',
       body: JSON.stringify({

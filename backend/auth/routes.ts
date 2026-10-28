@@ -38,6 +38,7 @@ import { actorId, actorName, currentUser, type AuthUser } from './context';
 import { clearSessionCookie, readSessionToken, setSessionCookie } from './middleware';
 import { generateInitialPassword, hashPassword, hashToken, verifyPassword } from './password';
 import { isAuthOff } from './schema';
+import { transferAllPending, transferOwnerTasks } from '../flow/common';
 import {
   createSession,
   loadAuthUser,
@@ -597,7 +598,7 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
     const now = nowIso();
     db.transaction(() => {
       if (preview.pending_task_count > 0 && data.task_receiver_id) {
-        db.prepare("UPDATE contract_flow_tasks SET handler_id = ? WHERE handler_id = ? AND status = 'PENDING'").run(data.task_receiver_id, id);
+        transferAllPending(db, id, data.task_receiver_id, `人员停用交接：${user.display_name}`);
       }
       if (data.contract_receiver_id) {
         const receiverName = getUserRow(db, data.contract_receiver_id).display_name;
@@ -790,6 +791,8 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
         writeOrgLog(db, `${kind}_CONTRACT`, contractId, 'UPDATE', `合同负责人变更：${oldName || '(空)'} → ${newName}${data.reason ? `，原因：${data.reason}` : ''}`, {
           name: 'owner_id', oldValue: contract.owner_id, newValue: data.owner_id,
         });
+        // 处理人为“合同负责人”的进行中环节一并转给新负责人（S2 需求 17.1）
+        if (contract.owner_id) transferOwnerTasks(db, kind, contractId, contract.owner_id, data.owner_id, `合同负责人移交${data.reason ? `：${data.reason}` : ''}`);
       })();
       res.json({ success: true, owner_id: data.owner_id, owner_name: newName });
     });
