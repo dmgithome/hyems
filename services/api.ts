@@ -46,6 +46,7 @@ import type {
     CurrentUser, Department, Role, UserDetail, UserSummary, UserInput, Delegation, HandoverPreview,
     FlowStepConfig, AutoConditionDef, ContractDateField, WorkCalendarView, FlowContractType, FlowAxis, FlowPreview,
     MyTaskItem, ContractTrackingRow, TrackingBoard,
+    AttachmentItem, PaymentTermDraft, PaymentTermPresets, PaymentTermsView, StockReverseCheck,
 } from '../types';
 import type { PermissionDef } from '../shared/domain/permissions';
 
@@ -612,6 +613,36 @@ export const api = {
     uploadAttachment: (data: { entity_type: string; entity_id: number; kind: string; file_name: string; data_base64: string; remark?: string }) =>
         request('/attachments', json('POST', data)) as Promise<{ id: number; file_name: string; kind: string }>,
     attachmentUrl: (id: number) => `${API_URL}/attachments/${id}/download`,
+    // 附件（S3）：multipart 上传
+    listAttachments: (entityType: string, entityId: number) =>
+        request(`/attachments?entity_type=${entityType}&entity_id=${entityId}`) as Promise<AttachmentItem[]>,
+    uploadAttachmentFile: (data: { entity_type: string; entity_id: number; kind: string; file: Blob; file_name: string; remark?: string }) => {
+        const form = new FormData();
+        form.append('entity_type', data.entity_type);
+        form.append('entity_id', String(data.entity_id));
+        form.append('kind', data.kind);
+        if (data.remark) form.append('remark', data.remark);
+        form.append('file', data.file, data.file_name);
+        return mutate<AttachmentItem>('/attachments', { method: 'POST', body: form }, ['contracts']);
+    },
+    deleteAttachment: (id: number) => mutate<{ success: boolean }>(`/attachments/${id}`, json('DELETE'), ['contracts']),
+    // 款项（S3）
+    getPaymentTermPresets: (type: FlowContractType) => request(`/payment-term-presets/${type}`) as Promise<PaymentTermPresets>,
+    getPaymentTerms: (type: FlowContractType, id: number) => request(`/contracts/${type}/${id}/payment-terms`) as Promise<PaymentTermsView>,
+    savePaymentTerms: (type: FlowContractType, id: number, terms: PaymentTermDraft[]) =>
+        mutate<PaymentTermsView>(`/contracts/${type}/${id}/payment-terms`, json('PUT', { terms }), ['contracts']),
+    // 冲销、红冲、收款确认（S3）
+    reverseFinanceRecord: (kind: 'payments' | 'receipts' | 'invoices', id: number, data: { reason: string; red_invoice_no?: string; date?: string }) =>
+        mutate<{ success: boolean; reversal_id: number }>(`/finance/${kind}/${id}/reverse`, json('POST', data), ['contracts', 'stats']),
+    confirmReceipt: (id: number, action: 'CONFIRM' | 'RETURN', comment?: string) =>
+        mutate<{ success: boolean }>(`/finance/receipts/${id}/confirm`, json('POST', { action, comment }), ['contracts', 'stats']),
+    getReceiptRequiresConfirm: () => request('/system-settings/receipt-requires-confirm') as Promise<{ value: boolean }>,
+    setReceiptRequiresConfirm: (value: boolean) =>
+        mutate<{ value: boolean }>('/system-settings/receipt-requires-confirm', json('PUT', { value }), ['contracts']),
+    // 出入库冲红（S3）
+    getStockReverseCheck: (docId: number) => request(`/stock-documents/${docId}/reverse-check`) as Promise<StockReverseCheck>,
+    reverseStockDocument: (docId: number, data: { serial_numbers?: string[]; reason: string }) =>
+        mutate<{ success: boolean; reversal_doc_no: string; count: number }>(`/stock-documents/${docId}/reverse`, json('POST', data), ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats']),
     transferContractOwner: (type: 'purchase' | 'sales', id: number, owner_id: number, reason?: string) =>
         mutate<{ success: boolean; owner_id: number; owner_name: string }>(
             `/${type}-contracts/${id}/owner`, json('PUT', { owner_id, reason }), ['contracts']

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Modal } from './Modal';
 import { api } from '../services/api';
 import { toast } from 'sonner';
+import { TermSelect } from './finance/PaymentTerms';
 
 interface ReceiptModalProps {
   isOpen: boolean;
@@ -35,6 +36,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     remarks: '',
   });
   const [submitting, setSubmitting] = useState(false);
+  const [termId, setTermId] = useState<number | ''>('');
 
   // 计算剩余应收金额
   const remainingAmount = contractTotal - receivedAmount;
@@ -54,6 +56,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       resetForm();
+      setTermId('');
     }
   }, [isOpen]);
 
@@ -69,10 +72,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
     setSubmitting(true);
     try {
-      await api.createReceiptRecord(contractId, {
+      const result = await api.createReceiptRecord(contractId, {
         ...form,
+        term_id: termId || undefined,
       });
-      toast.success('收款登记成功');
+      if ((result as any)?.confirm_status === 'PENDING') toast.success('收款已登记，待财务确认到账后计入已收');
+      else toast.success('收款登记成功');
       onSuccess();
       onClose();
     } catch (err: any) {
@@ -156,6 +161,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             disabled={submitting}
           />
         </div>
+
+        <TermSelect type={'sales'} contractId={contractId} mode='settle' value={termId} onChange={setTermId} disabled={submitting} />
 
         {/* 备注 */}
         <div>

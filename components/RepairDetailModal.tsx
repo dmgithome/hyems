@@ -4,6 +4,7 @@ import { RepairTicketExtended, RepairCategory, EntityType } from '../types';
 import { api } from '../services/api';
 import { Wrench, FileCheck, HardDrive, Code, UserX, HelpCircle, DollarSign, Package, FileText, Save } from 'lucide-react';
 import { DetailCustomFields } from './DetailCustomFields';
+import { AttachmentPanel } from './AttachmentPanel';
 import { toast } from 'sonner';
 
 // 问题分类选项
@@ -273,6 +274,8 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
           entityType="REPAIR"
           record={activeTicket}
         />
+
+        <AttachmentPanel entityType="REPAIR" entityId={activeTicket.id} title="维修照片与单据" kinds={['SITE_PHOTO', 'SITE_SIGNATURE', 'OTHER']} defaultKind="SITE_PHOTO" />
 
         {/* 维修详情表单 */}
         <div className="space-y-4">

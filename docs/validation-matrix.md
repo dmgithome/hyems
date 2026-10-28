@@ -888,38 +888,58 @@
 
 ---
 
-## 15. 款项、附件与更正（规划中，见 `.kiro/specs/contract-finance-docs`）
+## 15. 款项、附件与更正（见 `.kiro/specs/contract-finance-docs`，代码在 `backend/finance/`、`backend/stock/reversal.ts`、`backend/flow/attachments.ts`）
+
+### `GET /api/payment-term-presets/:type`、`GET /api/contracts/:type/:id/payment-terms`
+- 权限：登录；合同详情需 `{purchase|sales}_contract.view` 且在数据范围内（范围外 404）
+- 派生：计划日期 = 触发日期 + 天数（签订、双方盖章版上传、首次 / 全部入库或出库、验收单上传、质保期满、固定日期）；状态（待触发 / 未到期 / 7 天内到期 / 已逾期 / 部分结清 / 已结清）；已结、已开票按记录读取时分摊（指定款项优先，其余按日期填入序号最小的未满款项，冲销从原款项扣减）
+- 当前状态：`已落地`
 
 ### `PUT /api/contracts/:type/:id/payment-terms`
-- 规则：合同为草稿或被退回；序号唯一；金额 ≥ 0；固定日期触发时日期必填；比例与金额一致；合计 = 合同总额
-- 当前状态：`待补齐`
+- 权限：`{purchase|sales}_contract.edit`
+- 规则：合同为草稿或被退回（否则 409“合同已冻结，请通过变更单修改款项”）；款项名称、触发事件、票款顺序在清单内；金额 > 0；比例 0～100；固定日期触发时日期必填；已有收付款或发票分摊到的款项不能删除（409）
+- 合计 ≠ 合同总额时允许保存并返回 `warnings`；提交审批时强制（400“款项合计 ¥X 与合同总额 ¥Y 不一致”）
+- 已审核合同：变更单请求体带 `terms`，在变更事务内保存；有款项时合计必须等于变更后的总额（预校验即拒绝）；版本差异含 `term_changes`；款项进入 S2 关键内容摘要
+- 当前状态：`已落地`
 
 ### 付款、收款、发票登记（第 3、4 节追加）
-- 规则：可选 `term_id` 属于本合同；本次金额 ≤ 款项未结（未开票）金额；收款按“需财务确认”开关决定确认状态
-- 派生：款项状态；自动环节重新判断；返回 `terms` 与当前环节
-- 当前状态：`待补齐`
+- 规则：可选 `term_id` 属于本合同；本次金额 ≤ 款项未结（未开票）金额（400“超出“X”未结金额 ¥…”）
+- 收款：“收款需财务确认”开关开启且登记人没有 `finance.confirm` 时为 `PENDING`，不计入已收与款项结清、通知有确认权限的人；待确认金额占用合同剩余可收额度
+- 派生：返回 `terms` 与 `current_steps`；自动环节重新判断（含 `TERM_SETTLED`）
+- 退货处理生成的负数收款标记为 `RETURN_DEDUCTION`，不能冲销
+- 当前状态：`已落地`
 
 ### `POST /api/finance/{payments|receipts|invoices}/:id/reverse`
-- 规则：`finance.reverse`；原记录为 `NORMAL` 且未被冲销；原因、日期必填；发票须填红字发票号
-- 派生：等额负数记录；原记录指针；聚合值重算；自动环节重开
-- 当前状态：`待补齐`
+- 权限：`finance.reverse`
+- 规则：原因必填；原记录为 `NORMAL`、金额为正、未被冲销（已冲销 409）、收款已确认（待确认 409）；冲销记录不能再冲（400）；发票须填红字发票号
+- 派生：追加等额负数记录（`REVERSAL`，`reversal_of_id` 指向原记录），原记录写 `reversed_by_id`，原记录不改金额不删除；聚合值按全部记录重算；已完成的付款 / 收款 / 收票环节条件不再满足时重开；事件 `FINANCE_REVERSED` / `INVOICE_RED`
+- 当前状态：`已落地`
 
-### `POST /api/finance/receipts/:id/confirm`
-- 规则：开关开启；记录 `PENDING`；`finance.confirm`
-- 当前状态：`待补齐`
+### `POST /api/finance/receipts/:id/confirm`、`GET|PUT /api/system-settings/receipt-requires-confirm`
+- 权限：确认 `finance.confirm`；开关 `system.config.manage`
+- 规则：记录为 `PENDING`（否则 409）；退回须填原因；退回通知登记人（`RECEIPT_RETURNED`）
+- 派生：确认后计入已收并重新判断自动环节
+- 当前状态：`已落地`
 
-### `POST /api/attachments`、`DELETE /api/attachments/:id`
-- 规则：≤ 20MB；类型按文件头校验；`kind` 在枚举内；删除限上传人且所属合同为草稿
-- 当前状态：`待补齐`
+### `POST /api/attachments`、`GET /api/attachments`、`DELETE /api/attachments/:id`
+- 规则：multipart（字段 `file`，兼容 JSON `data_base64`）；≤ 20MB（413）；类型按文件头识别 PDF、JPG、PNG、WebP、HEIC、DOCX、XLSX（415）；`kind` 在枚举内；所属对象（合同、变更单、流程任务、收付款、发票、库存单据、维修单、设备）对当前用户可见，否则 404
+- 删除：软删除；限上传人或系统管理员（403）；所属合同不是草稿时 409“合同已提交审批，附件只能新增”
+- 派生：双方盖章版、验收单的最早上传日期作为款项触发日期与自动条件 `SIGNED_COPY` 的依据
+- 当前状态：`已落地`
 
-### `POST /api/stock-documents/:id/reverse`
-- 规则：`stock.reverse`；原因必填；序列号属于原单且未被冲；入库冲红时设备须在库且无后续单据；出库冲红时设备为已售且属原合同、无维修 / 退货 / 借出等后续单据、未签收
-- 派生：反向单据与流水；合同明细执行数量回退；设备状态（`REVERSED` / 回 `STOCK`）；时间线；自动环节重开
-- 当前状态：`待补齐`
+### `GET /api/stock-documents/:id/reverse-check`、`POST /api/stock-documents/:id/reverse`
+- 权限：检查 `stock.view`；冲红 `stock.reverse`
+- 规则：只冲采购入库单、销售出库单；原因必填；序列号属于原单且未被冲过（409）；入库冲红时设备须在库且无后续出库、维修、退货、借出；出库冲红时设备为已售且属原合同、出库后无维修 / 退货 / 借出、未签收，否则 409 并提示走退货流程
+- 派生：反向单据（`PIR-` / `SOR-`，`reversal_of_doc_id`）与库存流水（入库冲红负数、出库冲红正数）；合同明细已入库 / 已出库数量回退；设备：入库冲红为 `REVERSED`（已冲红）并解除采购合同，出库冲红回 `STOCK` 并解除销售合同；原单标记已冲红；设备时间线显示冲红；自动环节重开；事件 `STOCK_IN_REVERSED` / `STOCK_OUT_REVERSED`
+- 当前状态：`已落地`
 
 ### 采购入库（第 3 节追加）
-- 规则：序列号已存在且设备为 `REVERSED` 时复用档案并恢复 `STOCK`，其他状态仍拒绝
-- 当前状态：`待补齐`
+- 规则：序列号已存在且设备为 `REVERSED` 时复用原档案（同一设备 id）并恢复 `STOCK`，其他状态仍拒绝
+- 当前状态：`已落地`
+
+### 款项到期提醒（调度，每小时）
+- 规则：合同已审核且流程未终止 / 取消；未结清款项计划日期在 7 天内（`TERM_DUE_SOON`）、当日（`TERM_DUE_TODAY`）、已逾期且当天为周一（`TERM_OVERDUE`）；同一款项同一类提醒一天最多一次
+- 当前状态：`已落地`
 
 ---
 

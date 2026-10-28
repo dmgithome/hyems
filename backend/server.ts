@@ -55,7 +55,10 @@ import {
 } from '../shared/domain/business';
 import { assertExecutable, buildKeyContent } from '../shared/domain/contractFlow';
 import { localDate } from '../shared/domain/workCalendar';
-import { FlowError, initFlowSchema, runFlowSchedulerOnce, setupFlow, startFlowScheduler, type ContractOps } from './flow';
+import { FlowError, FlowViews, initFlowSchema, runFlowSchedulerOnce, setupFlow, startFlowScheduler, type ContractOps } from './flow';
+import { FinanceService, initFinanceSchema, notifyPendingReceipt, receiptConfirmStatus, registerFinanceRoutes, runPaymentTermScheduler } from './finance';
+import { registerStockReversalRoutes } from './stock/reversal';
+import { validateTermsTotal } from '../shared/domain/paymentTerms';
 import { getCompanyTypeLabel } from '../shared/domain/company';
 import {
     actorId,
@@ -279,8 +282,9 @@ const getPurchaseFinancialSummary = (contractId: number) => {
 };
 
 const getSalesFinancialSummary = (contractId: number) => {
+    // 待确认、被退回的收款不计入已收（S3 收款确认）
     const receiptRow = db
-        .prepare('SELECT COALESCE(SUM(amount), 0) as amount FROM receipt_records WHERE contract_id = ?')
+        .prepare("SELECT COALESCE(SUM(amount), 0) as amount FROM receipt_records WHERE contract_id = ? AND COALESCE(confirm_status, 'CONFIRMED') = 'CONFIRMED'")
         .get(contractId) as any;
     const invoiceRow = db
         .prepare("SELECT COALESCE(SUM(amount), 0) as amount FROM invoice_records WHERE contract_id = ? AND contract_type = 'SALES'")
@@ -687,6 +691,7 @@ const getContractSnapshot = (contractType: ContractTypeCode, contractId: number)
 
     return {
         contract: contractSnapshot,
+        terms: financeService.snapshotTerms(contractType, contractId),
         lines: lines.map((line) => ({
             id: Number(line.id),
             contract_id: Number(line.contract_id),
@@ -766,14 +771,34 @@ const computeContractSnapshotDiff = (previousSnapshot: any, currentSnapshot: any
         }
     });
 
+    // 款项变更（S3）：按款项 id 对比
+    const prevTerms = new Map<number, any>((previousSnapshot.terms || []).map((t: any) => [Number(t.id), t]));
+    const nextTerms = new Map<number, any>((currentSnapshot.terms || []).map((t: any) => [Number(t.id), t]));
+    const termAdded: any[] = [];
+    const termRemoved: any[] = [];
+    const termUpdated: any[] = [];
+    nextTerms.forEach((term, id) => {
+        const prev = prevTerms.get(id);
+        if (!prev) return termAdded.push(term);
+        const changes = Object.keys(term)
+            .filter((field) => field !== 'id' && field !== 'seq' && JSON.stringify(normalizeContractSnapshotValue(prev[field])) !== JSON.stringify(normalizeContractSnapshotValue(term[field])))
+            .map((field) => ({ field, before: prev[field] ?? null, after: term[field] ?? null }));
+        if (changes.length) termUpdated.push({ term_id: id, name: term.name, changes });
+    });
+    prevTerms.forEach((term, id) => {
+        if (!nextTerms.has(id)) termRemoved.push(term);
+    });
+    const termCount = termAdded.length + termRemoved.length + termUpdated.length;
+
     return {
-        summary: `合同字段变更 ${contractChanges.length} 项，明细新增 ${added.length} 条、删除 ${removed.length} 条、更新 ${updated.length} 条`,
+        summary: `合同字段变更 ${contractChanges.length} 项，明细新增 ${added.length} 条、删除 ${removed.length} 条、更新 ${updated.length} 条${termCount ? `，款项变更 ${termCount} 笔` : ''}`,
         contract_changes: contractChanges,
         line_changes: {
             added,
             removed,
             updated,
         },
+        term_changes: { added: termAdded, removed: termRemoved, updated: termUpdated },
     };
 };
 
@@ -1725,6 +1750,9 @@ const ensureEnumSeed = () => {
 initSchema();
 initAuthSchema(db);
 initFlowSchema(db);
+initFinanceSchema(db);
+// 款项、分摊（S3）；在合同快照、流程事实、收付款登记中使用
+const financeService = new FinanceService(db);
 ensureEnumSeed();
 
 // --- HELPERS ---
@@ -2902,7 +2930,11 @@ const contractOps: ContractOps = {
             audit_status: getContractAuditStatus(c),
             owner_id: c.owner_id ?? null,
             created_by_id: c.created_by_id ?? null,
-            dates: { delivery_deadline: c.delivery_deadline ?? null, warranty_end_date: c.warranty_end_date ?? null },
+            dates: {
+                delivery_deadline: c.delivery_deadline ?? null,
+                warranty_end_date: c.warranty_end_date ?? null,
+                term_plan_date: financeService.flowFacts(type, id).term_plan_date,
+            },
         };
     },
     validateForSubmit: (type, id) => {
@@ -2911,6 +2943,8 @@ const contractOps: ContractOps = {
         if (lineSummary.line_count <= 0) return [{ field: 'lines', message: '提交审批前必须至少存在一条合同明细' }];
         return [
             ...validateContractAmountExactMatch(lineSummary.goods_amount, contract.total_amount, contract.adjustment_amount || 0),
+            // 有款项计划时：款项合计 = 合同总额（S3 需求 2.5）
+            ...validateTermsTotal(financeService.terms(type, id), Number(contract.total_amount || 0)),
             ...(type === 'PURCHASE'
                 ? validatePurchaseContractAmounts(id, contract.total_amount, contract.adjustment_amount || 0)
                 : validateSalesContractAmounts(id, contract.total_amount, contract.adjustment_amount || 0)),
@@ -2924,12 +2958,14 @@ const contractOps: ContractOps = {
             adjustment_amount: c.adjustment_amount,
             total_amount: c.total_amount,
             lines,
+            terms: financeService.terms(type, id).map((t) => ({ name: t.name_code, amount: t.amount, trigger_event: t.trigger_event, offset_days: t.offset_days })),
         });
     },
     facts: (type, id) => {
         const c = db.prepare(`SELECT * FROM ${getContractTableName(type)} WHERE id = ?`).get(id) as any;
         const lines = getContractLineSummary(type, id);
         const finance: any = type === 'PURCHASE' ? getPurchaseFinancialSummary(id) : getSalesFinancialSummary(id);
+        const termFacts = financeService.flowFacts(type, id);
         return {
             planned_quantity: lines.planned_quantity,
             executed_quantity: lines.executed_quantity,
@@ -2939,6 +2975,8 @@ const contractOps: ContractOps = {
             invoiced_amount: Number(finance.invoiced_amount || 0),
             dates: { delivery_deadline: c?.delivery_deadline ?? null, warranty_end_date: c?.warranty_end_date ?? null },
             today: localDate(Date.now()),
+            signed_copy: termFacts.signed_copy,
+            term_settled: termFacts.term_settled,
         };
     },
     evidenceDocNo: (type, id, condition) => {
@@ -2955,6 +2993,11 @@ const contractOps: ContractOps = {
         if (condition === 'RECEIVED_RATIO') {
             const row = db.prepare(`SELECT id FROM receipt_records WHERE contract_id = ? ORDER BY id DESC LIMIT 1`).get(id) as any;
             return row ? `收款记录 #${row.id}` : null;
+        }
+        if (condition === 'SIGNED_COPY') {
+            const row = db.prepare(`SELECT file_name FROM attachments WHERE kind = 'SIGNED_COPY' AND deleted_at IS NULL AND entity_type = ? AND entity_id = ? ORDER BY id LIMIT 1`)
+                .get(type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', id) as any;
+            return row ? `附件 ${row.file_name}` : null;
         }
         return null;
     },
@@ -3006,6 +3049,30 @@ const contractOps: ContractOps = {
 };
 
 const flowEngine = setupFlow(app, db, contractOps);
+const flowViews = new FlowViews(flowEngine);
+
+registerFinanceRoutes(app, db, financeService, {
+    syncAggregates: (type, id) => { getContractSyncAggregates(type, id); },
+    logFinance: (type, id, action, amount, info) =>
+        logFinancialOperation(type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', id, action as OperationAction, amount, info),
+    recheck: (type, id) => flowEngine.recheckAuto(type, id),
+    currentSteps: (type, id) => flowViews.currentSteps(type, id),
+});
+
+registerStockReversalRoutes(app, db, {
+    generateDocNo,
+    createMovement: (modelId, modelName, warehouse, typeId, typeName, qty, docNo, contractId, contractType, companyId, companyName, terminalId, terminalName) =>
+        createMovement(modelId, modelName, warehouse, typeId, typeName, qty, docNo, contractId, contractType, companyId, companyName, terminalId, terminalName),
+    logOperation: (type, contractId, description) =>
+        createOperationLog(type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', contractId, 'UPDATE', description),
+    recheck: (type, id) => flowEngine.recheckAuto(type, id),
+});
+
+/** 登记收付款、发票后返回的款项与当前环节（S3） */
+const financeResult = (type: ContractTypeCode, id: number) => ({
+    terms: financeService.termsView(type, id),
+    current_steps: flowViews.currentSteps(type, id),
+});
 
 app.get('/api/purchase-contracts', (req, res) => {
     const rows = attachUserNames(scopeFilter('PURCHASE_CONTRACT', db.prepare('SELECT * FROM purchase_contracts ORDER BY id DESC').all() as any[]));
@@ -3829,6 +3896,18 @@ const toFlowError = (error: any): never => {
     throw error;
 };
 
+/** 变更单里的款项计划（S3）：在变更事务内整体保存；有款项时合计必须等于变更后的合同总额 */
+const applyTermsChange = (type: ContractTypeCode, contractId: number, body: Record<string, unknown>, totalAmount: number) => {
+    if (Array.isArray(body.terms)) {
+        financeService.saveTerms(type, contractId, body.terms as any[]);
+        createOperationLog(type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', contractId, 'UPDATE', '变更调整款项计划');
+    }
+    const terms = financeService.terms(type, contractId);
+    if (terms.length === 0) return;
+    const violations = validateTermsTotal(terms, totalAmount);
+    if (violations.length > 0) throw new FlowError(400, violations[0].message, violations);
+};
+
 const applyPurchaseContractChange = (contractId: number, body: Record<string, unknown>, opts: { reason: string; changeRequestId?: number }) => {
     const contract = db.prepare('SELECT * FROM purchase_contracts WHERE id = ?').get(contractId) as any;
     if (!contract) throw new FlowError(404, '采购合同不存在');
@@ -3892,6 +3971,7 @@ const applyPurchaseContractChange = (contractId: number, body: Record<string, un
             }
         });
         createOperationLog('PURCHASE_CONTRACT', contractId, 'UPDATE', `变更生效，原因: ${reason}`);
+        applyTermsChange('PURCHASE', contractId, body, effectiveTotalAmount);
         recordContractVersion('PURCHASE', contractId, 'CHANGE_APPLIED', { reason, changeRequestId: opts.changeRequestId });
     })();
 };
@@ -3966,6 +4046,7 @@ const applySalesContractChange = (contractId: number, body: Record<string, unkno
             }
         });
         createOperationLog('SALES_CONTRACT', contractId, 'UPDATE', `变更生效，原因: ${reason}`);
+        applyTermsChange('SALES', contractId, body, effectiveTotalAmount);
         recordContractVersion('SALES', contractId, 'CHANGE_APPLIED', { reason, changeRequestId: opts.changeRequestId });
     })();
 };
@@ -4537,11 +4618,14 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
 
     // Check duplicates in existing devices
     const placeholders = uniqueSns.map(() => '?').join(',');
-    const existing = db.prepare(`SELECT serial_number FROM devices WHERE serial_number IN (${placeholders})`).all(...uniqueSns) as any[];
-    if (existing.length > 0) {
-        const dupList = existing.map(e => e.serial_number).join(', ');
+    const existing = db.prepare(`SELECT serial_number, status_id FROM devices WHERE serial_number IN (${placeholders})`).all(...uniqueSns) as any[];
+    // 已冲红的设备档案可复用（S3 需求 5.4），其他状态按“SN 已存在”拒绝
+    const blockedExisting = existing.filter(e => e.status_id !== 'REVERSED');
+    if (blockedExisting.length > 0) {
+        const dupList = blockedExisting.map(e => e.serial_number).join(', ');
         return res.status(409).json({ error: `以下 SN 已存在，无法重复入库: ${dupList}` });
     }
+    const reusedSns = new Set(existing.map(e => e.serial_number));
 
     // 校验：不得超过合同明细计划数量（防止执行层超过计划层）
     const remaining = Math.max(0, (contractLine.quantity || 0) - (contractLine.delivered_quantity || 0));
@@ -4630,19 +4714,30 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
 
+        const reuseDevice = db.prepare(`
+            UPDATE devices SET product_model_id = ?, model_name = ?, model_code = ?, status_name = '在库', status_id = 'STOCK',
+                location = ?, install_date = ?, purchase_contract_id = ?, sales_contract_id = NULL, current_company_name = NULL
+            WHERE serial_number = ? AND status_id = 'REVERSED'
+        `);
+
         uniqueSns.forEach(sn => {
-            insertDevice.run(
-                sn,
-                product.id,
-                product.model_name,
-                product.model_code,
-                '在库',
-                'STOCK',
-                warehouse,
-                today,
-                contractId,
-                JSON.stringify({})
-            );
+            if (reusedSns.has(sn)) {
+                // 冲红后重新入库：沿用原设备档案，履历保留
+                reuseDevice.run(product.id, product.model_name, product.model_code, warehouse, today, contractId, sn);
+            } else {
+                insertDevice.run(
+                    sn,
+                    product.id,
+                    product.model_name,
+                    product.model_code,
+                    '在库',
+                    'STOCK',
+                    warehouse,
+                    today,
+                    contractId,
+                    JSON.stringify({})
+                );
+            }
             insSnItem.run(docLineId, sn);
         });
 
@@ -4958,7 +5053,26 @@ app.get('/api/device-history/:sn', (req, res) => {
     const events: any[] = [];
     
     const device = db.prepare('SELECT * FROM devices WHERE serial_number=?').get(sn) as any;
-    if(device) events.push({ date: device.install_date, title: '设备入库', description: `初始入库, 位置: ${device.location}`, type: 'INBOUND' });
+    // 出入库与冲红按单据列出（冲红后重新入库的履历完整保留）
+    const DOC_EVENTS: Record<string, { title: string; type: string }> = {
+        PURCHASE_IN: { title: '采购入库', type: 'INBOUND' },
+        SALES_OUT: { title: '销售出库', type: 'OUTBOUND' },
+        PURCHASE_IN_REVERSAL: { title: '入库冲红', type: 'REVERSAL' },
+        SALES_OUT_REVERSAL: { title: '出库冲红', type: 'REVERSAL' },
+    };
+    const docs = db.prepare(`
+        SELECT s.id, s.doc_no, s.business_type, s.movement_date, s.company_name, s.reversal_reason, l.warehouse
+        FROM stock_document_line_items i
+        JOIN stock_document_lines l ON l.id = i.document_line_id
+        JOIN stock_documents s ON s.id = l.document_id
+        WHERE i.serial_number = ? ORDER BY s.id
+    `).all(sn) as any[];
+    docs.forEach(d => {
+        const meta = DOC_EVENTS[d.business_type] ?? { title: d.business_type, type: 'MOVEMENT' };
+        const parts = [d.doc_no, d.warehouse ? `仓库: ${d.warehouse}` : '', d.company_name || '', d.reversal_reason ? `原因: ${d.reversal_reason}` : ''].filter(Boolean);
+        events.push({ date: d.movement_date, title: meta.title, description: parts.join('，'), type: meta.type, seq: d.id });
+    });
+    if (device && docs.length === 0) events.push({ date: device.install_date, title: '设备入库', description: `初始入库, 位置: ${device.location}`, type: 'INBOUND' });
     
     const repairs = db.prepare('SELECT * FROM repair_tickets WHERE device_sn=?').all(sn) as any[];
     repairs.forEach(r => events.push({ date: r.created_at, title: '维修工单', description: `${r.status_name}: ${r.issue_description}`, type: 'REPAIR' }));
@@ -4969,7 +5083,7 @@ app.get('/api/device-history/:sn', (req, res) => {
     const loans = db.prepare('SELECT * FROM loan_orders WHERE device_sn_list LIKE ?').all(`%${sn}%`) as any[];
     loans.forEach(l => events.push({ date: l.start_date, title: '设备借出', description: `借用方: ${l.borrower_name}`, type: 'LOAN' }));
 
-    res.json(events.sort((a,b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
+    res.json(events.sort((a,b) => (new Date(b.date).getTime() - new Date(a.date).getTime()) || ((b.seq ?? 0) - (a.seq ?? 0))));
 });
 
 // 8. INVENTORY & STATS
@@ -5842,8 +5956,8 @@ app.put('/api/returns/:id/process', (req, res) => {
             db.prepare(`
                 INSERT INTO receipt_records (
                     contract_id, amount, receipt_date, receipt_method, 
-                    remarks, operator, operator_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    remarks, operator, operator_id, created_at, record_kind
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RETURN_DEDUCTION')
             `).run(
                 rma.sales_contract_id,
                 -finalDeduction,  // 负数金额
@@ -7085,7 +7199,7 @@ app.post('/api/purchase-contracts/:id/payments', (req, res) => {
     if (!parsed.success) {
         return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
     }
-    const { amount, payment_date, payment_method, bank_info, remarks } = parsed.data as any;
+    const { amount, payment_date, payment_method, bank_info, remarks, term_id } = parsed.data as any;
     const financialSummary = getPurchaseFinancialSummary(contractId);
     const remainingAmount = Math.max(0, Number(contract.total_amount || 0) - Number(financialSummary.paid_amount || 0));
     const amountViolations = validateAmountNotExceedLimit(amount, remainingAmount, {
@@ -7096,13 +7210,20 @@ app.post('/api/purchase-contracts/:id/payments', (req, res) => {
     if (amountViolations.length > 0) {
         return res.status(400).json({ error: amountViolations[0].message, details: amountViolations });
     }
+    if (term_id) {
+        try {
+            financeService.assertWithinTerm('PURCHASE', contractId, Number(term_id), amount, 'settle');
+        } catch (e: any) {
+            return res.status(e.status || 400).json({ error: e.message });
+        }
+    }
     
     const tx = db.transaction(() => {
         // Insert payment record
         const info = db.prepare(`
-            INSERT INTO payment_records (contract_id, amount, payment_date, payment_method, bank_info, remarks, operator, operator_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        `).run(contractId, amount, payment_date, payment_method || null, bank_info || null, remarks || null, actorName(), actorId());
+            INSERT INTO payment_records (contract_id, amount, payment_date, payment_method, bank_info, remarks, operator, operator_id, created_at, term_id, record_kind)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, 'NORMAL')
+        `).run(contractId, amount, payment_date, payment_method || null, bank_info || null, remarks || null, actorName(), actorId(), term_id ? Number(term_id) : null);
         
         const aggregates = syncPurchaseContractAggregates(contractId)!;
         
@@ -7125,7 +7246,8 @@ app.post('/api/purchase-contracts/:id/payments', (req, res) => {
         res.json({ 
             id: result.id, 
             paid_amount: result.newPaidAmount,
-            payment_status: result.paymentStatus
+            payment_status: result.paymentStatus,
+            ...financeResult('PURCHASE', contractId),
         });
     } catch (e: any) {
         console.error('付款记录创建失败', e);
@@ -7162,9 +7284,11 @@ app.post('/api/sales-contracts/:id/receipts', (req, res) => {
     if (!parsed.success) {
         return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
     }
-    const { amount, receipt_date, receipt_method, bank_info, remarks } = parsed.data as any;
+    const { amount, receipt_date, receipt_method, bank_info, remarks, term_id } = parsed.data as any;
     const financialSummary = getSalesFinancialSummary(contractId);
-    const remainingAmount = Math.max(0, Number(contract.total_amount || 0) - Number(financialSummary.received_amount || 0));
+    // 待确认的收款也占用剩余额度，避免重复登记
+    const pendingReceipts = Number((db.prepare("SELECT COALESCE(SUM(amount), 0) AS a FROM receipt_records WHERE contract_id = ? AND confirm_status = 'PENDING'").get(contractId) as any).a || 0);
+    const remainingAmount = Math.max(0, Number(contract.total_amount || 0) - Number(financialSummary.received_amount || 0) - pendingReceipts);
     const amountViolations = validateAmountNotExceedLimit(amount, remainingAmount, {
         field: 'amount',
         label: '收款金额',
@@ -7173,13 +7297,22 @@ app.post('/api/sales-contracts/:id/receipts', (req, res) => {
     if (amountViolations.length > 0) {
         return res.status(400).json({ error: amountViolations[0].message, details: amountViolations });
     }
+    if (term_id) {
+        try {
+            financeService.assertWithinTerm('SALES', contractId, Number(term_id), amount, 'settle');
+        } catch (e: any) {
+            return res.status(e.status || 400).json({ error: e.message });
+        }
+    }
+    const confirmStatus = receiptConfirmStatus(db);
     
     const tx = db.transaction(() => {
         // Insert receipt record
         const info = db.prepare(`
-            INSERT INTO receipt_records (contract_id, amount, receipt_date, receipt_method, bank_info, remarks, operator, operator_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        `).run(contractId, amount, receipt_date, receipt_method || null, bank_info || null, remarks || null, actorName(), actorId());
+            INSERT INTO receipt_records (contract_id, amount, receipt_date, receipt_method, bank_info, remarks, operator, operator_id, created_at, term_id, record_kind, confirm_status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, 'NORMAL', ?)
+        `).run(contractId, amount, receipt_date, receipt_method || null, bank_info || null, remarks || null, actorName(), actorId(), term_id ? Number(term_id) : null, confirmStatus);
+        if (confirmStatus === 'PENDING') notifyPendingReceipt(db, contract, Number(info.lastInsertRowid), amount);
         
         const aggregates = syncSalesContractAggregates(contractId)!;
         
@@ -7190,7 +7323,7 @@ app.post('/api/sales-contracts/:id/receipts', (req, res) => {
             contractId,
             'RECEIPT',
             amount,
-            `收款方式: ${receiptMethodLabel}，收款日期: ${receipt_date}`
+            `收款方式: ${receiptMethodLabel}，收款日期: ${receipt_date}${confirmStatus === 'PENDING' ? '（待财务确认）' : ''}`
         );
         
         return { id: info.lastInsertRowid, newReceivedAmount: aggregates.received_amount, receiptStatus: aggregates.receive_progress_id };
@@ -7202,7 +7335,9 @@ app.post('/api/sales-contracts/:id/receipts', (req, res) => {
         res.json({ 
             id: result.id, 
             received_amount: result.newReceivedAmount,
-            receipt_status: result.receiptStatus
+            receipt_status: result.receiptStatus,
+            confirm_status: confirmStatus,
+            ...financeResult('SALES', contractId),
         });
     } catch (e: any) {
         console.error('收款记录创建失败', e);
@@ -7240,7 +7375,7 @@ app.post('/api/contracts/:id/invoices', (req, res) => {
     if (!parsed.success) {
         return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
     }
-    const { contract_type, invoice_no, amount, invoice_date, invoice_type, remarks } = parsed.data as any;
+    const { contract_type, invoice_no, amount, invoice_date, invoice_type, remarks, term_id } = parsed.data as any;
     
     // Verify contract exists
     const tableName = contract_type === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts';
@@ -7263,6 +7398,14 @@ app.post('/api/contracts/:id/invoices', (req, res) => {
         return res.status(400).json({ error: amountViolations[0].message, details: amountViolations });
     }
     
+    if (term_id) {
+        try {
+            financeService.assertWithinTerm(contract_type as ContractTypeCode, contractId, Number(term_id), amount, 'invoice');
+        } catch (e: any) {
+            return res.status(e.status || 400).json({ error: e.message });
+        }
+    }
+
     // Check for duplicate invoice number
     const existingInvoice = db.prepare('SELECT id FROM invoice_records WHERE invoice_no = ?').get(invoice_no);
     if (existingInvoice) {
@@ -7272,9 +7415,9 @@ app.post('/api/contracts/:id/invoices', (req, res) => {
     const tx = db.transaction(() => {
         // Insert invoice record
         const info = db.prepare(`
-            INSERT INTO invoice_records (contract_id, contract_type, invoice_no, amount, invoice_date, invoice_type, remarks, operator, operator_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        `).run(contractId, contract_type, invoice_no, amount, invoice_date, invoice_type || null, remarks || null, actorName(), actorId());
+            INSERT INTO invoice_records (contract_id, contract_type, invoice_no, amount, invoice_date, invoice_type, remarks, operator, operator_id, created_at, term_id, record_kind)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, 'NORMAL')
+        `).run(contractId, contract_type, invoice_no, amount, invoice_date, invoice_type || null, remarks || null, actorName(), actorId(), term_id ? Number(term_id) : null);
         
         const aggregates = contract_type === 'PURCHASE'
             ? syncPurchaseContractAggregates(contractId)!
@@ -7308,7 +7451,8 @@ app.post('/api/contracts/:id/invoices', (req, res) => {
         res.json({ 
             id: result.id, 
             invoiced_amount: result.newInvoicedAmount,
-            invoice_status: result.invoiceStatus
+            invoice_status: result.invoiceStatus,
+            ...financeResult(contract_type as ContractTypeCode, contractId),
         });
     } catch (e: any) {
         console.error('发票记录创建失败', e);
@@ -7737,6 +7881,8 @@ let stopFlowScheduler: (() => void) | null = null;
 
 /** 供测试按指定时间跑一次合同流程调度 */
 export const runFlowScheduler = (now?: Date) => runFlowSchedulerOnce(flowEngine, now);
+/** 供测试按指定时间跑一次款项到期提醒 */
+export const runFinanceScheduler = (now?: Date) => runPaymentTermScheduler(db, financeService, now);
 
 /** 供测试检查路由权限表覆盖全部接口 */
 export { app };
@@ -7744,7 +7890,22 @@ export { app };
 export const startServer = (port: number = PORT) => {
     if (server) return server;
     startAuthJobs(db);
-    stopFlowScheduler = startFlowScheduler(flowEngine);
+    const stopFlow = startFlowScheduler(flowEngine);
+    // 款项到期提醒：每小时检查一次，同一款项同一类提醒一天最多一次
+    const runTerms = () => {
+        try {
+            runPaymentTermScheduler(db, financeService);
+        } catch (e) {
+            console.error('款项到期提醒失败', e);
+        }
+    };
+    const termTimer = setInterval(runTerms, 60 * 60 * 1000);
+    termTimer.unref?.();
+    runTerms();
+    stopFlowScheduler = () => {
+        stopFlow();
+        clearInterval(termTimer);
+    };
     server = app.listen(port, () => {
         const actualPort = (server?.address() as any)?.port ?? port;
         console.log(`EMS Backend running on http://localhost:${actualPort}`);

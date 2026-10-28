@@ -3,7 +3,9 @@ import { toast } from 'sonner';
 import { api, generateCode } from '../services/api';
 import { PurchaseContract, PurchaseContractLine, StockDocument } from '../types';
 import { Modal } from './Modal';
-import { ArrowDownToLine, ChevronDown, ChevronRight, FileText, Search } from 'lucide-react';
+import { ArrowDownToLine, ChevronDown, ChevronRight, FileText, Search, Undo2 } from 'lucide-react';
+import { useCan } from '../store/useStore';
+import { StockReversalModal } from './finance/StockReversalModal';
 import { EnumSelect } from './EnumSelect';
 
 type CreateStep = 'SELECT_CONTRACT' | 'SELECT_LINE' | 'FILL_SN';
@@ -11,6 +13,8 @@ type CreateStep = 'SELECT_CONTRACT' | 'SELECT_LINE' | 'FILL_SN';
 export const PurchaseInboundList: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [docs, setDocs] = useState<StockDocument[]>([]);
+  const [reversingDocId, setReversingDocId] = useState<number | null>(null);
+  const canReverse = useCan('stock.reverse');
   const [contracts, setContracts] = useState<PurchaseContract[]>([]);
 
   const [search, setSearch] = useState('');
@@ -32,11 +36,13 @@ export const PurchaseInboundList: React.FC = () => {
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [docList, contractList] = await Promise.all([
+      const [normalDocs, reversalDocs, contractList] = await Promise.all([
         api.getStockDocumentsByFilters({ direction: 'IN', businessType: 'PURCHASE_IN' }),
+        api.getStockDocumentsByFilters({ businessType: 'PURCHASE_IN_REVERSAL' }),
         api.getPurchaseContracts(),
       ]);
-      setDocs(docList);
+      // 冲红单与原单一起按时间倒序显示
+      setDocs([...normalDocs, ...reversalDocs].sort((a, b) => b.id - a.id));
       setContracts(contractList);
     } catch (err: any) {
       toast.error(err?.message || '加载采购入库数据失败');
@@ -233,12 +239,16 @@ export const PurchaseInboundList: React.FC = () => {
                     const c = doc.contract_id ? contractMap[doc.contract_id] : undefined;
                     return (
                   <tr>
-                    <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{doc.doc_no}</td>
+                    <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{doc.doc_no}
+                        {doc.reversal_of_doc_id ? <span className="ew-pill ew-pill-danger ml-2">冲红单</span> : null}
+                        {doc.reversed ? <span className="ew-pill ew-pill-neutral ml-2">已冲红</span> : null}
+                        {doc.reversal_reason ? <div className="mt-1 text-xs text-[var(--ew-text-muted)]">原因：{doc.reversal_reason}</div> : null}
+                      </td>
                     <td className="px-6 py-4 text-[var(--ew-text-secondary)] font-mono text-xs">{c?.contract_no || '-'}</td>
                     <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{c?.supplier_name || '-'}</td>
                     <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{doc.movement_date}</td>
                     <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{doc.warehouse || '-'}</td>
-                    <td className="px-6 py-4 text-right font-mono font-bold text-[var(--ew-primary)]">+{doc.total_quantity ?? '-'}</td>
+                    <td className="px-6 py-4 text-right font-mono font-bold" style={{ color: doc.reversal_of_doc_id ? 'var(--ew-error)' : 'var(--ew-primary)' }}>{doc.reversal_of_doc_id ? '-' : '+'}{doc.total_quantity ?? '-'}</td>
                     <td className="px-6 py-4">
                       <button
                         onClick={() => toggleDocDetail(doc.id)}
@@ -247,6 +257,11 @@ export const PurchaseInboundList: React.FC = () => {
                         {expandedDocIds.has(doc.id) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                         明细
                       </button>
+                      {canReverse && !doc.reversal_of_doc_id && (
+                        <button onClick={() => setReversingDocId(doc.id)} className="ew-btn-outline ew-btn-sm text-xs ml-2">
+                          <Undo2 size={14} />冲红
+                        </button>
+                      )}
                     </td>
                   </tr>
 
@@ -413,6 +428,14 @@ export const PurchaseInboundList: React.FC = () => {
           </div>
         </div>
       </Modal>
+      <StockReversalModal
+        docId={reversingDocId}
+        onClose={() => setReversingDocId(null)}
+        onDone={() => {
+          setDocDetailsMap({});
+          void loadData();
+        }}
+      />
     </div>
   );
 };

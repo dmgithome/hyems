@@ -98,6 +98,19 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'POST', path: '/api/attachments', permission: 'LOGIN' },
   { method: 'GET', path: '/api/attachments', permission: 'LOGIN' },
   { method: 'GET', path: '/api/attachments/:id/download', permission: 'LOGIN' },
+  // 删除：上传人或管理员，且所属合同仍是草稿（在接口内判断）
+  { method: 'DELETE', path: '/api/attachments/:id', permission: 'LOGIN' },
+
+  // 款项计划、冲销红冲、收款确认、出入库冲红（S3）
+  { method: 'GET', path: '/api/payment-term-presets/:type', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/contracts/:type/:id/payment-terms', permission: (_req, p) => `${contractPermPrefix(p.type)}.view` },
+  { method: 'PUT', path: '/api/contracts/:type/:id/payment-terms', permission: (_req, p) => `${contractPermPrefix(p.type)}.edit` },
+  { method: 'POST', path: '/api/finance/:kind/:id/reverse', permission: 'finance.reverse' },
+  { method: 'POST', path: '/api/finance/receipts/:id/confirm', permission: 'finance.confirm' },
+  { method: 'GET', path: '/api/system-settings/receipt-requires-confirm', permission: 'LOGIN' },
+  { method: 'PUT', path: '/api/system-settings/receipt-requires-confirm', permission: 'system.config.manage' },
+  { method: 'GET', path: '/api/stock-documents/:id/reverse-check', permission: 'stock.view' },
+  { method: 'POST', path: '/api/stock-documents/:id/reverse', permission: 'stock.reverse' },
 
   // 合作伙伴（列表供各业务下拉选择，登录即可读）
   { method: 'GET', path: '/api/companies', permission: 'LOGIN' },

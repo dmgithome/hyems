@@ -3,13 +3,17 @@ import { toast } from 'sonner';
 import { api, generateCode } from '../services/api';
 import { Device, SalesContract, SalesContractLine, StockDocument } from '../types';
 import { Modal } from './Modal';
-import { ArrowUpFromLine, ChevronDown, ChevronRight, FileText, Search, Wand2 } from 'lucide-react';
+import { ArrowUpFromLine, ChevronDown, ChevronRight, FileText, Search, Wand2, Undo2 } from 'lucide-react';
+import { useCan } from '../store/useStore';
+import { StockReversalModal } from './finance/StockReversalModal';
 
 type CreateStep = 'SELECT_CONTRACT' | 'SELECT_LINE' | 'SELECT_DEVICES';
 
 export const SalesOutboundList: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [docs, setDocs] = useState<StockDocument[]>([]);
+  const [reversingDocId, setReversingDocId] = useState<number | null>(null);
+  const canReverse = useCan('stock.reverse');
   const [contracts, setContracts] = useState<SalesContract[]>([]);
 
   const [search, setSearch] = useState('');
@@ -33,11 +37,13 @@ export const SalesOutboundList: React.FC = () => {
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [docList, contractList] = await Promise.all([
+      const [normalDocs, reversalDocs, contractList] = await Promise.all([
         api.getStockDocumentsByFilters({ direction: 'OUT', businessType: 'SALES_OUT' }),
+        api.getStockDocumentsByFilters({ businessType: 'SALES_OUT_REVERSAL' }),
         api.getSalesContracts(),
       ]);
-      setDocs(docList);
+      // 冲红单与原单一起按时间倒序显示
+      setDocs([...normalDocs, ...reversalDocs].sort((a, b) => b.id - a.id));
       setContracts(contractList);
     } catch (err: any) {
       toast.error(err?.message || '加载销售出库数据失败');
@@ -257,11 +263,15 @@ export const SalesOutboundList: React.FC = () => {
                 return (
                   <React.Fragment key={doc.id}>
                     <tr>
-                      <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{doc.doc_no}</td>
+                      <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{doc.doc_no}
+                          {doc.reversal_of_doc_id ? <span className="ew-pill ew-pill-danger ml-2">冲红单</span> : null}
+                          {doc.reversed ? <span className="ew-pill ew-pill-neutral ml-2">已冲红</span> : null}
+                          {doc.reversal_reason ? <div className="mt-1 text-xs text-[var(--ew-text-muted)]">原因：{doc.reversal_reason}</div> : null}
+                        </td>
                       <td className="px-6 py-4 text-[var(--ew-text-secondary)] font-mono text-xs">{c?.contract_no || '-'}</td>
                       <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{c?.sign_company_name || '-'}</td>
                       <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{doc.movement_date}</td>
-                      <td className="px-6 py-4 text-right font-mono font-bold text-[var(--ew-tertiary)]">-{doc.total_quantity ?? '-'}</td>
+                      <td className="px-6 py-4 text-right font-mono font-bold" style={{ color: doc.reversal_of_doc_id ? 'var(--ew-primary)' : 'var(--ew-tertiary)' }}>{doc.reversal_of_doc_id ? '+' : '-'}{doc.total_quantity ?? '-'}</td>
                       <td className="px-6 py-4">
                         <button
                           onClick={() => toggleDocDetail(doc.id)}
@@ -270,6 +280,11 @@ export const SalesOutboundList: React.FC = () => {
                           {expandedDocIds.has(doc.id) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                           明细
                         </button>
+                        {canReverse && !doc.reversal_of_doc_id && (
+                          <button onClick={() => setReversingDocId(doc.id)} className="ew-btn-outline ew-btn-sm text-xs ml-2">
+                            <Undo2 size={14} />冲红
+                          </button>
+                        )}
                       </td>
                     </tr>
 
@@ -489,6 +504,14 @@ export const SalesOutboundList: React.FC = () => {
           </div>
         </div>
       </Modal>
+      <StockReversalModal
+        docId={reversingDocId}
+        onClose={() => setReversingDocId(null)}
+        onDone={() => {
+          setDocDetailsMap({});
+          void loadData();
+        }}
+      />
     </div>
   );
 };

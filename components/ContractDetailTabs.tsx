@@ -20,11 +20,14 @@ import { ContractLinesTable } from './ContractLinesTable';
 import { FinancialRecordsPanel } from './FinancialRecordsPanel';
 import { OperationLogsPanel } from './OperationLogsPanel';
 import { DetailCustomFields } from './DetailCustomFields';
-import { FileText, Package, CreditCard, History, ClipboardList, ChevronDown, ChevronRight, Route } from 'lucide-react';
+import { FileText, Package, CreditCard, History, ClipboardList, ChevronDown, ChevronRight, Route, CalendarClock, Paperclip, Undo2 } from 'lucide-react';
 import { FlowPanel } from './flow/FlowPanel';
-import { useCanViewAmounts } from '../store/useStore';
+import { useCan, useCanViewAmounts } from '../store/useStore';
+import { AttachmentPanel } from './AttachmentPanel';
+import { PaymentTermsPanel } from './finance/PaymentTerms';
+import { DOC_TYPE_LABELS, REVERSIBLE_DOC_TYPES, StockReversalModal } from './finance/StockReversalModal';
 
-type TabKey = 'flow' | 'basic' | 'lines' | 'financial' | 'docs' | 'versions' | 'logs';
+type TabKey = 'flow' | 'basic' | 'lines' | 'terms' | 'financial' | 'docs' | 'attachments' | 'versions' | 'logs';
 
 interface ContractDetailTabsProps {
   contract: PurchaseContract | SalesContract;
@@ -51,6 +54,8 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
   const [returnOrders, setReturnOrders] = useState<ReturnOrder[]>([]);
   const [returnOrdersLoading, setReturnOrdersLoading] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [reversingDocId, setReversingDocId] = useState<number | null>(null);
+  const canReverseStock = useCan('stock.reverse');
 
   const loadLines = async () => {
     try {
@@ -177,9 +182,13 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
     { key: 'flow', label: '流程', icon: <Route size={16} /> },
     { key: 'basic', label: '基本信息', icon: <FileText size={16} /> },
     { key: 'lines', label: '合同明细', icon: <Package size={16} /> },
-    // 无金额权限时不显示财务记录（后端同样置空金额）
-    ...(canViewAmounts ? [{ key: 'financial' as TabKey, label: '财务记录', icon: <CreditCard size={16} /> }] : []),
+    // 无金额权限时不显示款项与财务记录（后端同样置空金额）
+    ...(canViewAmounts ? [
+      { key: 'terms' as TabKey, label: '款项', icon: <CalendarClock size={16} /> },
+      { key: 'financial' as TabKey, label: '财务记录', icon: <CreditCard size={16} /> },
+    ] : []),
     { key: 'docs', label: '出入库单据', icon: <ClipboardList size={16} /> },
+    { key: 'attachments', label: '附件', icon: <Paperclip size={16} /> },
     { key: 'versions', label: '版本历史', icon: <History size={16} /> },
     { key: 'logs', label: '操作日志', icon: <History size={16} /> },
   ];
@@ -205,6 +214,18 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
 
             {activeTab === 'lines' && (
               <ContractLinesTable contractId={contract.id} type={type} lines={lines as any} auditStatus={contract.audit_status} onRefresh={handleRefresh} />
+            )}
+
+            {activeTab === 'terms' && <PaymentTermsPanel type={type} contractId={contract.id} />}
+
+            {activeTab === 'attachments' && (
+              <AttachmentPanel
+                entityType={type === 'purchase' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT'}
+                entityId={contract.id}
+                title="合同附件"
+                hint={(contract.audit_status || 'DRAFT') === 'DRAFT' ? '草稿阶段可删除自己上传的附件；提交审批后附件只能新增。' : '合同已提交审批，附件只能新增。'}
+                onChanged={onUpdate}
+              />
             )}
 
             {activeTab === 'financial' && (
@@ -298,8 +319,15 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
                       <div key={doc.id} className="ew-card p-4" style={{ background: 'var(--ew-surface-low)' }}>
                         <div className="flex items-center justify-between gap-4">
                           <div className="space-y-1">
-                            <div className="font-mono" style={{ color: 'var(--ew-text-primary)' }}>{doc.doc_no}</div>
-                            <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>{doc.direction === 'IN' ? '入库单' : '出库单'} · {doc.business_type} · {doc.warehouse || '多仓位/未指定'}</div>
+                            <div className="flex items-center gap-2 font-mono" style={{ color: 'var(--ew-text-primary)' }}>
+                              {doc.doc_no}
+                              {doc.reversal_of_doc_id && <span className="ew-pill ew-pill-danger">冲红单</span>}
+                              {!!doc.reversed && <span className="ew-pill ew-pill-neutral">已冲红</span>}
+                            </div>
+                            <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+                              {doc.direction === 'IN' ? '入库单' : '出库单'} · {DOC_TYPE_LABELS[doc.business_type || ''] || doc.business_type} · {doc.warehouse || '多仓位/未指定'}
+                              {doc.reversal_reason ? ` · 原因：${doc.reversal_reason}` : ''}
+                            </div>
                           </div>
                           <div className="flex items-center gap-3">
                             <div className="text-right text-xs" style={{ color: 'var(--ew-text-muted)' }}>
@@ -309,6 +337,11 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
                             <button type="button" onClick={() => toggleDocDetail(doc.id)} className="ew-btn-outline ew-btn-sm text-xs">
                               {expandedDocIds.has(doc.id) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}明细
                             </button>
+                            {canReverseStock && REVERSIBLE_DOC_TYPES.includes(doc.business_type || '') && (
+                              <button type="button" onClick={() => setReversingDocId(doc.id)} className="ew-btn-outline ew-btn-sm text-xs">
+                                <Undo2 size={14} />冲红
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -339,6 +372,15 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
                 )}
               </div>
             )}
+
+            <StockReversalModal
+              docId={reversingDocId}
+              onClose={() => setReversingDocId(null)}
+              onDone={() => {
+                setDocDetailsMap({});
+                void handleRefresh();
+              }}
+            />
 
             {activeTab === 'versions' && <VersionHistoryPanel versions={versions} />}
             {activeTab === 'logs' && <OperationLogsPanel logs={logs} />}
@@ -393,6 +435,8 @@ const VersionHistoryPanel: React.FC<{ versions: ContractVersion[] }> = ({ versio
       {versions.map((version) => {
         const contractChanges = version.diff?.contract_changes || [];
         const lineChanges = version.diff?.line_changes;
+        const termChanges = version.diff?.term_changes;
+        const termCount = (termChanges?.added?.length || 0) + (termChanges?.removed?.length || 0) + (termChanges?.updated?.length || 0);
         return (
           <div key={version.id} className="ew-card">
             <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
@@ -458,6 +502,28 @@ const VersionHistoryPanel: React.FC<{ versions: ContractVersion[] }> = ({ versio
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+
+            {termCount > 0 && termChanges && (
+              <div className="mt-4 space-y-2">
+                <div className="text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>款项变更</div>
+                {(termChanges.added || []).map((t, index) => (
+                  <div key={`term-added-${t.id || index}`} className="rounded-[1rem] border px-3 py-2 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-primary)' }}>
+                    新增 {t.name} · ¥{Number(t.amount || 0).toLocaleString()}
+                  </div>
+                ))}
+                {(termChanges.removed || []).map((t, index) => (
+                  <div key={`term-removed-${t.id || index}`} className="rounded-[1rem] border px-3 py-2 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-error)' }}>
+                    删除 {t.name} · ¥{Number(t.amount || 0).toLocaleString()}
+                  </div>
+                ))}
+                {(termChanges.updated || []).map((t) => (
+                  <div key={`term-updated-${t.term_id}`} className="rounded-[1rem] border p-3" style={{ borderColor: 'var(--ew-outline-soft)' }}>
+                    <div className="mb-2 text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>{t.name || `款项#${t.term_id}`}</div>
+                    <ChangeList items={t.changes || []} />
+                  </div>
+                ))}
               </div>
             )}
           </div>

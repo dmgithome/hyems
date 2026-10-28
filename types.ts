@@ -5,6 +5,7 @@ import {
   calculateReceiptStatus as calculateSharedReceiptStatus,
   calculateSuggestedDeduction as calculateSharedSuggestedDeduction,
 } from './shared/domain/business';
+import type { TriggerEvent as TermTriggerEvent, InvoiceRule as TermInvoiceRule, TermStatus as TermStatusCode } from './shared/domain/paymentTerms';
 
 // Enum Types
 export enum StockMovementType {
@@ -306,6 +307,10 @@ export interface StockDocument {
   movement_date: string;
   total_quantity?: number;
   remarks?: string;
+  /** S3：冲红 */
+  reversal_of_doc_id?: number | null;
+  reversed?: number;
+  reversal_reason?: string | null;
 }
 
 // 单据行（执行层，绑定合同明细行）
@@ -655,6 +660,13 @@ export interface PaymentRecord {
   remarks?: string;
   operator: string;
   created_at: string;
+  /** S3：分摊款项、冲销 */
+  term_id?: number | null;
+  record_kind?: 'NORMAL' | 'REVERSAL' | 'RETURN_DEDUCTION';
+  reversal_of_id?: number | null;
+  reversed_by_id?: number | null;
+  reversal_reason?: string | null;
+  reversed_at?: string | null;
 }
 
 // 收款记录
@@ -668,6 +680,17 @@ export interface ReceiptRecord {
   remarks?: string;
   operator: string;
   created_at: string;
+  /** S3：分摊款项、冲销 */
+  term_id?: number | null;
+  record_kind?: 'NORMAL' | 'REVERSAL' | 'RETURN_DEDUCTION';
+  reversal_of_id?: number | null;
+  reversed_by_id?: number | null;
+  reversal_reason?: string | null;
+  reversed_at?: string | null;
+  confirm_status?: 'CONFIRMED' | 'PENDING' | 'RETURNED';
+  confirmed_by?: number | null;
+  confirmed_at?: string | null;
+  confirm_comment?: string | null;
 }
 
 // 发票记录
@@ -682,6 +705,14 @@ export interface InvoiceRecord {
   remarks?: string;
   operator: string;
   created_at: string;
+  /** S3：分摊款项、冲销 */
+  term_id?: number | null;
+  record_kind?: 'NORMAL' | 'REVERSAL' | 'RETURN_DEDUCTION';
+  reversal_of_id?: number | null;
+  reversed_by_id?: number | null;
+  reversal_reason?: string | null;
+  reversed_at?: string | null;
+  red_invoice_no?: string | null;
 }
 
 // 操作日志
@@ -717,6 +748,12 @@ export interface ContractVersionDiff {
     added?: Array<Record<string, any>>;
     removed?: Array<Record<string, any>>;
     updated?: ContractVersionLineUpdate[];
+  };
+  /** S3：款项变化 */
+  term_changes?: {
+    added?: Array<Record<string, any>>;
+    removed?: Array<Record<string, any>>;
+    updated?: Array<{ term_id: number; name?: string; changes: ContractVersionDiffChange[] }>;
   };
 }
 
@@ -2404,4 +2441,75 @@ export interface WorkCalendarView {
   utc_offset_minutes: number;
   daily_work_hours: number;
   days: Array<{ date: string; is_workday: boolean; remark: string | null }>;
+}
+
+// --------------------------------------------
+// S3：附件、款项、冲红
+// --------------------------------------------
+export interface AttachmentItem {
+  id: number;
+  entity_type: string;
+  entity_id: number;
+  kind: string;
+  kind_label: string;
+  file_name: string;
+  mime: string;
+  size: number;
+  remark: string | null;
+  uploaded_by: number;
+  uploaded_by_name: string | null;
+  uploaded_at: string;
+  source: 'PC' | 'MOBILE';
+}
+
+export type { TermTriggerEvent, TermInvoiceRule, TermStatusCode };
+
+export interface PaymentTermDraft {
+  id?: number;
+  name_code: string;
+  name: string;
+  ratio?: number | null;
+  amount: number;
+  trigger_event: TermTriggerEvent;
+  offset_days: number;
+  fixed_date?: string | null;
+  invoice_rule: TermInvoiceRule;
+  remarks?: string | null;
+}
+
+export interface PaymentTermView extends PaymentTermDraft {
+  id: number;
+  seq: number;
+  trigger_date: string | null;
+  plan_date: string | null;
+  status: TermStatusCode;
+  settled_amount: number;
+  unsettled_amount: number;
+  invoiced_amount: number;
+  uninvoiced_amount: number;
+}
+
+export interface PaymentTermsView {
+  terms: PaymentTermView[];
+  has_terms: boolean;
+  total_amount: number;
+  terms_total: number;
+  total_matches: boolean;
+  unallocated_settled: number;
+  unallocated_invoiced: number;
+  warnings?: string[];
+}
+
+export interface PaymentTermPresets {
+  presets: Array<{ label: string; terms: Array<Omit<PaymentTermDraft, 'amount'> & { ratio: number }> }>;
+  names: Array<{ code: string; label: string }>;
+  triggers: Array<{ code: TermTriggerEvent; label: string }>;
+  invoice_rules: Array<{ code: TermInvoiceRule; label: string }>;
+}
+
+export interface StockReverseCheck {
+  document: StockDocument;
+  direction: 'IN' | 'OUT';
+  can_reverse: boolean;
+  items: Array<{ serial_number: string; product_name: string; reversed_at: string | null; device_status: string; downstream: string[]; eligible: boolean; reason: string | null }>;
 }

@@ -4,6 +4,7 @@
 // --------------------------------------------
 import { resolveActingHandler, type DelegationLike, type RuleViolation } from './org';
 import type { SlaState, TimeUnit } from './workCalendar';
+import { TERM_NAMES } from './paymentTerms';
 
 export type ContractKind = 'PURCHASE' | 'SALES';
 export type FlowStepKind = 'APPROVE' | 'HANDLE' | 'AUTO';
@@ -60,7 +61,7 @@ export interface ContractDateField {
 export const CONTRACT_DATE_FIELDS: ContractDateField[] = [
   { code: 'delivery_deadline', label: '交货期', types: ['PURCHASE', 'SALES'], available: true },
   { code: 'warranty_end_date', label: '维保结束日期', types: ['PURCHASE', 'SALES'], available: true },
-  { code: 'term_plan_date', label: '款项计划日期', types: ['PURCHASE', 'SALES'], available: false },
+  { code: 'term_plan_date', label: '款项计划日期（最早未结的一笔）', types: ['PURCHASE', 'SALES'], available: true },
 ];
 
 export type AutoConditionParam = 'RATIO' | 'DATE_FIELD' | 'TERM_NAME' | null;
@@ -88,8 +89,8 @@ export const AUTO_CONDITIONS: AutoConditionDef[] = [
   { code: 'PAID_RATIO', name: '已付款达到合同总额的 N%', types: ['PURCHASE'], param: 'RATIO', available: true },
   { code: 'RECEIVED_RATIO', name: '已收款达到合同总额的 N%', types: ['SALES'], param: 'RATIO', available: true },
   { code: 'DATE_REACHED', name: '合同日期已到', types: ['PURCHASE', 'SALES'], param: 'DATE_FIELD', available: true },
-  { code: 'SIGNED_COPY', name: '双方盖章版已上传', types: ['PURCHASE', 'SALES'], param: null, available: false, requires: 'S3' },
-  { code: 'TERM_SETTLED', name: '指定款项已结清', types: ['PURCHASE', 'SALES'], param: 'TERM_NAME', available: false, requires: 'S3' },
+  { code: 'SIGNED_COPY', name: '双方盖章版已上传', types: ['PURCHASE', 'SALES'], param: null, available: true },
+  { code: 'TERM_SETTLED', name: '指定款项已结清', types: ['PURCHASE', 'SALES'], param: 'TERM_NAME', available: true },
   { code: 'RESERVED_ALL', name: '库存已全部预留', types: ['SALES'], param: null, available: false, requires: 'S5' },
   { code: 'ACCEPTANCE_DONE', name: '安装验收完成', types: ['SALES'], param: null, available: false, requires: 'S6' },
 ];
@@ -102,6 +103,10 @@ export const autoConditionName = (code: string | null | undefined, type: Contrac
   if (def.param === 'DATE_FIELD') {
     const field = CONTRACT_DATE_FIELDS.find((f) => f.code === param);
     return field ? `${field.label}已到` : base;
+  }
+  if (def.param === 'TERM_NAME') {
+    const term = TERM_NAMES.find((n) => n.code === param);
+    return term ? `${term.label}已结清` : base;
   }
   return base;
 };
@@ -165,8 +170,9 @@ export function validateFlowConfig(
         }
         if (def.param === 'DATE_FIELD') {
           const field = CONTRACT_DATE_FIELDS.find((f) => f.code === s.auto_condition_param);
-          if (!field || !field.available || !field.types.includes(type)) at('请选择日期字段');
+          if (!field || !field.available || !field.types.includes(type) || field.code === 'term_plan_date') at('请选择日期字段');
         }
+        if (def.param === 'TERM_NAME' && !TERM_NAMES.some((n) => n.code === s.auto_condition_param)) at('请选择款项');
       }
     }
   });
@@ -348,6 +354,10 @@ export interface ContractFacts {
   dates: Record<string, string | null | undefined>;
   /** 今天（本地日期 YYYY-MM-DD） */
   today: string;
+  /** S3：双方盖章版已上传 */
+  signed_copy?: boolean;
+  /** S3：按款项名称（name_code）是否已全部结清 */
+  term_settled?: Record<string, boolean>;
 }
 
 const cents = (n: number) => Math.round(Number(n || 0) * 100);
@@ -369,6 +379,10 @@ export function evaluateAutoCondition(code: string | null | undefined, param: st
       const date = param ? f.dates[param] : null;
       return Boolean(date) && String(date).slice(0, 10) <= f.today;
     }
+    case 'SIGNED_COPY':
+      return Boolean(f.signed_copy);
+    case 'TERM_SETTLED':
+      return Boolean(param && f.term_settled?.[param]);
     default:
       return false;
   }

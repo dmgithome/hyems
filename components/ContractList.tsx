@@ -32,7 +32,8 @@ import { UserPicker } from './UserPicker';
 import { Modal } from './Modal';
 import { CONTRACT_OWNER_ROLES } from '../shared/domain/permissions';
 import { CurrentStepsCell, StuckFlag } from './flow/flowUi';
-import type { ContractTrackingRow } from '../types';
+import type { ContractTrackingRow, PaymentTermDraft } from '../types';
+import { PaymentTermsEditor, termsSignature, toTermDrafts } from './finance/PaymentTerms';
 
 type ExecutionFilterOption = 'ALL' | 'NOT_STARTED' | 'PARTIAL' | 'COMPLETED';
 type FinancialFilterOption = 'ALL' | 'NOT_STARTED' | 'PARTIAL' | 'COMPLETED';
@@ -114,6 +115,10 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const [initialCustomFieldsSignature, setInitialCustomFieldsSignature] = useState('{}');
 
   const [customFields, setCustomFields] = useState<Record<string, any>>({});
+  // 款项计划（S3）：草稿随“保存合同”写入；变更模式随变更单提交
+  const [termDrafts, setTermDrafts] = useState<PaymentTermDraft[]>([]);
+  const [initialTermsSignature, setInitialTermsSignature] = useState('[]');
+  const [lockedTermIds, setLockedTermIds] = useState<number[]>([]);
   const [changeReason, setChangeReason] = useState('');
   const [workbenchMode, setWorkbenchMode] = useState<WorkbenchMode>('list');
   const [activeContractId, setActiveContractId] = useState<number | null>(null);
@@ -209,6 +214,21 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
     loadData();
   }, [loadData, contractRefreshVersion]);
 
+  const loadWorkbenchTerms = useCallback(
+    async (contractId: number) => {
+      try {
+        const view = await api.getPaymentTerms(type, contractId);
+        const drafts = toTermDrafts(view);
+        setTermDrafts(drafts);
+        setInitialTermsSignature(termsSignature(drafts));
+        setLockedTermIds(view.terms.filter((t) => t.settled_amount !== 0 || t.invoiced_amount !== 0).map((t) => t.id));
+      } catch (err: any) {
+        toast.error(err?.message || '加载款项失败');
+      }
+    },
+    [type]
+  );
+
   const loadWorkbenchLines = useCallback(
     async (contractId: number, options?: { markAsClean?: boolean }) => {
       if (!contractId) return;
@@ -280,7 +300,8 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const derivedTotalAmount = useMemo(() => Number((goodsAmount + adjustmentAmountValue).toFixed(2)), [goodsAmount, adjustmentAmountValue]);
   const customFieldsSignature = useMemo(() => JSON.stringify(customFields || {}), [customFields]);
   const draftLinesSignature = useMemo(() => buildDraftLinesSignature(draftLines), [draftLines, buildDraftLinesSignature]);
-  const hasUnsavedWorkbenchChanges = isDirty || draftLinesSignature !== initialDraftLinesSignature || customFieldsSignature !== initialCustomFieldsSignature;
+  const termsChanged = termsSignature(termDrafts) !== initialTermsSignature;
+  const hasUnsavedWorkbenchChanges = isDirty || draftLinesSignature !== initialDraftLinesSignature || customFieldsSignature !== initialCustomFieldsSignature || termsChanged;
 
   useEffect(() => {
     if (!isFormMode) return;
@@ -360,6 +381,9 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
     setChangeReason('');
     setCustomFields({});
     setDraftLines([]);
+    setTermDrafts([]);
+    setInitialTermsSignature('[]');
+    setLockedTermIds([]);
     setWorkbenchAuditStatus('DRAFT');
     setInitialDraftLinesSignature('[]');
     setInitialCustomFieldsSignature('{}');
@@ -410,9 +434,10 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
       reset(buildFormValuesFromPayload(contract));
       if (mode === 'edit' || mode === 'change') {
         void loadWorkbenchLines(contract.id, { markAsClean: true });
+        void loadWorkbenchTerms(contract.id);
       }
     },
-    [resetWorkbenchState, reset, loadWorkbenchLines]
+    [resetWorkbenchState, reset, loadWorkbenchLines, loadWorkbenchTerms]
   );
 
   const handleReturnToList = () => {
@@ -446,13 +471,15 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
         lines: normalizedLines,
         ...(workbenchMode === 'create' && ownerId ? { owner_id: ownerId } : {}),
       };
+      // 变更单：款项与明细一起提交（有款项时合计须等于变更后的总额）
+      const changeTerms = isChangeMode && (termsChanged || termDrafts.length > 0) ? { terms: termDrafts } : {};
 
       let result: any;
       if (type === 'purchase') {
         const supplier = companies.find((item) => item.id === Number(data.supplier_id));
         payload = { ...payload, supplier_name: supplier?.name };
         if (isChangeMode && activeContractId) {
-          result = await api.changePurchaseContract(activeContractId, { ...payload, reason: changeReason.trim() });
+          result = await api.changePurchaseContract(activeContractId, { ...payload, ...changeTerms, reason: changeReason.trim() } as any);
         } else if (workbenchMode === 'edit' && activeContractId) {
           result = await api.updatePurchaseContract(activeContractId, payload);
         } else {
@@ -462,7 +489,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
         const customer = companies.find((item) => item.id === Number(data.customer_id));
         payload = { ...payload, sign_company_name: customer?.name };
         if (isChangeMode && activeContractId) {
-          result = await api.changeSalesContract(activeContractId, { ...payload, reason: changeReason.trim() });
+          result = await api.changeSalesContract(activeContractId, { ...payload, ...changeTerms, reason: changeReason.trim() } as any);
         } else if (workbenchMode === 'edit' && activeContractId) {
           result = await api.updateSalesContract(activeContractId, payload);
         } else {
@@ -484,6 +511,10 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
 
       const savedId = Number(result?.id || activeContractId);
       const nextAuditStatus = (result?.audit_status || 'DRAFT') as AuditStatus;
+      if (termsChanged) {
+        const saved = await api.savePaymentTerms(type, savedId, termDrafts);
+        if (saved.warnings?.length) toast.warning(saved.warnings[0]);
+      }
       const nextFormValues = buildFormValuesFromPayload(payload);
 
       setActiveContractId(savedId);
@@ -493,6 +524,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
       reset(nextFormValues);
       setInitialCustomFieldsSignature(JSON.stringify(customFields || {}));
       await loadWorkbenchLines(savedId, { markAsClean: true });
+      await loadWorkbenchTerms(savedId);
       loadData();
 
       toast.success('合同保存成功');
@@ -1012,6 +1044,14 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
             productsLoading={productsLoading}
             onChange={setDraftLines}
           />
+        </section>
+
+        <section className="ew-card space-y-4">
+          <div>
+            <div className="ew-kicker">payment terms</div>
+            <h3 className="ew-section-title">款项计划</h3>
+          </div>
+          <PaymentTermsEditor type={type} total={derivedTotalAmount} value={termDrafts} onChange={setTermDrafts} lockedIds={lockedTermIds} />
         </section>
 
         <section className="ew-card space-y-4">

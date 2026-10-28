@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Modal } from './Modal';
 import { api } from '../services/api';
 import { toast } from 'sonner';
+import { TermSelect } from './finance/PaymentTerms';
 
 interface PaymentModalProps {
   isOpen: boolean;
@@ -35,6 +36,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     remarks: '',
   });
   const [submitting, setSubmitting] = useState(false);
+  const [termId, setTermId] = useState<number | ''>('');
 
   // 计算剩余应付金额
   const remainingAmount = contractTotal - paidAmount;
@@ -54,6 +56,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       resetForm();
+      setTermId('');
     }
   }, [isOpen]);
 
@@ -71,6 +74,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     try {
       await api.createPaymentRecord(contractId, {
         ...form,
+        term_id: termId || undefined,
       });
       toast.success('付款登记成功');
       onSuccess();
@@ -156,6 +160,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             disabled={submitting}
           />
         </div>
+
+        <TermSelect type={'purchase'} contractId={contractId} mode='settle' value={termId} onChange={setTermId} disabled={submitting} />
 
         {/* 备注 */}
         <div>

@@ -195,6 +195,8 @@ export const paymentCreateSchema = z.object({
   remarks: z.string().optional(),
   /** 已废弃：操作人取自登录会话，后端忽略该字段 */
   operator: z.string().optional(),
+  /** S3：分摊到哪一笔款项（可选） */
+  term_id: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().positive().optional()),
 });
 
 export const receiptCreateSchema = z.object({
@@ -205,6 +207,8 @@ export const receiptCreateSchema = z.object({
   remarks: z.string().optional(),
   /** 已废弃：操作人取自登录会话，后端忽略该字段 */
   operator: z.string().optional(),
+  /** S3：分摊到哪一笔款项（可选） */
+  term_id: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().positive().optional()),
 });
 
 export const invoiceCreateSchema = z.object({
@@ -216,6 +220,8 @@ export const invoiceCreateSchema = z.object({
   remarks: z.string().optional(),
   /** 已废弃：操作人取自登录会话，后端忽略该字段 */
   operator: z.string().optional(),
+  /** S3：分摊到哪一笔款项（可选） */
+  term_id: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().positive().optional()),
 });
 
 export const contractAuditUpdateSchema = z.object({

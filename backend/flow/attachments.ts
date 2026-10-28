@@ -1,77 +1,140 @@
 // --------------------------------------------
-// 附件上传、列表、下载（S3 规格的通用附件表；上传用 JSON + base64，S3 可再换 multipart）
+// 附件（S3 通用附件表）：上传（multipart，兼容 JSON + base64）、列表、下载、删除
+// 文件按 sha256 存盘，同内容只存一份；写盘在事务外，成功后短事务写 attachments。
 // --------------------------------------------
-import type { Express, Response } from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
 import type Database from 'better-sqlite3';
+import multer from 'multer';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ATTACHMENT_KINDS, ATTACHMENT_MAX_BYTES, sniffMime } from '../../shared/domain/attachments';
+import { ATTACHMENT_KINDS, ATTACHMENT_MAX_BYTES, attachmentKindLabel, sniffMime } from '../../shared/domain/attachments';
+import type { ScopedEntity } from '../../shared/domain/org';
 import { actorId, currentUser, scopeCanSee } from '../auth';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const UPLOAD_DIR = process.env.EMS_UPLOAD_DIR ? path.resolve(process.env.EMS_UPLOAD_DIR) : path.join(__dirname, '..', 'uploads');
 
-const EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
-export const ATTACHMENT_ENTITY_TYPES = ['PURCHASE_CONTRACT', 'SALES_CONTRACT', 'FLOW_TASK', 'CHANGE_REQUEST'] as const;
+const EXT: Record<string, string> = {
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+};
 
-const contractTable = (entityType: string) => (entityType === 'PURCHASE_CONTRACT' ? 'purchase_contracts' : 'sales_contracts');
+export const ATTACHMENT_ENTITY_TYPES = [
+  'PURCHASE_CONTRACT', 'SALES_CONTRACT', 'CHANGE_REQUEST', 'FLOW_TASK',
+  'PAYMENT_RECORD', 'RECEIPT_RECORD', 'INVOICE_RECORD', 'STOCK_DOCUMENT', 'REPAIR', 'DEVICE',
+] as const;
+
+type ContractRef = { type: 'PURCHASE' | 'SALES'; id: number };
+const contractTable = (type: 'PURCHASE' | 'SALES') => (type === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts');
+const contractEntity = (type: 'PURCHASE' | 'SALES'): ScopedEntity => (type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT');
+
+/** 附件所属对象背后的合同（合同、变更单、流程任务、收付款、发票、合同单据） */
+export function owningContract(db: Database.Database, entityType: string, entityId: number): ContractRef | null | undefined {
+  switch (entityType) {
+    case 'PURCHASE_CONTRACT':
+    case 'SALES_CONTRACT':
+      return { type: entityType === 'PURCHASE_CONTRACT' ? 'PURCHASE' : 'SALES', id: entityId };
+    case 'FLOW_TASK': {
+      const t = db.prepare('SELECT contract_type, contract_id FROM contract_flow_tasks WHERE id = ?').get(entityId) as any;
+      return t ? { type: t.contract_type, id: t.contract_id } : undefined;
+    }
+    case 'CHANGE_REQUEST': {
+      const c = db.prepare('SELECT contract_type, contract_id FROM contract_change_requests WHERE id = ?').get(entityId) as any;
+      return c ? { type: c.contract_type, id: c.contract_id } : undefined;
+    }
+    case 'PAYMENT_RECORD': {
+      const r = db.prepare('SELECT contract_id FROM payment_records WHERE id = ?').get(entityId) as any;
+      return r ? { type: 'PURCHASE', id: r.contract_id } : undefined;
+    }
+    case 'RECEIPT_RECORD': {
+      const r = db.prepare('SELECT contract_id FROM receipt_records WHERE id = ?').get(entityId) as any;
+      return r ? { type: 'SALES', id: r.contract_id } : undefined;
+    }
+    case 'INVOICE_RECORD': {
+      const r = db.prepare('SELECT contract_id, contract_type FROM invoice_records WHERE id = ?').get(entityId) as any;
+      return r ? { type: r.contract_type, id: r.contract_id } : undefined;
+    }
+    default:
+      return null;
+  }
+}
 
 /** 附件所属对象对当前用户是否可见；返回 null 表示对象不存在 */
 export function canAccessAttachmentEntity(db: Database.Database, entityType: string, entityId: number): boolean | null {
   const user = currentUser();
   if (!user) return false;
-  if (entityType === 'PURCHASE_CONTRACT' || entityType === 'SALES_CONTRACT') {
-    const row = db.prepare(`SELECT * FROM ${contractTable(entityType)} WHERE id = ?`).get(entityId);
-    if (!row) return null;
-    return scopeCanSee(entityType, row);
-  }
   if (entityType === 'FLOW_TASK') {
-    const task = db.prepare('SELECT * FROM contract_flow_tasks WHERE id = ?').get(entityId) as any;
+    const task = db.prepare('SELECT handler_id, principal_id FROM contract_flow_tasks WHERE id = ?').get(entityId) as any;
     if (!task) return null;
     if (task.handler_id === user.id || task.principal_id === user.id) return true;
-    const row = db.prepare(`SELECT * FROM ${task.contract_type === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts'} WHERE id = ?`).get(task.contract_id);
-    return row ? scopeCanSee(task.contract_type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', row) : null;
   }
-  if (entityType === 'CHANGE_REQUEST') {
-    const cr = db.prepare('SELECT * FROM contract_change_requests WHERE id = ?').get(entityId) as any;
-    if (!cr) return null;
-    const row = db.prepare(`SELECT * FROM ${cr.contract_type === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts'} WHERE id = ?`).get(cr.contract_id);
-    return row ? scopeCanSee(cr.contract_type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', row) : null;
+  const contract = owningContract(db, entityType, entityId);
+  if (contract === undefined) return null;
+  if (contract) {
+    const row = db.prepare(`SELECT * FROM ${contractTable(contract.type)} WHERE id = ?`).get(contract.id);
+    return row ? scopeCanSee(contractEntity(contract.type), row) : null;
+  }
+  if (entityType === 'STOCK_DOCUMENT') {
+    const row = db.prepare('SELECT * FROM stock_documents WHERE id = ?').get(entityId);
+    return row ? scopeCanSee('STOCK_DOCUMENT', row) : null;
+  }
+  if (entityType === 'REPAIR') {
+    const row = db.prepare('SELECT * FROM repair_tickets WHERE id = ?').get(entityId);
+    return row ? scopeCanSee('REPAIR', row) : null;
+  }
+  if (entityType === 'DEVICE') {
+    const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(entityId);
+    return row ? scopeCanSee('DEVICE', row) : null;
   }
   return null;
 }
 
-const listRows = (db: Database.Database, entityType: string, entityId: number) =>
-  db.prepare(`
+export const listAttachments = (db: Database.Database, entityType: string, entityId: number) =>
+  (db.prepare(`
     SELECT a.id, a.entity_type, a.entity_id, a.kind, a.file_name, a.mime, a.size, a.remark, a.uploaded_by, a.uploaded_at, a.source,
            u.display_name AS uploaded_by_name
     FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by
     WHERE a.entity_type = ? AND a.entity_id = ? AND a.deleted_at IS NULL
     ORDER BY a.id
-  `).all(entityType, entityId);
+  `).all(entityType, entityId) as any[]).map((a) => ({ ...a, kind_label: attachmentKindLabel(a.kind) }));
+
+// 浏览器按 UTF-8 发送中文文件名；multer 默认按 latin1 解码
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ATTACHMENT_MAX_BYTES }, defParamCharset: 'utf8' });
+
+/** multipart 走 multer；JSON（data_base64）直接放行 */
+const parseUpload = (req: Request, res: Response, next: NextFunction) => {
+  if (!req.is('multipart/form-data')) return next();
+  upload.single('file')(req, res, (err: any) => {
+    if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: '文件不能超过 20MB' });
+    if (err) return res.status(400).json({ error: '文件上传失败' });
+    next();
+  });
+};
 
 export function registerAttachmentRoutes(app: Express, db: Database.Database) {
-  app.post('/api/attachments', (req, res) => {
-    const { entity_type, entity_id, kind, file_name, data_base64, remark } = req.body || {};
+  app.post('/api/attachments', parseUpload, (req, res) => {
+    const { entity_type, entity_id, kind, remark } = req.body || {};
     const entityId = Number(entity_id);
     if (!ATTACHMENT_ENTITY_TYPES.includes(entity_type)) return res.status(400).json({ error: '附件所属对象类型不合法' });
-    if (!ATTACHMENT_KINDS.some((k) => k.code === kind)) return res.status(400).json({ error: '请选择附件种类' });
-    if (typeof file_name !== 'string' || !file_name.trim()) return res.status(400).json({ error: '缺少文件名' });
-    if (typeof data_base64 !== 'string' || !data_base64) return res.status(400).json({ error: '缺少文件内容' });
+    if (!ATTACHMENT_KINDS.some((k) => k.code === kind)) return res.status(400).json({ error: '请选择附件类型' });
 
     const access = canAccessAttachmentEntity(db, entity_type, entityId);
-    if (access === null) return res.status(404).json({ error: '记录不存在' });
     if (!access) return res.status(404).json({ error: '记录不存在' });
 
-    const buffer = Buffer.from(data_base64.replace(/^data:[^;]+;base64,/, ''), 'base64');
-    if (buffer.length === 0) return res.status(400).json({ error: '文件为空' });
-    if (buffer.length > ATTACHMENT_MAX_BYTES) return res.status(400).json({ error: '文件不能超过 20MB' });
-    const mime = sniffMime(buffer.subarray(0, 16));
-    if (!mime) return res.status(400).json({ error: '只支持 JPG、PNG、WEBP 图片和 PDF 文件' });
+    const file = (req as any).file as { originalname: string; buffer: Buffer } | undefined;
+    const fileName = String(file?.originalname ?? req.body?.file_name ?? '').trim();
+    const buffer = file ? file.buffer : typeof req.body?.data_base64 === 'string'
+      ? Buffer.from(String(req.body.data_base64).replace(/^data:[^;]+;base64,/, ''), 'base64')
+      : null;
+    if (!buffer || buffer.length === 0) return res.status(400).json({ error: '请选择文件' });
+    if (!fileName) return res.status(400).json({ error: '缺少文件名' });
+    if (buffer.length > ATTACHMENT_MAX_BYTES) return res.status(413).json({ error: '文件不能超过 20MB' });
+    const mime = sniffMime(buffer.subarray(0, 16), fileName);
+    if (!mime) return res.status(415).json({ error: '不支持的文件类型（支持 PDF、JPG、PNG、HEIC、DOCX、XLSX）' });
 
-    // 写盘在事务外：同内容只存一份
     const sha256 = createHash('sha256').update(buffer).digest('hex');
     const now = new Date();
     const relative = path.join(String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, '0'), `${sha256}.${EXT[mime]}`);
@@ -84,29 +147,43 @@ export function registerAttachmentRoutes(app: Express, db: Database.Database) {
       INSERT INTO attachments (entity_type, entity_id, kind, file_name, mime, size, sha256, storage_path, remark, uploaded_by, uploaded_at, source)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      entity_type, entityId, kind, file_name.trim().slice(0, 200), mime, buffer.length, sha256, relative,
-      typeof remark === 'string' ? remark : null, actorId() ?? 0, now.toISOString(),
+      entity_type, entityId, kind, fileName.slice(0, 200), mime, buffer.length, sha256, relative,
+      typeof remark === 'string' && remark ? remark : null, actorId() ?? 0, now.toISOString(),
       req.body?.source === 'MOBILE' ? 'MOBILE' : 'PC'
     ).lastInsertRowid);
-    res.json(listRows(db, entity_type, entityId).find((r: any) => r.id === id));
+    res.json(listAttachments(db, entity_type, entityId).find((r: any) => r.id === id));
   });
 
   app.get('/api/attachments', (req, res) => {
     const entityType = String(req.query.entity_type || '');
     const entityId = Number(req.query.entity_id);
-    const access = canAccessAttachmentEntity(db, entityType, entityId);
-    if (!access) return res.status(404).json({ error: '记录不存在' });
-    res.json(listRows(db, entityType, entityId));
+    if (!canAccessAttachmentEntity(db, entityType, entityId)) return res.status(404).json({ error: '记录不存在' });
+    res.json(listAttachments(db, entityType, entityId));
   });
 
-  app.get('/api/attachments/:id/download', (req, res: Response) => {
+  app.get('/api/attachments/:id/download', (req, res) => {
     const row = db.prepare('SELECT * FROM attachments WHERE id = ? AND deleted_at IS NULL').get(Number(req.params.id)) as any;
     if (!row || !canAccessAttachmentEntity(db, row.entity_type, row.entity_id)) return res.status(404).json({ error: '记录不存在' });
     const absolute = path.join(UPLOAD_DIR, row.storage_path);
     if (!fs.existsSync(absolute)) return res.status(410).json({ error: '文件已丢失' });
     res.setHeader('Content-Type', row.mime);
-    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(row.file_name)}`);
+    res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(row.file_name)}`);
     fs.createReadStream(absolute).pipe(res);
+  });
+
+  /** 删除（软删除）：只能删自己上传的；所属合同进入审批后附件只能新增 */
+  app.delete('/api/attachments/:id', (req, res) => {
+    const row = db.prepare('SELECT * FROM attachments WHERE id = ? AND deleted_at IS NULL').get(Number(req.params.id)) as any;
+    if (!row || !canAccessAttachmentEntity(db, row.entity_type, row.entity_id)) return res.status(404).json({ error: '记录不存在' });
+    const me = currentUser()!;
+    if (row.uploaded_by !== (actorId() ?? 0) && !me.roles.includes('ADMIN')) return res.status(403).json({ error: '只能删除自己上传的附件' });
+    const contract = owningContract(db, row.entity_type, row.entity_id);
+    if (contract) {
+      const c = db.prepare(`SELECT audit_status FROM ${contractTable(contract.type)} WHERE id = ?`).get(contract.id) as any;
+      if (c && (c.audit_status || 'DRAFT') !== 'DRAFT') return res.status(409).json({ error: '合同已提交审批，附件只能新增' });
+    }
+    db.prepare('UPDATE attachments SET deleted_at = ?, deleted_by = ? WHERE id = ?').run(new Date().toISOString(), actorId(), row.id);
+    res.json({ success: true });
   });
 }
 
@@ -115,4 +192,16 @@ export function hasAttachment(db: Database.Database, refs: Array<{ entity_type: 
   return refs.some((r) =>
     Boolean(db.prepare('SELECT 1 FROM attachments WHERE entity_type = ? AND entity_id = ? AND kind = ? AND deleted_at IS NULL').get(r.entity_type, r.entity_id, kind))
   );
+}
+
+/** 合同（含其流程任务）上某种附件最早的上传日期（款项触发、自动条件） */
+export function firstAttachmentDate(db: Database.Database, type: 'PURCHASE' | 'SALES', contractId: number, kind: string): string | null {
+  const row = db.prepare(`
+    SELECT MIN(a.uploaded_at) AS t FROM attachments a
+    WHERE a.kind = ? AND a.deleted_at IS NULL AND (
+      (a.entity_type = ? AND a.entity_id = ?)
+      OR (a.entity_type = 'FLOW_TASK' AND a.entity_id IN (SELECT id FROM contract_flow_tasks WHERE contract_type = ? AND contract_id = ?))
+    )
+  `).get(kind, type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', contractId, type, contractId) as any;
+  return row?.t ?? null;
 }

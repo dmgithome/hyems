@@ -23,12 +23,23 @@ export const attachmentKindLabel = (code: string | null | undefined) =>
 
 export const ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
 
-/** 按文件头识别类型（不信任扩展名）：jpg、png、webp、pdf */
-export function sniffMime(head: Uint8Array): string | null {
+/** 允许的文件类型（按文件头识别，不信任扩展名）：PDF、JPG、PNG、WEBP、HEIC、DOCX、XLSX */
+export const ATTACHMENT_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,.docx,.xlsx,application/pdf,image/*';
+
+const ascii = (b: Uint8Array, from: number, to: number) => String.fromCharCode(...Array.from(b.subarray(from, to)));
+
+export function sniffMime(head: Uint8Array, fileName = ''): string | null {
   const b = head;
+  const ext = fileName.toLowerCase().split('.').pop() || '';
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
   if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
-  if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
-  if (b.length >= 4 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return 'application/pdf';
+  if (b.length >= 12 && ascii(b, 0, 4) === 'RIFF' && ascii(b, 8, 12) === 'WEBP') return 'image/webp';
+  if (b.length >= 4 && ascii(b, 0, 4) === '%PDF') return 'application/pdf';
+  if (b.length >= 12 && ascii(b, 4, 8) === 'ftyp' && ['heic', 'heix', 'hevc', 'mif1', 'msf1', 'heis'].includes(ascii(b, 8, 12))) return 'image/heic';
+  // DOCX / XLSX 都是 ZIP 包：文件头为 PK\x03\x04，再按扩展名区分
+  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04) {
+    if (ext === 'docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if (ext === 'xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  }
   return null;
 }

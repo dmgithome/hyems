@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Modal } from './Modal';
 import { api } from '../services/api';
 import { toast } from 'sonner';
+import { TermSelect } from './finance/PaymentTerms';
 
 interface InvoiceModalProps {
   isOpen: boolean;
@@ -38,6 +39,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     remarks: '',
   });
   const [submitting, setSubmitting] = useState(false);
+  const [termId, setTermId] = useState<number | ''>('');
 
   // 判断是采购还是销售
   const isPurchase = contractType === 'PURCHASE';
@@ -62,6 +64,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       resetForm();
+      setTermId('');
     }
   }, [isOpen]);
 
@@ -85,6 +88,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     try {
       await api.createInvoiceRecord(contractId, {
         ...form,
+        term_id: termId || undefined,
         contract_type: contractType,
       });
       toast.success(`${actionLabel}登记成功`);
@@ -172,6 +176,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             </select>
           </div>
         </div>
+
+        <TermSelect type={isPurchase ? 'purchase' : 'sales'} contractId={contractId} mode='invoice' value={termId} onChange={setTermId} disabled={submitting} />
 
         {/* 备注 */}
         <div>

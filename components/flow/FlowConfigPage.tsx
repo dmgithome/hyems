@@ -5,6 +5,8 @@ import { api } from '../../services/api';
 import { UserPicker } from '../UserPicker';
 import { ATTACHMENT_KINDS } from '../../shared/domain/attachments';
 import { HANDLER_TYPE_LABELS, STEP_KIND_LABELS, TIME_UNIT_LABELS } from '../../shared/domain/contractFlow';
+import { TERM_NAMES } from '../../shared/domain/paymentTerms';
+import { useCan } from '../../store/useStore';
 import type { AutoConditionDef, ContractDateField, FlowStepConfig, UserSummary } from '../../types';
 
 type ContractKind = 'PURCHASE' | 'SALES';
@@ -85,6 +87,23 @@ export const FlowConfigPage: React.FC = () => {
   const approvePositions = useMemo(() => steps.map((s, i) => ({ s, pos: i + 1 })).filter(({ s }) => s.kind === 'APPROVE' && s.enabled), [steps]);
   const availableConditions = conditions.filter((c) => c.types.includes(type));
   const availableDateFields = dateFields.filter((f) => f.types.includes(type) && f.available);
+  // “合同日期已到”不用款项计划日期（款项用“指定款项已结清”）
+  const reachableDateFields = availableDateFields.filter((f) => f.code !== 'term_plan_date');
+
+  // 收款需财务确认（S3 系统设置）
+  const canManageSettings = useCan('system.config.manage');
+  const [receiptConfirm, setReceiptConfirm] = useState<boolean | null>(null);
+  useEffect(() => {
+    api.getReceiptRequiresConfirm().then((r) => setReceiptConfirm(r.value)).catch(() => setReceiptConfirm(null));
+  }, []);
+  const toggleReceiptConfirm = async (value: boolean) => {
+    try {
+      setReceiptConfirm((await api.setReceiptRequiresConfirm(value)).value);
+      toast.success(value ? '已开启：没有确认权限的人登记的收款需财务确认后才计入已收' : '已关闭：登记即计入已收');
+    } catch (e: any) {
+      toast.error(e.message);
+    }
+  };
 
   const save = async () => {
     setSaving(true);
@@ -116,6 +135,16 @@ export const FlowConfigPage: React.FC = () => {
           ))}
         </div>
       </div>
+
+      {canManageSettings && receiptConfirm !== null && (
+        <label className="ew-card flex items-center gap-3 text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
+          <input type="checkbox" checked={receiptConfirm} onChange={(e) => void toggleReceiptConfirm(e.target.checked)} />
+          <span>
+            <span className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>收款需财务确认到账</span>
+            ：开启后，没有“确认收款到账”权限的人登记的收款先为“待确认”，财务确认后才计入已收和款项结清（两类合同通用）。
+          </span>
+        </label>
+      )}
 
       {errors.length > 0 && <div className="rounded-xl p-3 text-sm" style={{ background: 'var(--ew-error-tint)', color: 'var(--ew-error)' }}>{errors.map((e, i) => <div key={i}>{e}</div>)}</div>}
 
@@ -225,7 +254,7 @@ export const FlowConfigPage: React.FC = () => {
                       <Field label="完成条件">
                         <select className="ew-input" value={s.auto_condition ?? ''} onChange={(e) => {
                           const def = availableConditions.find((c) => c.code === e.target.value);
-                          update(i, { auto_condition: e.target.value, auto_condition_param: def?.param === 'RATIO' ? '100' : def?.param === 'DATE_FIELD' ? availableDateFields[0]?.code ?? null : null });
+                          update(i, { auto_condition: e.target.value, auto_condition_param: def?.param === 'RATIO' ? '100' : def?.param === 'DATE_FIELD' ? reachableDateFields[0]?.code ?? null : def?.param === 'TERM_NAME' ? TERM_NAMES[0].code : null });
                         }}>
                           <option value="">请选择</option>
                           {availableConditions.map((c) => (
@@ -242,7 +271,12 @@ export const FlowConfigPage: React.FC = () => {
                       )}
                       {cond?.param === 'DATE_FIELD' && (
                         <select className="ew-input" value={s.auto_condition_param ?? ''} onChange={(e) => update(i, { auto_condition_param: e.target.value })}>
-                          {availableDateFields.map((f) => <option key={f.code} value={f.code}>{f.label}已到</option>)}
+                          {reachableDateFields.map((f) => <option key={f.code} value={f.code}>{f.label}已到</option>)}
+                        </select>
+                      )}
+                      {cond?.param === 'TERM_NAME' && (
+                        <select className="ew-input" value={s.auto_condition_param ?? ''} onChange={(e) => update(i, { auto_condition_param: e.target.value })}>
+                          {TERM_NAMES.map((n) => <option key={n.code} value={n.code}>{n.label}已结清</option>)}
                         </select>
                       )}
                     </>

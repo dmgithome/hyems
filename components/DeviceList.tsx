@@ -3,7 +3,8 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { api } from '../services/api';
 import { Device, DeviceTimelineEvent, EnumItem, SortState, EntityType } from '../types';
-import { Search, MapPin, Tag, Activity, Clock, Box, Wrench, Truck, Briefcase, RefreshCcw, Edit, Loader2, ShieldCheck, ShieldAlert, Filter } from 'lucide-react';
+import { Search, MapPin, Tag, Activity, Clock, Box, Wrench, Truck, Briefcase, RefreshCcw, Edit, Loader2, ShieldCheck, ShieldAlert, Filter, Undo2 } from 'lucide-react';
+import { AttachmentPanel } from './AttachmentPanel';
 import { Modal } from './Modal';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DetailCustomFields } from './DetailCustomFields';
@@ -270,6 +271,7 @@ export const DeviceList: React.FC = () => {
           case 'REPAIR': return Wrench;
           case 'LOAN': return Briefcase;
           case 'RMA': return RefreshCcw;
+          case 'REVERSAL': return Undo2;
           default: return Activity;
       }
   }
@@ -544,7 +546,7 @@ export const DeviceList: React.FC = () => {
                                 const Icon = getTimelineIcon(event.type);
                                 return (
                                     <div key={idx} className="relative">
-                                        <div className="absolute -left-[31px] bg-[var(--ew-surface)] border-2 border-[var(--ew-outline-soft)] rounded-full p-1 text-[var(--ew-text-muted)]">
+                                        <div className="absolute -left-[31px] bg-[var(--ew-surface)] border-2 border-[var(--ew-outline-soft)] rounded-full p-1" style={{ color: event.type === 'REVERSAL' ? 'var(--ew-error)' : 'var(--ew-text-muted)' }}>
                                             <Icon size={14} />
                                         </div>
                                         <div className="flex flex-col gap-1">
@@ -560,6 +562,7 @@ export const DeviceList: React.FC = () => {
                         </div>
                     )}
                 </div>
+                <AttachmentPanel entityType="DEVICE" entityId={selectedDevice.id} title="设备附件" kinds={['SITE_PHOTO', 'SIGNOFF', 'ACCEPTANCE', 'OTHER']} defaultKind="SITE_PHOTO" />
             </div>
         )}
       </Modal>

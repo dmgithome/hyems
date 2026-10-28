@@ -12,6 +12,7 @@ export { runFlowSchedulerOnce, startFlowScheduler } from './scheduler';
 export { FlowError } from './common';
 export type { ContractInfo, ContractOps } from './engine';
 export { FlowEngine };
+export { FlowViews } from './views';
 
 export function setupFlow(app: Express, db: Database.Database, ops: ContractOps): FlowEngine {
   const engine = new FlowEngine(db, ops);
