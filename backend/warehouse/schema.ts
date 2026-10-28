@@ -294,6 +294,8 @@ export function initWarehouseSchema(db: Database.Database) {
   // 仓库之间移动（调拨、验收、位置调整）：不计入出入库统计
   addColumn(db, 'stock_movements', 'internal', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'stock_movements', 'bin_id', 'INTEGER');
+  // 发出人同时是目标仓库负责人：发出即签收（WP4 简化）
+  addColumn(db, 'transfer_orders', 'auto_received', 'INTEGER NOT NULL DEFAULT 0');
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_devices_wh ON devices(warehouse_id, status_id);
     CREATE INDEX IF NOT EXISTS idx_stock_docs_ref ON stock_documents(ref_type, ref_id);

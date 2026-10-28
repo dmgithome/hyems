@@ -60,6 +60,10 @@ export const STOCK_MOVEMENT_TYPES: Record<string, string> = {
   STOCKTAKE_GAIN: '盘盈入库',
   STOCKTAKE_LOSS: '盘亏出库',
   LOCATION_ADJUST: '位置 / 状态调整',
+  BIN_MOVE: '移库',
+  // 期初数据导入（WP3）：在库设备、数量余额入库；医院在用设备入库后随即出库到医院
+  OPENING: '期初入库',
+  OPENING_OUT: '期初在用',
   REVERSAL: '冲红',
 };
 
@@ -244,6 +248,28 @@ export function transferStatusAfter(lines: Array<{ quantity: number; received: n
   const rejected = lines.reduce((s, l) => s + l.rejected, 0);
   if (received + rejected < total) return received + rejected > 0 ? 'PARTIAL' : 'IN_TRANSIT';
   return received === 0 ? 'REJECTED' : 'RECEIVED';
+}
+
+/** 发出即签收：发出人本身就是目标仓库负责人（自己发、自己签没有意义），发出时直接签收全部 */
+export const transferAutoReceives = (senderId: number | null | undefined, targetManagerIds: readonly number[]) =>
+  senderId != null && senderId > 0 && targetManagerIds.includes(senderId);
+
+// --------------------------------------------
+// 移库：同一仓库内换库位，一步完成（不经在途、不需要签收）
+// --------------------------------------------
+export function validateBinMoveInput(input: { warehouse_id?: unknown; to_bin_id?: unknown; serial_numbers?: unknown; lines?: unknown }): RuleViolation[] {
+  const v: RuleViolation[] = [];
+  if (!(Number(input.warehouse_id) > 0)) v.push({ field: 'warehouse_id', message: '请选择仓库' });
+  if (input.to_bin_id != null && input.to_bin_id !== '' && !(Number(input.to_bin_id) >= 0)) v.push({ field: 'to_bin_id', message: '目标库位不合法' });
+  const serials = Array.isArray(input.serial_numbers) ? input.serial_numbers.map((s) => String(s ?? '').trim()).filter(Boolean) : [];
+  const lines = Array.isArray(input.lines) ? (input.lines as any[]) : [];
+  if (serials.length === 0 && lines.length === 0) v.push({ field: 'lines', message: '请添加要移库的物料' });
+  lines.forEach((l, i) => {
+    if (!(Number(l?.product_id) > 0)) v.push({ field: `lines[${i}].product_id`, message: `第 ${i + 1} 行：请选择物料` });
+    if (!(Number(l?.quantity) > 0)) v.push({ field: `lines[${i}].quantity`, message: `第 ${i + 1} 行：数量必须大于 0` });
+    if (Number(l?.from_bin_id || 0) === Number(input.to_bin_id || 0)) v.push({ field: `lines[${i}].from_bin_id`, message: `第 ${i + 1} 行：原库位与目标库位相同` });
+  });
+  return v;
 }
 
 // --------------------------------------------

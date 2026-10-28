@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { PackageMinus, Plus, Search, Trash2, Undo2 } from 'lucide-react';
+import { ListChecks, PackageMinus, Plus, Search, Trash2, Undo2 } from 'lucide-react';
 import { api } from '../../services/api';
+import { useFocusTarget } from '../../store/navFocus';
 import { useCan, useStore } from '../../store/useStore';
 import { Modal } from '../Modal';
 import { StockReversalModal } from '../finance/StockReversalModal';
+import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from '../SerialInput';
+import { DevicePickerDialog } from '../DevicePickerDialog';
 import { ISSUE_STATUS_LABELS, OLD_PART_DISPOSAL_LABELS, type OldPartDisposal } from '../../shared/domain/inventory';
 import type { MaterialIssue, MaterialIssueCreateInput, ProductModel, RepairTicket } from '../../types';
 import {
@@ -35,6 +38,7 @@ export const MaterialIssuePage: React.FC = () => {
   const [q, setQ] = useState('');
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
+  useFocusTarget('material-issues', (t) => { if (t.id) setOpenId(t.id); });
   const canIssue = useCan('stock.issue');
   const me = useStore((s) => s.currentUser);
   const version = useStore((s) => s.refreshVersions.warehouse);
@@ -144,9 +148,11 @@ interface LineRow {
   bin_id: number | null;
   old_part_sn: string;
   old_part_disposal: OldPartDisposal;
+  /** 序列号录入框的校验状态（WP4） */
+  serial_state: SerialEntryState | null;
 }
 
-const newLine = (mode: LineRow['mode']): LineRow => ({ key: Date.now() + Math.random(), mode, serial_number: '', product_id: null, quantity: '', bin_id: null, old_part_sn: '', old_part_disposal: 'NONE' });
+const newLine = (mode: LineRow['mode'], serial = ''): LineRow => ({ key: Date.now() + Math.random(), mode, serial_number: serial, product_id: null, quantity: '', bin_id: null, old_part_sn: '', old_part_disposal: 'NONE', serial_state: null });
 
 /** 维修工单 → 领用；也可从其他页面传入工单（preset） */
 export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: MaterialIssue) => void; presetTicketId?: number | null }> = ({ onClose, onCreated, presetTicketId }) => {
@@ -159,6 +165,7 @@ export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: Ma
   const [warehouseId, setWarehouseId] = useState<number | null>(null);
   const [lines, setLines] = useState<LineRow[]>([newLine('SERIAL')]);
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
 
   useEffect(() => {
     api.getRepairs()
@@ -182,6 +189,10 @@ export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: Ma
     if (purpose === 'REPAIR' && !ticketId) return toast.error('维修领用请选择维修工单');
     if (purpose === 'OTHER' && !purposeText.trim()) return toast.error('请填写用途');
     if (!warehouseId) return toast.error('请选择领用仓库');
+    for (const l of lines) {
+      const block = l.mode === 'SERIAL' ? serialEntryBlockMessage(l.serial_state) : null;
+      if (block) return toast.error(block);
+    }
     const filled = lines.filter((l) => (l.mode === 'SERIAL' ? l.serial_number.trim() : l.product_id || l.quantity));
     if (filled.length === 0) return toast.error('请添加领用物料');
     const payload: MaterialIssueCreateInput['lines'] = [];
@@ -255,6 +266,7 @@ export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: Ma
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>领用物料</span>
             <div className="flex gap-2">
+              <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => (warehouseId ? setPicking(true) : toast.error('请先选择领用仓库'))}><ListChecks size={14} />从库存中选</button>
               <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setLines((prev) => [...prev, newLine('SERIAL')])}><Plus size={14} />序列号物料</button>
               <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setLines((prev) => [...prev, newLine('QUANTITY')])}><Plus size={14} />数量物料</button>
             </div>
@@ -274,7 +286,16 @@ export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: Ma
                 <tr key={l.key}>
                   {l.mode === 'SERIAL' ? (
                     <>
-                      <td><input className="ew-input font-mono" value={l.serial_number} onChange={(e) => update(l.key, { serial_number: e.target.value })} placeholder="扫码或输入序列号" /></td>
+                      <td className="min-w-[16rem]">
+                        <SerialInput
+                          single
+                          value={l.serial_number ? [l.serial_number] : []}
+                          onChange={(sns) => update(l.key, { serial_number: sns[0] ?? '' })}
+                          onValidityChange={(v) => update(l.key, { serial_state: v })}
+                          context={{ mode: 'out', warehouse_id: warehouseId }}
+                          placeholder="扫码或输入序列号"
+                        />
+                      </td>
                       <td className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>按序列号，1 件</td>
                     </>
                   ) : (
@@ -306,6 +327,22 @@ export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: Ma
             </tbody>
           </table>
           {purpose === 'REPAIR' && <div className="ew-hint">登记了旧件去向（返修 / 报废 / 退供应商）的，领用后需交回旧件，入维修区。</div>}
+          {picking && warehouseId && (
+            <DevicePickerDialog
+              open
+              onClose={() => setPicking(false)}
+              title="从领用仓库选设备"
+              mode="out"
+              warehouseId={warehouseId}
+              lockWarehouse
+              excludeSerials={lines.map((l) => l.serial_number).filter(Boolean)}
+              onConfirm={(devices) => setLines((prev) => {
+                const have = new Set(prev.map((l) => l.serial_number).filter(Boolean));
+                const kept = prev.filter((l) => l.mode === 'QUANTITY' || l.serial_number || l.old_part_sn || (l.serial_state?.total ?? 0) > 0);
+                return [...kept, ...devices.filter((d) => !have.has(d.serial_number)).map((d) => newLine('SERIAL', d.serial_number))];
+              })}
+            />
+          )}
         </div>
       </div>
     </Modal>

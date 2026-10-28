@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Plus, Save, Search, Trash2 } from 'lucide-react';
+import { CheckCheck, Plus, Save, Search, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan, useStore } from '../../store/useStore';
+import { useFocusTarget } from '../../store/navFocus';
 import { Modal } from '../Modal';
 import { UserPicker } from '../UserPicker';
 import { OPERATION_STATUS_LABELS, validateConclusion, validateTrial, type AcceptanceTest, type OpenItem } from '../../shared/domain/siteOps';
@@ -39,6 +40,8 @@ export const AcceptancePage: React.FC = () => {
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const canAccept = useCan('site.acceptance');
+  // 从「我的待办」进入：打开该验收单（WP6）
+  useFocusTarget('acceptances', (t) => { if (t.id) setOpenId(t.id); });
   const version = useSiteVersion();
 
   useEffect(() => {
@@ -402,6 +405,7 @@ const AcceptanceDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ 
             title="测试项（HW-IMP-01 §8）"
             actions={editable ? (
               <>
+                <button type="button" className="ew-btn-outline ew-btn-sm" title="未标“不适用”的测试项全部设为通过，可再逐项修改" onClick={() => setTests((prev) => prev.map((t) => (t.result === 'NA' ? t : { ...t, result: 'PASS' })))}><CheckCheck size={14} />全部通过</button>
                 <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setTests((prev) => [...prev, { code: `CUSTOM-${Date.now()}`, name: '', content: '', result: null, note: null }])}><Plus size={14} />增加测试项</button>
                 <button type="button" className="ew-btn-outline ew-btn-sm" disabled={busy || !testsDirty} onClick={() => void saveTests()}><Save size={14} />保存测试结果</button>
               </>

@@ -30,6 +30,7 @@ import type {
     PurchaseInboundInput,
     SalesOutboundInput,
     StockOperationResult,
+    StockExecBatchInput,
     ContractLineCreateResult,
     ContractLineUpdateResult,
     PaymentCreateInput,
@@ -53,7 +54,7 @@ import type {
     TransferOrder, TransferCreateInput, TransferReceiveInput, MaterialIssue, MaterialIssueCreateInput,
     ScrapOrder, ScrapInput, ConfirmConfigs, ConfirmFlowView, MyConfirmTask, ConfirmTaskDetail,
     StocktakeListItem, StocktakeDetail, StocktakeCreateInput, StocktakeProgress, StocktakeDiffsView,
-    StocktakeSchedule, StocktakeScheduleInput, AssetCheck,
+    StocktakeSchedule, StocktakeScheduleInput, AssetCheck, BinMoveInput, StocktakeScanInput, StocktakeScanResult,
     // 现场运维（S6）
     SiteProfileRow, SiteProfile, SiteProfileInput, SiteOpenWork, SiteLocation, SiteLocationInput, DeviceSiteView,
     CheckItem, CheckItemInput, PlanRule, RepairLevelRule, EmergencyPlanSetting, AnnualPlanView,
@@ -61,11 +62,35 @@ import type {
     MaintenancePlan, InspectionRecordRow, InspectionRecord, SiteIssue, SiteIssueInput, RepairSiteView, RepairOut,
     Training, TrainingInput, AttendeeInput, NewStaff, SpdCheck, SpdCheckInput, AssessmentBoard,
     MonthlyReport, MonthlyReportListItem, MonthlyReportInput,
+    InspectionConfirmModeSetting, BatchCompleteResult, BatchPlanUpdateResult, BatchConfirmResult,
 } from '../types';
 import type { ConfirmBizType, ConfirmStepConfig } from '../shared/domain/confirmFlow';
 import type { AcceptanceTest, CheckResultInput, DeviceCategory, ExamItem } from '../shared/domain/siteOps';
 import type { SlaConfig } from '../shared/domain/repairSla';
 import type { PermissionDef } from '../shared/domain/permissions';
+import type { ImportBatch, ImportCommitResult, ImportKind, ImportKindView, ImportParseResult, ImportPreviewResult, SourceRow } from '../shared/domain/openingImport';
+import type { SerialLookupContext, SerialLookupRow } from '../shared/domain/serialEntry';
+import type { TodoItem, TodoType } from '../shared/domain/myTodos';
+
+/** 待执行合同（GET /mobile/stock-tasks） */
+export interface ContractStockTask {
+    contract_type: 'PURCHASE' | 'SALES';
+    contract_id: number;
+    contract_no: string;
+    partner_name: string | null;
+    terminal_customer_name: string | null;
+    delivery_deadline: string | null;
+    lines: Array<{ id: number; product_model_id: number; product_name: string; model_code: string | null; quantity: number; done: number; remaining: number }>;
+}
+
+/** 整单入库 / 出库结果 */
+export interface StockExecBatchResult {
+    success: boolean;
+    count: number;
+    doc_no: string;
+    doc_id: number;
+    lines: Array<{ contract_line_id: number; product_name: string; quantity: number; serial_numbers: string[] }>;
+}
 
 // 开发时由 Vite 代理到后端（同源，登录 Cookie 直接生效）
 const API_URL = '/api';
@@ -619,6 +644,9 @@ export const api = {
         mutate<FlowAxis>(`/flow-tasks/${taskId}/${action}`, json('POST', body), ['contracts', 'inventory', 'stats']),
     getMyFlowTasks: (box: 'pending' | 'done' = 'pending') =>
         request(`/flow-tasks?box=${box}`) as Promise<{ items: MyTaskItem[]; overdue?: number; warn?: number }>,
+    // 我的待办（WP6）：合同、确认、调拨、盘点、计划、异常、维修、SPD 等汇总（已排序，已超时在前）
+    getMyTodos: () =>
+        request('/my-todos') as Promise<{ items: TodoItem[]; total: number; overdue: number; by_type: Partial<Record<TodoType, { count: number; overdue: number }>> }>,
     getContractTracking: (params: { box?: 'mine' | 'handling' | 'all'; type?: 'purchase' | 'sales'; stuck?: boolean } = {}) => {
         const qs = new URLSearchParams();
         if (params.box) qs.set('box', params.box);
@@ -691,8 +719,9 @@ export const api = {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data),
         }) as Promise<{ success: boolean }>,
+    // 还关联其他客户时只解除本客户的关联（deleted=false）；否则连医院一起删除（deleted=true）
     deleteTerminalCustomer: (companyId: number, terminalId: number) =>
-        request(`/companies/${companyId}/terminal-customers/${terminalId}`, { method: 'DELETE' }) as Promise<{ success: boolean }>,
+        request(`/companies/${companyId}/terminal-customers/${terminalId}`, { method: 'DELETE' }) as Promise<{ success: boolean; deleted?: boolean }>,
     
     // 客户关联终端客户 API - Requirements: 5.3, 5.4
     // 获取所有终端客户列表（用于关联选择器）
@@ -747,17 +776,41 @@ export const api = {
         request(`/sales-contracts/${id}/versions`) as Promise<ContractVersion[]>,
     salesContractOutbound: (id: number, data: SalesOutboundInput) =>
         mutate<StockOperationResult & { doc_no?: string }>(`/sales-contracts/${id}/outbound`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats', 'warehouse']),
+    /** 待入库 / 待出库的合同（已审核、流程未终止、还有未执行完的明细）与各行剩余数量（整单入库 / 出库选合同用） */
+    getContractStockTasks: (direction: 'IN' | 'OUT') =>
+        request(`/mobile/stock-tasks?direction=${direction}`) as Promise<{ direction: 'IN' | 'OUT'; contracts: ContractStockTask[] }>,
+    /** 整单入库 / 出库（WP4）：一次提交合同的多行，没有填写的行跳过；任一行不通过整单不写 */
+    purchaseContractInboundBatch: (id: number, data: StockExecBatchInput) =>
+        mutate<StockExecBatchResult & { inspection: boolean }>(`/purchase-contracts/${id}/inbound-batch`, json('POST', data), ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats', 'warehouse']),
+    salesContractOutboundBatch: (id: number, data: StockExecBatchInput) =>
+        mutate<StockExecBatchResult>(`/sales-contracts/${id}/outbound-batch`, json('POST', data), ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats', 'warehouse']),
     
     // Devices
-    getDevices: (params?: { page?: number, limit?: number, q?: string, status?: string, product_model_id?: number }) => {
+    /**
+     * 设备列表；设备选择（WP4）可加：warehouse_id、bin_id（0 = 不分库位）、available 所在仓库计入可用、
+     * unreserved 未被预留（for_contract_id 合同自己的预留不算）、order='fifo' 按入库先后
+     */
+    getDevices: (params?: {
+        page?: number, limit?: number, q?: string, status?: string, product_model_id?: number,
+        warehouse_id?: number | null, bin_id?: number | null, available?: boolean, unreserved?: boolean, for_contract_id?: number | null, order?: 'fifo',
+    }) => {
         const qs = new URLSearchParams();
         if(params?.page) qs.append('page', params.page.toString());
         if(params?.limit) qs.append('limit', params.limit.toString());
         if(params?.q) qs.append('q', params.q);
         if(params?.status) qs.append('status', params.status);
         if(params?.product_model_id) qs.append('product_model_id', params.product_model_id.toString());
+        if(params?.warehouse_id) qs.append('warehouse_id', String(params.warehouse_id));
+        if(params?.bin_id != null) qs.append('bin_id', String(params.bin_id));
+        if(params?.available) qs.append('available', '1');
+        if(params?.unreserved) qs.append('unreserved', '1');
+        if(params?.for_contract_id) qs.append('for_contract_id', String(params.for_contract_id));
+        if(params?.order) qs.append('order', params.order);
         return request(`/devices?${qs.toString()}`) as Promise<PaginatedResponse<Device>>;
     },
+    /** 序列号查询（WP4）：每个 SN 的物料、状态、位置、预留与按场景的判断；只读 */
+    lookupDevices: (serial_numbers: string[], context: SerialLookupContext) =>
+        request('/devices/lookup', json('POST', { serial_numbers, context })) as Promise<{ context: SerialLookupContext; results: SerialLookupRow[] }>,
     updateDevice: (id: number, data: any) => request(`/devices/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
     getDeviceHistory: (sn: string) => request(`/device-history/${sn}`),
     
@@ -1083,6 +1136,9 @@ export const api = {
     getStockSerials: (params: { product_id?: number | null; warehouse_id?: number | null }) =>
         request(`/stock/serials${toQuery(params)}`) as Promise<StockSerialRow[]>,
     updateProductStockSettings: (id: number, data: StockSettingsInput) => mutate<any>(`/products/${id}/stock-settings`, json('PUT', data), ['inventory']),
+    /** 移库：同一仓库内换库位，一步完成 */
+    moveStockBins: (data: BinMoveInput) =>
+        mutate<{ success: boolean; doc_no: string; doc_id: number; count: number }>('/stock/bin-moves', json('POST', data), ['warehouse', 'inventory', 'devices', 'stockDocuments']),
 
     // 到货验收
     getArrivalInspectionSetting: () => request('/system-settings/arrival-inspection') as Promise<{ enabled: boolean; check_items: Array<{ code: string; label: string }> }>,
@@ -1164,12 +1220,18 @@ export const api = {
     startStocktake: (id: number) => mutate<StocktakeDetail>(`/stocktakes/${id}/start`, json('POST', {}), ['stocktake']),
     voidStocktake: (id: number, reason: string) => mutate<StocktakeDetail>(`/stocktakes/${id}/void`, json('POST', { reason }), ['stocktake', 'confirm']),
     getStocktakeProgress: (id: number, userId?: number | null) => request(`/stocktakes/${id}/progress${toQuery({ user_id: userId })}`) as Promise<StocktakeProgress>,
+    /** 录入盘点结果（电脑端与手机端同一接口，按 client_scan_id 去重） */
+    uploadStocktakeScans: (id: number, scans: StocktakeScanInput[]) =>
+        mutate<{ results: StocktakeScanResult[]; progress: StocktakeProgress }>(`/stocktakes/${id}/scans`, json('POST', scans), ['stocktake']),
     /** 未盘完时先返回 need_confirm，确认后带 confirm: true 再提交；user_id 为代提交的盘点人 */
     submitStocktake: (id: number, data: { user_id?: number; confirm?: boolean }) =>
         mutate<{ need_confirm: boolean; uncounted?: number; message?: string; stocktake?: StocktakeDetail }>(`/stocktakes/${id}/submit`, json('POST', data), ['stocktake']),
     getStocktakeDiffs: (id: number) => request(`/stocktakes/${id}/diffs`) as Promise<StocktakeDiffsView>,
     updateStocktakeDiff: (id: number, diffId: number, data: { reason_code?: string; action?: string; note?: string; product_id?: number }) =>
         request(`/stocktakes/${id}/diffs/${diffId}`, json('PUT', data)) as Promise<StocktakeDiffsView>,
+    /** 全部按建议处理：未处理的差异按规则填上原因与处理方式 */
+    applyStocktakeSuggestions: (id: number) =>
+        request(`/stocktakes/${id}/diffs/apply-suggestions`, json('POST', {})) as Promise<StocktakeDiffsView & { applied: number }>,
     recountStocktake: (id: number, data: { bin_ids?: number[]; product_ids?: number[]; reason?: string }) =>
         mutate<StocktakeDetail>(`/stocktakes/${id}/recount`, json('POST', data), ['stocktake']),
     reviewConfirmStocktake: (id: number) => mutate<StocktakeDetail>(`/stocktakes/${id}/review-confirm`, json('POST', {}), ['stocktake', 'confirm', 'inventory', 'devices']),
@@ -1209,6 +1271,10 @@ export const api = {
     getEmergencyPlan: () => request('/system-settings/emergency-plan') as Promise<EmergencyPlanSetting>,
     saveEmergencyPlan: (attachment_id: number | null) =>
         mutate<EmergencyPlanSetting>('/system-settings/emergency-plan', json('PUT', { attachment_id }), ['site']),
+    /** 巡查养护是否需要院方确认：BATCH 按批确认（默认）；NONE 提交即完成 */
+    getInspectionConfirmMode: () => request('/system-settings/inspection-confirm-mode') as Promise<InspectionConfirmModeSetting>,
+    saveInspectionConfirmMode: (value: 'BATCH' | 'NONE') =>
+        mutate<InspectionConfirmModeSetting>('/system-settings/inspection-confirm-mode', json('PUT', { value }), ['site']),
 
     // 检查项、计划规则、年度运维计划
     getCheckItems: (params: { device_category?: string; kind?: string; all?: boolean } = {}) =>
@@ -1259,6 +1325,9 @@ export const api = {
     resendSiteConfirmation: (id: number) => mutate<SiteConfirmation[]>(`/site-confirmations/${id}/resend`, json('POST', {}), ['site']),
     closeSiteConfirmationUnconfirmed: (id: number, note: string) =>
         mutate<SiteConfirmation[]>(`/site-confirmations/${id}/close-unconfirmed`, json('POST', { note }), ['site', 'devices', 'contracts']),
+    /** 按批院方确认（巡查养护）：同一医院的一批记录一次签名或一条短信 */
+    requestSiteConfirmationBatch: (biz_ids: number[], data: SiteConfirmRequest) =>
+        mutate<BatchConfirmResult>('/site-confirmations/batch', json('POST', { biz_type: 'INSPECTION', biz_ids, ...data }), ['site']),
 
     // 巡查养护计划与记录
     getMaintenancePlans: (params: { status?: string; kind?: string; terminal_customer_id?: number | null; engineer_id?: number | null; mine?: boolean } = {}) =>
@@ -1270,6 +1339,13 @@ export const api = {
         mutate<MaintenancePlan>(`/maintenance-plans/${id}/reassign`, json('POST', { to_user_id, reason }), ['site']),
     adjustPlan: (id: number, data: { plan_date?: string; due_date?: string; reason: string }) =>
         mutate<MaintenancePlan>(`/maintenance-plans/${id}/adjust`, json('POST', data), ['site']),
+    batchReassignPlans: (plan_ids: number[], to_user_id: number, reason: string) =>
+        mutate<BatchPlanUpdateResult>('/maintenance-plans/batch-reassign', json('POST', { plan_ids, to_user_id, reason }), ['site']),
+    batchAdjustPlans: (plan_ids: number[], due_date: string, reason: string) =>
+        mutate<BatchPlanUpdateResult>('/maintenance-plans/batch-adjust', json('POST', { plan_ids, due_date, reason }), ['site']),
+    /** 一键批量完成：检查项全部按正常生成记录并提交；需现场填写的计划跳过并说明原因 */
+    batchCompleteInspections: (plan_ids: number[], note?: string) =>
+        mutate<BatchCompleteResult>('/inspection-records/batch-complete', json('POST', { plan_ids, note }), ['site']),
     getInspectionRecords: (params: { device_id?: number | null; terminal_customer_id?: number | null; kind?: string; status?: string; month?: string; mine?: boolean } = {}) =>
         request(`/inspection-records${toQuery({ device_id: params.device_id, terminal_customer_id: params.terminal_customer_id, kind: params.kind, status: params.status, month: params.month, mine: params.mine ? 1 : undefined })}`) as Promise<InspectionRecordRow[]>,
     getInspectionRecord: (id: number) => request(`/inspection-records/${id}`) as Promise<InspectionRecord>,
@@ -1327,6 +1403,7 @@ export const api = {
     // SPD 对接核查
     getSpdChecks: (params: { month?: string; terminal_customer_id?: number | null; mine?: boolean } = {}) =>
         request(`/spd-checks${toQuery({ month: params.month, terminal_customer_id: params.terminal_customer_id, mine: params.mine ? 1 : undefined })}`) as Promise<SpdCheck[]>,
+    getSpdCheck: (id: number) => request(`/spd-checks/${id}`) as Promise<SpdCheck>,
     saveSpdCheck: (id: number, data: SpdCheckInput) => mutate<SpdCheck>(`/spd-checks/${id}`, json('PUT', data), ['site']),
     submitSpdCheck: (id: number, data: SpdCheckInput) => mutate<SpdCheck>(`/spd-checks/${id}/submit`, json('POST', data), ['site']),
     spdCheckToIssue: (id: number, data: { description: string; severity?: string }) =>
@@ -1347,6 +1424,20 @@ export const api = {
     reopenMonthlyReport: (month: string, reason: string) =>
         mutate<MonthlyReport>(`/monthly-reports/${month}/reopen`, json('POST', { reason }), ['site']),
     printMonthlyReport: (month: string) => openHtml(`/monthly-reports/${month}/print`, `运维月报-${month}.html`),
+
+    // 期初数据导入（WP3）：模板、读取上传文件、预览、整批导入、导入记录
+    getImportKinds: () => request('/import/kinds') as Promise<ImportKindView[]>,
+    downloadImportTemplate: (kind: ImportKind) => downloadFile(`/import/${kind}/template`, `期初导入模板-${kind}.xlsx`),
+    parseImportFile: (kind: ImportKind, file: File) => {
+        const form = new FormData();
+        form.append('file', file, file.name);
+        return request(`/import/${kind}/parse`, { method: 'POST', body: form }) as Promise<ImportParseResult>;
+    },
+    previewImport: (kind: ImportKind, rows: SourceRow[]) =>
+        request(`/import/${kind}/preview`, json('POST', { rows })) as Promise<ImportPreviewResult>,
+    commitImport: (kind: ImportKind, rows: SourceRow[], file_name: string | null) =>
+        mutate<ImportCommitResult>(`/import/${kind}/commit`, json('POST', { rows, file_name }), ['contracts', 'inventory', 'stats', 'devices', 'stockDocuments', 'warehouse', 'site']),
+    getImportBatches: (kind?: ImportKind | null) => request(`/import/batches${kind ? `?kind=${kind}` : ''}`) as Promise<ImportBatch[]>,
 };
 
 /** 查询串：跳过空值 */

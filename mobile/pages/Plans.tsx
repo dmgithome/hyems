@@ -2,9 +2,9 @@
 // 逐项执行（默认正常，只点异常；数值超范围自动判异常；异常须说明、照片、现场处置；关键项异常选去向）→ 提交 → 院方确认。
 // 现场找不到设备：说明 + 照片，生成在用设备核对任务。执行中的内容存本机，断网不丢。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { MapPinOff, Printer } from 'lucide-react';
+import { CheckCheck, MapPinOff, PenLine, Printer } from 'lucide-react';
 import { parseScanText } from '../../shared/domain/deviceCode';
-import { evaluateCheckItem, validateCheckResults, type CheckResultInput } from '../../shared/domain/siteOps';
+import { CHECK_KIND_LABELS, evaluateCheckItem, validateCheckResults, type CheckResultInput } from '../../shared/domain/siteOps';
 import {
   currentGeo, daysBetween, getCached, go, http, loadJson, removeJson, saveJson, shortTime, shouldRenewRequestId, todayStr, uploadAttachment, useRequestId,
 } from '../lib';
@@ -36,6 +36,11 @@ export function PlansPage() {
   const [waiting, setWaiting] = useState<any[]>([]);
   const [error, setError] = useState('');
   const [sheet, setSheet] = useState<{ plans: any[]; code: string | null } | null>(null);
+  const [adhoc, setAdhoc] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [result, setResult] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const { requestId, reset } = useRequestId();
 
   const load = async () => {
     try {
@@ -60,23 +65,68 @@ export function PlansPage() {
     }
     return [...map.entries()];
   }, [plans]);
+  const waitingGroups = useMemo(() => {
+    const map = new Map<string, any[]>();
+    for (const r of waiting) {
+      const k = r.terminal_customer_name || '未关联医院';
+      map.set(k, [...(map.get(k) ?? []), r]);
+    }
+    return [...map.entries()];
+  }, [waiting]);
   const overdue = (plans ?? []).filter((p) => p.status === 'OVERDUE' || p.due_date < todayStr()).length;
 
   const onScan = (text: string) => {
     const sn = snOf(text).toUpperCase();
     const hits = (plans ?? []).filter((p) => String(p.device_sn ?? '').toUpperCase() === sn);
     if (hits.length === 0) {
-      navigator.vibrate?.([80, 60, 80]);
-      return toast(`${sn} 没有待执行的巡查养护计划`);
+      // 没有待执行的计划：可直接开始一次临时巡查（有该类别的未完成计划时自动挂上）
+      setAdhoc(text);
+      return;
     }
     setSheet({ plans: hits, code: text });
+  };
+
+  const toggle = (id: number) => setSelected((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+  const toggleGroup = (list: any[]) => setSelected((prev) => {
+    const next = new Set(prev);
+    const all = list.every((p) => next.has(p.id));
+    for (const p of list) {
+      if (all) next.delete(p.id);
+      else next.add(p.id);
+    }
+    return next;
+  });
+
+  /** 一键批量完成：勾选的计划全部按正常生成记录并提交 */
+  const completeSelected = async (list: any[]) => {
+    const chosen = list.filter((p) => selected.has(p.id));
+    if (!chosen.length || busy) return;
+    if (!window.confirm(`${chosen.length} 项计划的检查项全部记为“正常”并提交，执行人记为你本人。\n有异常的设备请取消勾选、扫码逐项填写。确认提交？`)) return;
+    setBusy(true);
+    try {
+      const r = await http<any>('/inspection-records/batch-complete', { method: 'POST', requestId, body: { plan_ids: chosen.map((p) => p.id) } });
+      reset();
+      setSelected(new Set());
+      setResult(r);
+      await load();
+    } catch (e: any) {
+      if (shouldRenewRequestId(e)) reset();
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <Page title="我的巡查养护">
       {error && <div className="m-banner bad">{error}</div>}
       {stale && <div className="m-banner">网络不通，显示的是上次加载的计划</div>}
-      {plans && plans.length > 0 && <ScanInput onCode={onScan} label="扫设备码开始" placeholder="或输入设备序列号" />}
+      {plans && <ScanInput onCode={onScan} label="扫设备码开始" placeholder="或输入设备序列号" />}
 
       {drafts.length > 0 && (
         <Card title="执行中" count={drafts.length}>
@@ -85,36 +135,129 @@ export function PlansPage() {
           </div>
         </Card>
       )}
-      {waiting.length > 0 && (
-        <Card title="待院方确认" count={waiting.length}>
+      {waitingGroups.map(([hospital, list]) => (
+        <Card key={`w-${hospital}`} title={`待院方确认 · ${hospital}`} count={list.length}>
+          {list.length > 1 && (
+            <button className="m-btn primary block" style={{ marginBottom: 8 }} onClick={() => go(`#/confirm-batch?ids=${list.map((r) => r.id).join(',')}`)}>
+              <PenLine size={16} />一次签名确认本院 {list.length} 条
+            </button>
+          )}
           <div className="m-list">
-            {waiting.map((r) => <Item key={r.id} href={`#/confirm-sign/INSPECTION/${r.id}`} title={`${r.record_no} · ${r.kind_label}`} sub={`${r.device_sn} · ${r.terminal_customer_name ?? ''} · 提交 ${shortTime(r.submitted_at)}`} right={<span className={`m-pill ${CONFIRM_STATUS.SENT.tone}`}>{r.outcome === 'HAS_ISSUE' ? '有异常' : '正常'}</span>} />)}
+            {list.map((r) => <Item key={r.id} href={`#/confirm-sign/INSPECTION/${r.id}`} title={`${r.record_no} · ${r.kind_label}`} sub={`${r.device_sn} · 提交 ${shortTime(r.submitted_at)}${r.entry_mode === 'BATCH' ? ' · 一键完成' : ''}`} right={<span className={`m-pill ${CONFIRM_STATUS.SENT.tone}`}>{r.outcome === 'HAS_ISSUE' ? '有异常' : '正常'}</span>} />)}
           </div>
         </Card>
-      )}
+      ))}
 
       {!plans && !error ? <Empty>加载中…</Empty> : plans?.length === 0 ? <Empty>没有待执行的巡查养护计划</Empty> : plans && (
         <>
-          <div className="m-muted">共 {plans.length} 项{overdue ? <>，<span style={{ color: 'var(--ew-error)' }}>已逾期 {overdue} 项</span></> : ''}</div>
-          {groups.map(([hospital, list]) => (
-            <Card key={hospital} title={hospital} count={`${list.length} 项`}>
-              <div className="m-list">
-                {list.map((p) => (
-                  <Item
-                    key={p.id}
-                    onClick={() => setSheet({ plans: [p], code: null })}
-                    title={<>{p.kind_label} · {p.model_name}</>}
-                    sub={`${p.device_sn}${p.location ? ` · ${p.location}` : ''} · 截止 ${shortTime(p.due_date)}`}
-                    right={<DuePill due={p.due_date} status={p.status} />}
-                  />
-                ))}
-              </div>
-            </Card>
-          ))}
+          <div className="m-muted">共 {plans.length} 项{overdue ? <>，<span style={{ color: 'var(--ew-error)' }}>已逾期 {overdue} 项</span></> : ''}。勾选后可“全部正常完成”，有异常的扫码逐项填写。</div>
+          {groups.map(([hospital, list]) => {
+            const picked = list.filter((p) => selected.has(p.id)).length;
+            const all = picked === list.length;
+            return (
+              <Card key={hospital} title={hospital} count={`${list.length} 项`}>
+                <div className="m-row between">
+                  <label className="m-check"><input type="checkbox" checked={all} onChange={() => toggleGroup(list)} />全选本院</label>
+                  {picked > 0 && <button className="m-btn primary sm" disabled={busy} onClick={() => void completeSelected(list)}><CheckCheck size={15} />{busy ? '提交中…' : `全部正常完成（${picked}）`}</button>}
+                </div>
+                <div className="m-list">
+                  {list.map((p) => (
+                    <Item
+                      key={p.id}
+                      icon={<label className="m-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={selected.has(p.id)} onChange={() => toggle(p.id)} /></label>}
+                      onClick={() => setSheet({ plans: [p], code: null })}
+                      title={<>{p.kind_label} · {p.model_name}</>}
+                      sub={`${p.device_sn}${p.location ? ` · ${p.location}` : ''} · 截止 ${shortTime(p.due_date)}`}
+                      right={<DuePill due={p.due_date} status={p.status} />}
+                    />
+                  ))}
+                </div>
+              </Card>
+            );
+          })}
         </>
       )}
       <PlanSheet data={sheet} onClose={() => setSheet(null)} onChanged={async () => { setSheet(null); await load(); }} />
+      <StartInspectionSheet open={adhoc !== null} deviceCode={adhoc ?? undefined} title={`${adhoc ? snOf(adhoc) : ''} 没有待执行的计划`} onClose={() => setAdhoc(null)} />
+      <BatchResultSheet result={result} waiting={waiting} onClose={() => setResult(null)} />
     </Page>
+  );
+}
+
+/** 批量完成结果：完成的按医院一次签名确认（连同本院其他待确认的记录），跳过的列出原因 */
+function BatchResultSheet({ result, waiting, onClose }: { result: any; waiting: any[]; onClose: () => void }) {
+  if (!result) return null;
+  const groups = new Map<string, number[]>();
+  for (const c of result.completed ?? []) {
+    const k = c.terminal_customer_name || '未关联医院';
+    const ids = groups.get(k) ?? waiting.filter((r) => (r.terminal_customer_id ?? null) === (c.terminal_customer_id ?? null)).map((r) => r.id);
+    groups.set(k, Array.from(new Set([...ids, c.record_id])));
+  }
+  return (
+    <Sheet open title="批量完成结果" onClose={onClose}>
+      <div className={`m-banner ${result.completed.length ? 'ok' : 'bad'}`}>
+        完成 {result.completed.length} 项{result.skipped.length ? `，跳过 ${result.skipped.length} 项` : ''}
+        {result.completed.length ? (result.confirm_mode === 'NONE' ? '；按设置无需院方确认，已直接完成' : '；请院方一次签名确认') : ''}
+      </div>
+      {result.confirm_mode !== 'NONE' && [...groups.entries()].map(([hospital, ids]) => (
+        <button key={hospital} className="m-btn primary block" onClick={() => go(`#/confirm-batch?ids=${ids.join(',')}`)}>
+          <PenLine size={16} />{hospital}：院方签名确认 {ids.length} 条
+        </button>
+      ))}
+      {result.skipped.length > 0 && (
+        <Card title="需逐台执行" count={result.skipped.length}>
+          <div className="m-list">
+            {result.skipped.map((s: any) => <Item key={s.plan_id} title={`${s.kind_label ?? ''} · ${s.device || s.plan_no || ''}`} sub={s.reason} />)}
+          </div>
+        </Card>
+      )}
+    </Sheet>
+  );
+}
+
+const ADHOC_KINDS = Object.entries(CHECK_KIND_LABELS);
+
+/**
+ * 开始巡查（扫到没有计划的设备、设备卡“开始巡查”）：有未完成计划时可选计划；也可直接开始一次临时巡查，
+ * 后端在该类别有未完成计划时自动挂上
+ */
+export function StartInspectionSheet({ open, deviceCode, deviceId, title, plans, onClose }: { open: boolean; deviceCode?: string; deviceId?: number; title: string; plans?: any[]; onClose: () => void }) {
+  const { toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  const geo = useRef<Promise<string | null> | null>(null);
+  useEffect(() => {
+    if (open) geo.current = currentGeo(5000);
+  }, [open]);
+  if (!open) return null;
+  const start = async (body: Record<string, unknown>) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const where = await Promise.race([geo.current ?? Promise.resolve(null), new Promise<null>((r) => window.setTimeout(() => r(null), 1500))]);
+      const r = await http<any>('/inspection-records/start', { method: 'POST', body: { ...body, ...(deviceId ? { device_id: deviceId } : { device_code: deviceCode }), geo: where ?? undefined } });
+      onClose();
+      go(`#/inspect/${r.id}`);
+    } catch (e: any) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet open title={title} onClose={onClose}>
+      {(plans ?? []).length > 0 && (
+        <Card title="待执行的计划">
+          <div className="m-list">
+            {plans!.map((p) => <Item key={p.id} onClick={() => void start({ plan_id: p.id })} title={`${CHECK_KIND_LABELS[p.kind as keyof typeof CHECK_KIND_LABELS] ?? p.kind} · ${p.plan_no}`} sub={`截止 ${shortTime(p.due_date)}`} right={<DuePill due={p.due_date} status={p.status} />} />)}
+          </div>
+        </Card>
+      )}
+      <div className="m-muted">开始一次临时巡查（该类别有未完成的计划时自动挂到计划上）：</div>
+      <div className="m-chips">
+        {ADHOC_KINDS.map(([k, label]) => <button type="button" key={k} className="m-chip" disabled={busy} onClick={() => void start({ kind: k })}>{label}</button>)}
+      </div>
+      <div className="m-muted m-small">开始时记录到场时间（允许定位时记录位置）。</div>
+    </Sheet>
   );
 }
 
@@ -367,8 +510,14 @@ export function InspectPage({ id }: { id: number }) {
     if (!window.confirm(`提交后不能修改。共 ${items.length} 项，异常 ${ngCount} 项${naCount ? `，不适用 ${naCount} 项` : ''}，确认提交？`)) return;
     setBusy(true);
     try {
-      await http(`/inspection-records/${id}/submit`, { method: 'POST', requestId, body: body() });
+      const done = await http<any>(`/inspection-records/${id}/submit`, { method: 'POST', requestId, body: body() });
       removeJson(backupKey);
+      // 按设置无需院方确认：提交即完成
+      if (done?.status === 'CONFIRMED') {
+        toast(`已提交${ngCount ? `，${ngCount} 项异常已按去向转出` : ''}（按设置无需院方确认）`);
+        go('#/plans');
+        return;
+      }
       toast(ngCount ? `已提交，${ngCount} 项异常已按去向转出` : '已提交');
       go(`#/confirm-sign/INSPECTION/${id}`);
     } catch (e: any) {
@@ -508,6 +657,7 @@ function RecordView({ rec }: { rec: any }) {
     <Page title={rec.record_no}>
       <RecordHeader rec={rec} />
       {rec.status === 'VOID' && <div className="m-banner bad">已作废：{rec.void_reason}</div>}
+      {rec.entry_mode === 'BATCH' && <div className="m-banner info">一键批量完成：检查项全部正常，由执行人确认提交</div>}
       {rec.corrects_record_id && <div className="m-banner info">更正记录（原记录 <a href={`#/inspect/${rec.corrects_record_id}`}>#{rec.corrects_record_id}</a>）：{rec.correct_reason}</div>}
       {rec.outcome === 'DEVICE_NOT_FOUND' ? (
         <Card title="现场找不到设备">
@@ -537,7 +687,7 @@ function RecordView({ rec }: { rec: any }) {
       {confirmations.length > 0 && (
         <Card title="院方确认">
           <div className="m-row between">
-            <span>{last.mode === 'SIGNATURE' ? '现场签名' : '短信确认'}{last.signer_name ? ` · ${last.signer_name}` : ''}</span>
+            <span>{last.mode === 'SIGNATURE' ? '现场签名' : last.mode === 'NONE' ? '按设置无需院方确认' : '短信确认'}{last.signer_name ? ` · ${last.signer_name}` : ''}{last.batch_size > 1 ? ` · 同批 ${last.batch_size} 条` : ''}</span>
             <span className={`m-pill ${CONFIRM_STATUS[last.status]?.tone ?? ''}`}>{CONFIRM_STATUS[last.status]?.label ?? last.status}</span>
           </div>
           {last.objection && <div className="m-banner bad" style={{ marginTop: 6 }}>院方意见：{last.objection}</div>}

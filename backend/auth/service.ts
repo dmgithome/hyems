@@ -215,6 +215,28 @@ export class RequestScope {
     return this.salesPartyCache.get(key)!;
   }
 
+  /** 安装位置所在医院；客户取本用户按客户授权中与该医院关联的客户，没有时取主客户 */
+  private siteParties(locationId: unknown): { customer_id: number | null; terminal_customer_id: number } | null {
+    if (locationId === null || locationId === undefined) return null;
+    const loc = this.db.prepare('SELECT terminal_customer_id FROM site_locations WHERE id = ?').get(Number(locationId)) as any;
+    if (!loc) return null;
+    const links = this.db.prepare('SELECT customer_id FROM terminal_customer_links WHERE terminal_customer_id = ? ORDER BY is_primary DESC, id').all(loc.terminal_customer_id) as any[];
+    const mine = new Set(this.user.scopes.filter((s) => s.scope_type === 'CUSTOMER').map((s) => Number(s.ref_id)));
+    const customer = links.find((l) => mine.has(Number(l.customer_id))) ?? links[0];
+    return { customer_id: customer?.customer_id ?? null, terminal_customer_id: Number(loc.terminal_customer_id) };
+  }
+
+  /** 按客户 / 终端客户授权可见的医院 */
+  private scopedTerminalIds(): number[] {
+    const ids = new Set(this.user.scopes.filter((s) => s.scope_type === 'TERMINAL_CUSTOMER' && s.ref_id).map((s) => Number(s.ref_id)));
+    const customers = this.user.scopes.filter((s) => s.scope_type === 'CUSTOMER' && s.ref_id).map((s) => Number(s.ref_id));
+    if (customers.length) {
+      const rows = this.db.prepare(`SELECT terminal_customer_id FROM terminal_customer_links WHERE customer_id IN (${customers.map(() => '?').join(',')})`).all(...customers) as any[];
+      rows.forEach((r) => ids.add(Number(r.terminal_customer_id)));
+    }
+    return Array.from(ids);
+  }
+
   private contractVisible(kind: ContractKind | null | undefined, id: unknown): boolean {
     if (!kind || id === null || id === undefined) return false;
     return this.visibleContractIds(kind).has(Number(id));
@@ -237,13 +259,15 @@ export class RequestScope {
         // 被派单 / 改派的工程师可见（S6）
         return { created_by_id: row.created_by_id, owner_id: row.owner_id, handler_id: row.technician_id, customer_id: row.customer_id, terminal_customer_id: row.terminal_customer_id };
       case 'DEVICE': {
-        // 按客户 / 终端客户授权时，设备通过其销售合同的客户判定（与设备列表 deviceSql 口径一致）
+        // 按客户 / 终端客户授权时，设备通过其销售合同的客户判定（与设备列表 deviceSql 口径一致）；
+        // 没有销售合同、但登记了安装位置的设备（期初导入的医院在用设备）按安装位置所在医院判定
         const sales = this.salesParties(row.sales_contract_id);
+        const site = sales ? null : this.siteParties(row.site_location_id);
         return {
           purchase_contract_visible: this.contractVisible('PURCHASE', row.purchase_contract_id),
           sales_contract_visible: this.contractVisible('SALES', row.sales_contract_id),
-          sales_customer_id: sales?.customer_id ?? null,
-          sales_terminal_customer_id: sales?.terminal_customer_id ?? null,
+          sales_customer_id: sales?.customer_id ?? site?.customer_id ?? null,
+          sales_terminal_customer_id: sales?.terminal_customer_id ?? site?.terminal_customer_id ?? null,
         };
       }
       case 'STOCK_DOCUMENT': {
@@ -284,9 +308,14 @@ export class RequestScope {
     const purchase = Array.from(this.visibleContractIds('PURCHASE'));
     const sales = Array.from(this.visibleContractIds('SALES'));
     const parts: string[] = [];
+    const terminals = this.scopedTerminalIds();
     if (purchase.length) parts.push(`${prefix}purchase_contract_id IN (${purchase.map(() => '?').join(',')})`);
     if (sales.length) parts.push(`${prefix}sales_contract_id IN (${sales.map(() => '?').join(',')})`);
+    // 没有销售合同的医院在用设备（期初导入）：按安装位置所在医院
+    if (terminals.length) {
+      parts.push(`(${prefix}sales_contract_id IS NULL AND ${prefix}site_location_id IN (SELECT id FROM site_locations WHERE terminal_customer_id IN (${terminals.map(() => '?').join(',')})))`);
+    }
     if (parts.length === 0) return { sql: '1=0', params: [] };
-    return { sql: `(${parts.join(' OR ')})`, params: [...purchase, ...sales] };
+    return { sql: `(${parts.join(' OR ')})`, params: [...purchase, ...sales, ...terminals] };
   }
 }

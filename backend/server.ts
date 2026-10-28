@@ -18,6 +18,7 @@ import {
     contractLineUpdateSchema,
     purchaseInboundSchema,
     salesOutboundSchema,
+    stockExecBatchSchema,
     paymentCreateSchema,
     receiptCreateSchema,
     invoiceCreateSchema,
@@ -58,11 +59,14 @@ import { localDate } from '../shared/domain/workCalendar';
 import { FlowError, FlowViews, initFlowSchema, runFlowSchedulerOnce, setupFlow, startFlowScheduler, type ContractOps } from './flow';
 import { FinanceService, initFinanceSchema, notifyPendingReceipt, receiptConfirmStatus, registerFinanceRoutes, runPaymentTermScheduler } from './finance';
 import { registerStockReversalRoutes } from './stock/reversal';
+import { ContractStockExec } from './stock/contractExec';
 import { initNotifySchema, NotifyService, registerNotifyRoutes, runDailyDigest, runDailyScan, runNotifyTick, runWeeklyDigest, startNotifyJobs, type DigestDeps } from './notify';
 import { createIdempotencyMiddleware, registerMobileRoutes, registerWechatRoutes, RepairService } from './mobile';
 import { initWarehouseSchema, runWarehouseJobs, setupWarehouse, startWarehouseJobs, type WarehouseJobDeps } from './warehouse';
 import { movementTypeLabel } from '../shared/domain/inventory';
 import { initSiteSchema, runSiteJobsAt, setupSite, startSiteJobs } from './site';
+import { createTodoCollector, registerTodoRoutes, type WarehouseTodoSource } from './todos';
+import { setupImport } from './import';
 import { publicBaseUrl as notifyPublicBaseUrl } from './notify/channels';
 import { loadAuthUser, RequestScope } from './auth/service';
 import { signDeviceCode } from '../shared/domain/deviceCode';
@@ -81,6 +85,8 @@ import {
     stopAuthJobs,
     validateContractOwner,
 } from './auth';
+import { terminalCustomerRefs } from './terminalCustomers';
+import { unifyTerminalCustomers } from './migrate-terminal-customers';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -119,6 +125,8 @@ app.use(cors({
 }));
 // 附件以 base64 上传，单独放宽请求体上限（须在全局 JSON 解析之前）
 app.use('/api/attachments', express.json({ limit: '30mb' }));
+// 期初数据导入（WP3）：预览与导入一次提交整批行
+app.use('/api/import', express.json({ limit: '20mb' }));
 app.use(express.json());
 
 // Request Logger
@@ -935,7 +943,8 @@ const initSchema = () => {
             created_at TEXT
         );
 
-        -- Terminal customers (customer sub-entity)
+        -- 旧表：终端客户曾是客户下的子记录。医院现在只在 companies（type_code='TERMINAL_CUSTOMER'）+ terminal_customer_links；
+        -- 本表保留不删，只有启动迁移（migrate-terminal-customers.ts）读取
         CREATE TABLE IF NOT EXISTS terminal_customers (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             company_id INTEGER NOT NULL,
@@ -1444,7 +1453,7 @@ const initSchema = () => {
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             custom_fields TEXT,
             FOREIGN KEY (customer_id) REFERENCES companies(id),
-            FOREIGN KEY (terminal_customer_id) REFERENCES terminal_customers(id)
+            FOREIGN KEY (terminal_customer_id) REFERENCES companies(id)
         );
 
         CREATE TABLE IF NOT EXISTS deposit_records (
@@ -1767,6 +1776,8 @@ initNotifySchema(db);
 initWarehouseSchema(db);
 // 现场运维（S6）：运维档案、验收、巡查养护、院方确认、维修时限、培训、SPD 核查、月报
 initSiteSchema(db);
+// 医院（终端客户）只在 companies：出借合同外键改指 companies；旧表 terminal_customers 还有未迁移的行时迁移一次（幂等）
+unifyTerminalCustomers(db);
 // 款项、分摊（S3）；在合同快照、流程事实、收付款登记中使用
 const financeService = new FinanceService(db);
 // 通知中心（S4）：消费 domain_events，写消息中心并推送
@@ -1885,30 +1896,14 @@ const getTerminalCustomerOfCompany = (
     companyId: number,
     terminalCustomerId: number
 ): { id: number; company_id: number; name: string } | null => {
-    // New model: terminal customer is a company (type_code='TERMINAL_CUSTOMER') linked via terminal_customer_links
-    try {
-        const tc = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(terminalCustomerId) as any;
-        if (tc && String(tc.type_code || '').toUpperCase() === 'TERMINAL_CUSTOMER') {
-            const link = db.prepare(
-                'SELECT id FROM terminal_customer_links WHERE terminal_customer_id=? AND customer_id=?'
-            ).get(terminalCustomerId, companyId) as any;
-            if (!link) return null;
-            return { id: Number(tc.id), company_id: Number(companyId), name: String(tc.name || '') };
-        }
-    } catch (e) {
-        // ignore and fall back to legacy table
-    }
-
-    // Legacy model: terminal customer is a sub-entity under one customer (terminal_customers.company_id)
-    try {
-        const row = db
-            .prepare('SELECT id, company_id, name FROM terminal_customers WHERE id=? AND company_id=?')
-            .get(terminalCustomerId, companyId) as any;
-        if (!row) return null;
-        return { id: Number(row.id), company_id: Number(row.company_id), name: String(row.name || '') };
-    } catch (e) {
-        return null;
-    }
+    // 医院只有一个来源：companies（type_code='TERMINAL_CUSTOMER'），经 terminal_customer_links 关联客户
+    const tc = db.prepare(`SELECT id, name FROM companies WHERE id=? AND type_code='TERMINAL_CUSTOMER'`).get(terminalCustomerId) as any;
+    if (!tc) return null;
+    const link = db.prepare(
+        'SELECT id FROM terminal_customer_links WHERE terminal_customer_id=? AND customer_id=?'
+    ).get(terminalCustomerId, companyId) as any;
+    if (!link) return null;
+    return { id: Number(tc.id), company_id: Number(companyId), name: String(tc.name || '') };
 };
 
 // ============================================
@@ -2364,7 +2359,7 @@ app.delete('/api/companies/:id', (req, res) => {
         return res.status(400).json({ error: '合作伙伴ID非法' });
     }
 
-    const company = db.prepare('SELECT id FROM companies WHERE id = ?').get(companyId) as any;
+    const company = db.prepare('SELECT id, type_code FROM companies WHERE id = ?').get(companyId) as any;
     if (!company) {
         return res.status(404).json({ error: '合作伙伴不存在' });
     }
@@ -2416,6 +2411,13 @@ app.delete('/api/companies/:id', (req, res) => {
     const hitRefs = Object.entries(refs || {})
         .filter(([, count]) => Number(count) > 0)
         .map(([key, count]) => `${refLabels[key]} ${count} 条`);
+    // 医院：再查上面没覆盖的引用（出借合同、现场运维、现场备件仓、用户数据范围等）
+    if (company.type_code === 'TERMINAL_CUSTOMER') {
+        const counted = new Set(['sales_contracts', 'repair_tickets', 'return_orders', 'loan_orders', 'improvement_suggestions']);
+        for (const r of terminalCustomerRefs(db, companyId)) {
+            if (!counted.has(r.table)) hitRefs.push(`${r.label} ${r.count} 条`);
+        }
+    }
 
     if (hitRefs.length > 0) {
         return res.status(409).json({
@@ -2428,17 +2430,38 @@ app.delete('/api/companies/:id', (req, res) => {
 });
 
 // 1.1 TERMINAL CUSTOMERS (under customer)
+// 医院（终端客户）只有一个来源：companies（type_code='TERMINAL_CUSTOMER'）+ terminal_customer_links。
+// 客户详情页的“终端客户维护”在这里新建医院并关联本客户、修改医院资料、解除关联或删除。
+const customerForTerminalError = (companyId: number): { status: number; error: string } | null => {
+    const company = db.prepare('SELECT id, type_code FROM companies WHERE id=?').get(companyId) as any;
+    if (!company) return { status: 404, error: '客户不存在' };
+    if (String(company.type_code || '').toUpperCase() !== 'CUSTOMER') {
+        return { status: 400, error: '仅允许在“客户”下维护终端客户' };
+    }
+    return null;
+};
+
+/** 解除医院与客户的关联；删掉的是主关联时，把剩下的第一条设为主关联 */
+const removeTerminalCustomerLink = (terminalCustomerId: number, customerId: number) => {
+    const link = db.prepare(
+        'SELECT id, is_primary FROM terminal_customer_links WHERE terminal_customer_id=? AND customer_id=?'
+    ).get(terminalCustomerId, customerId) as any;
+    if (!link) return;
+    db.prepare('DELETE FROM terminal_customer_links WHERE id=?').run(link.id);
+    if (Number(link.is_primary) === 1) {
+        const another = db.prepare(
+            'SELECT id FROM terminal_customer_links WHERE terminal_customer_id=? ORDER BY id LIMIT 1'
+        ).get(terminalCustomerId) as any;
+        if (another) db.prepare('UPDATE terminal_customer_links SET is_primary=1 WHERE id=?').run(another.id);
+    }
+};
+
 app.get('/api/companies/:id/terminal-customers', (req, res) => {
     const companyId = Number(req.params.id);
     if (!companyId) return res.status(400).json({ error: '客户ID非法' });
+    const bad = customerForTerminalError(companyId);
+    if (bad) return res.status(bad.status).json({ error: bad.error });
 
-    const company = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(companyId) as any;
-    if (!company) return res.status(404).json({ error: '客户不存在' });
-    if (String(company.type_code || '').toUpperCase() !== 'CUSTOMER') {
-        return res.status(400).json({ error: '仅允许在“客户”下维护终端客户' });
-    }
-
-    // 从关联表查询该客户关联的终端客户（新模型）
     const linked = db.prepare(`
         SELECT 
             c.id,
@@ -2455,93 +2478,71 @@ app.get('/api/companies/:id/terminal-customers', (req, res) => {
         WHERE l.customer_id = ? AND c.type_code = 'TERMINAL_CUSTOMER'
         ORDER BY l.is_primary DESC, c.id DESC
     `).all(companyId, companyId) as any[];
-
-    if (linked.length > 0) {
-        return res.json(linked);
-    }
-
-    // 兼容：旧模型（terminal_customers 表）还未迁移时，回退到旧表数据
-    const legacy = db.prepare(`
-        SELECT
-            id,
-            company_id,
-            name,
-            contact_name,
-            contact_phone,
-            address,
-            notes,
-            created_at,
-            1 as is_primary
-        FROM terminal_customers
-        WHERE company_id = ?
-        ORDER BY id DESC
-    `).all(companyId);
-
-    res.json(legacy);
+    res.json(linked);
 });
 
 app.post('/api/companies/:id/terminal-customers', (req, res) => {
     const companyId = Number(req.params.id);
     if (!companyId) return res.status(400).json({ error: '客户ID非法' });
-
-    const company = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(companyId) as any;
-    if (!company) return res.status(404).json({ error: '客户不存在' });
-    if (String(company.type_code || '').toUpperCase() !== 'CUSTOMER') {
-        return res.status(400).json({ error: '仅允许在“客户”下维护终端客户' });
-    }
+    const bad = customerForTerminalError(companyId);
+    if (bad) return res.status(bad.status).json({ error: bad.error });
 
     const name = String(req.body?.name || '').trim();
     if (!name) return res.status(400).json({ error: '终端客户名称必填' });
 
+    const typeLabel = (db.prepare(`SELECT label FROM enum_items WHERE type_code='COMPANY_TYPE' AND id='TERMINAL_CUSTOMER'`).get() as any)?.label || '终端客户';
     const today = new Date().toISOString().split('T')[0];
-    const info = db.prepare(`
-        INSERT INTO terminal_customers (company_id, name, contact_name, contact_phone, address, notes, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
-        companyId,
-        name,
-        req.body?.contact_name || null,
-        req.body?.contact_phone || null,
-        req.body?.address || null,
-        req.body?.notes || null,
-        today
-    );
-    res.json({ id: info.lastInsertRowid });
+    const createTx = db.transaction(() => {
+        const newId = Number(db.prepare(`
+            INSERT INTO companies (name, company_type_name, type_code, contact_name, contact_phone, address, notes, custom_fields, created_at)
+            VALUES (?, ?, 'TERMINAL_CUSTOMER', ?, ?, ?, ?, '{}', ?)
+        `).run(
+            name,
+            typeLabel,
+            req.body?.contact_name || null,
+            req.body?.contact_phone || null,
+            req.body?.address || null,
+            req.body?.notes || null,
+            today
+        ).lastInsertRowid);
+        // 新建的医院只关联本客户，即为主关联
+        db.prepare(`
+            INSERT INTO terminal_customer_links (terminal_customer_id, customer_id, is_primary, created_at)
+            VALUES (?, ?, 1, ?)
+        `).run(newId, companyId, today);
+        return newId;
+    });
+    res.json({ id: createTx() });
 });
 
 app.put('/api/companies/:id/terminal-customers/:terminalId', (req, res) => {
     const companyId = Number(req.params.id);
     const terminalId = Number(req.params.terminalId);
     if (!companyId || !terminalId) return res.status(400).json({ error: '参数非法' });
+    const bad = customerForTerminalError(companyId);
+    if (bad) return res.status(bad.status).json({ error: bad.error });
 
-    const company = db.prepare('SELECT id, type_code FROM companies WHERE id=?').get(companyId) as any;
-    if (!company) return res.status(404).json({ error: '客户不存在' });
-    if (String(company.type_code || '').toUpperCase() !== 'CUSTOMER') {
-        return res.status(400).json({ error: '仅允许在“客户”下维护终端客户' });
-    }
-
-    const existing = db.prepare('SELECT id FROM terminal_customers WHERE id=? AND company_id=?').get(terminalId, companyId) as any;
-    if (!existing) return res.status(404).json({ error: '终端客户不存在' });
+    // 只能改关联在本客户下的医院（医院资料各客户共用，改了处处生效）
+    if (!getTerminalCustomerOfCompany(companyId, terminalId)) return res.status(404).json({ error: '终端客户不存在' });
 
     const name = String(req.body?.name || '').trim();
     if (!name) return res.status(400).json({ error: '终端客户名称必填' });
 
     db.prepare(`
-        UPDATE terminal_customers SET
+        UPDATE companies SET
             name=?,
             contact_name=?,
             contact_phone=?,
             address=?,
             notes=?
-        WHERE id=? AND company_id=?
+        WHERE id=? AND type_code='TERMINAL_CUSTOMER'
     `).run(
         name,
         req.body?.contact_name || null,
         req.body?.contact_phone || null,
         req.body?.address || null,
         req.body?.notes || null,
-        terminalId,
-        companyId
+        terminalId
     );
     res.json({ success: true });
 });
@@ -2551,24 +2552,29 @@ app.delete('/api/companies/:id/terminal-customers/:terminalId', (req, res) => {
     const terminalId = Number(req.params.terminalId);
     if (!companyId || !terminalId) return res.status(400).json({ error: '参数非法' });
 
-    const existing = db.prepare('SELECT id FROM terminal_customers WHERE id=? AND company_id=?').get(terminalId, companyId) as any;
-    if (!existing) return res.status(404).json({ error: '终端客户不存在' });
+    if (!getTerminalCustomerOfCompany(companyId, terminalId)) return res.status(404).json({ error: '终端客户不存在' });
 
-    const refs = db.prepare(`
-        SELECT
-            (SELECT COUNT(*) FROM sales_contracts WHERE terminal_customer_id=?) +
-            (SELECT COUNT(*) FROM repair_tickets WHERE terminal_customer_id=?) +
-            (SELECT COUNT(*) FROM return_orders WHERE terminal_customer_id=?) +
-            (SELECT COUNT(*) FROM loan_orders WHERE terminal_customer_id=?) +
-            (SELECT COUNT(*) FROM improvement_suggestions WHERE terminal_customer_id=?) AS c
-    `).get(terminalId, terminalId, terminalId, terminalId, terminalId) as any;
-
-    if ((refs?.c || 0) > 0) {
-        return res.status(409).json({ error: '无法删除：该终端客户已被业务单据引用' });
+    const otherLinks = Number((db.prepare(
+        'SELECT COUNT(*) AS n FROM terminal_customer_links WHERE terminal_customer_id=? AND customer_id<>?'
+    ).get(terminalId, companyId) as any).n);
+    if (otherLinks > 0) {
+        // 医院还关联着其他客户：只解除与本客户的关联
+        db.transaction(() => removeTerminalCustomerLink(terminalId, companyId))();
+        return res.json({ success: true, deleted: false });
     }
 
-    db.prepare('DELETE FROM terminal_customers WHERE id=? AND company_id=?').run(terminalId, companyId);
-    res.json({ success: true });
+    // 只关联本客户：没有业务引用时连医院一起删除；有引用时不能删（医院至少保留一个关联客户）
+    const refs = terminalCustomerRefs(db, terminalId);
+    if (refs.length > 0) {
+        return res.status(409).json({
+            error: `无法删除：该终端客户已被业务单据引用（${refs.map((r) => `${r.label} ${r.count} 条`).join('，')}）`,
+        });
+    }
+    db.transaction(() => {
+        db.prepare('DELETE FROM terminal_customer_links WHERE terminal_customer_id=?').run(terminalId);
+        db.prepare(`DELETE FROM companies WHERE id=? AND type_code='TERMINAL_CUSTOMER'`).run(terminalId);
+    })();
+    res.json({ success: true, deleted: true });
 });
 
 // 客户关联终端客户 API - Requirements: 5.3
@@ -2663,24 +2669,9 @@ app.delete('/api/customers/:id/unlink-terminal-customer/:terminalId', (req, res)
         return res.status(400).json({ error: '终端客户必须保留至少一个关联客户，无法解除最后一个关联' });
     }
     
-    // 删除关联
-    db.prepare(
-        'DELETE FROM terminal_customer_links WHERE terminal_customer_id=? AND customer_id=?'
-    ).run(terminalCustomerId, customerId);
-    
-    // 如果删除的是主关联，需要将另一个关联设为主关联
-    if (existingLink.is_primary === 1) {
-        const anotherLink = db.prepare(
-            'SELECT id FROM terminal_customer_links WHERE terminal_customer_id=? LIMIT 1'
-        ).get(terminalCustomerId) as any;
-        
-        if (anotherLink) {
-            db.prepare(
-                'UPDATE terminal_customer_links SET is_primary=1 WHERE id=?'
-            ).run(anotherLink.id);
-        }
-    }
-    
+    // 删除关联；删掉的是主关联时补选新的主关联
+    db.transaction(() => removeTerminalCustomerLink(terminalCustomerId, customerId))();
+
     res.json({ success: true });
 });
 
@@ -2692,28 +2683,13 @@ app.get('/api/terminal-customers/:id/stats', (req, res) => {
         return res.status(400).json({ error: '终端客户ID非法' });
     }
 
-    // 优先按新模型（companies.type_code='TERMINAL_CUSTOMER'）校验
-    let terminalCustomerName: string | null = null;
-    try {
-        const tc = db
-            .prepare('SELECT id, name, type_code FROM companies WHERE id=?')
-            .get(terminalCustomerId) as any;
-        if (tc && String(tc.type_code || '').toUpperCase() === 'TERMINAL_CUSTOMER') {
-            terminalCustomerName = String(tc.name || '');
-        }
-    } catch (e) {}
-
-    // 兼容旧模型（terminal_customers 表）
-    if (!terminalCustomerName) {
-        try {
-            const legacy = db.prepare('SELECT id, name FROM terminal_customers WHERE id=?').get(terminalCustomerId) as any;
-            if (legacy) terminalCustomerName = String(legacy.name || '');
-        } catch (e) {}
-    }
-
-    if (!terminalCustomerName) {
+    const tc = db
+        .prepare(`SELECT name FROM companies WHERE id=? AND type_code='TERMINAL_CUSTOMER'`)
+        .get(terminalCustomerId) as any;
+    if (!tc) {
         return res.status(404).json({ error: '终端客户不存在' });
     }
+    const terminalCustomerName = String(tc.name || '');
 
     const sales = db.prepare(`
         SELECT
@@ -3171,6 +3147,16 @@ const site = setupSite(app, db, {
     logRepair: (ticketId, _action, description) => createOperationLog('REPAIR_TICKET', ticketId, 'UPDATE', description),
 });
 financeService.acceptanceDateOf = (id) => site.acceptance.acceptanceDate(id);
+// 期初数据导入（WP3）：物料、合作伙伴与医院、在库设备、数量库存、未执行完的合同、医院在用设备
+setupImport(app, db, {
+    ledger: warehouse.ledger,
+    profiles: site.profiles,
+    maintenance: site.maintenance,
+    flow: flowEngine,
+    createContract: (type, body) => (type === 'PURCHASE' ? createPurchaseContract(body) : createSalesContract(body)),
+    syncAggregates: (type, id) => { getContractSyncAggregates(type, id); },
+    log: (entity, id, description) => { createOperationLog(entity, id, 'CREATE', description); },
+});
 
 const warehouseJobDeps: WarehouseJobDeps = {
     wh: warehouse.wh,
@@ -3213,6 +3199,19 @@ const digestDeps: DigestDeps = {
 
 registerNotifyRoutes(app, db, notifyService);
 registerWechatRoutes(app, db, qrSecret);
+// 我的待办（WP6）：电脑端「我的待办」与手机首页共用同一汇总（backend/todos.ts）
+const warehouseTodos: WarehouseTodoSource = {
+    confirmTasks: (userId) => warehouse.confirm.myTasks(userId, 'pending'),
+    transfersToReceive: () => warehouse.wh.listTransfers({ mine: true }),
+    myStocktakes: () => warehouse.st.list({ mine: true }).filter((s) => s.my_role === 'COUNTER' ? ['DRAFT', 'COUNTING'].includes(s.status) : s.status === 'REVIEWING'),
+    pendingInspections: () => Number((db.prepare(`SELECT COUNT(*) AS c FROM inspection_lines WHERE result IS NULL`).get() as any).c),
+    oldPartsDue: (userId) => db.prepare(`
+        SELECT i.id AS issue_id, i.issue_no, COUNT(*) AS count FROM material_issue_lines l JOIN material_issues i ON i.id = l.issue_id
+        WHERE i.created_by = ? AND l.old_part_disposal <> 'NONE' AND l.old_part_received_at IS NULL AND i.status <> 'REVERSED' GROUP BY i.id
+    `).all(userId) as any[],
+};
+const todoCollector = createTodoCollector(db, { views: flowViews, notify: notifyService, warehouse: warehouseTodos });
+registerTodoRoutes(app, todoCollector);
 registerMobileRoutes(app, db, {
     views: flowViews,
     finance: financeService,
@@ -3221,15 +3220,9 @@ registerMobileRoutes(app, db, {
     deviceHistory: (sn) => buildDeviceHistory(sn),
     deviceLog: (deviceId, description, oldValue, newValue) => createOperationLog('DEVICE', deviceId, 'UPDATE', description, 'location', oldValue, newValue),
     qrSecret,
+    todos: todoCollector,
     warehouse: {
-        confirmTasks: (userId) => warehouse.confirm.myTasks(userId, 'pending'),
-        transfersToReceive: () => warehouse.wh.listTransfers({ mine: true }),
-        myStocktakes: () => warehouse.st.list({ mine: true }).filter((s) => s.my_role === 'COUNTER' ? ['DRAFT', 'COUNTING'].includes(s.status) : s.status === 'REVIEWING'),
-        pendingInspections: () => Number((db.prepare(`SELECT COUNT(*) AS c FROM inspection_lines WHERE result IS NULL`).get() as any).c),
-        oldPartsDue: (userId) => db.prepare(`
-            SELECT i.id AS issue_id, i.issue_no, COUNT(*) AS count FROM material_issue_lines l JOIN material_issues i ON i.id = l.issue_id
-            WHERE i.created_by = ? AND l.old_part_disposal <> 'NONE' AND l.old_part_received_at IS NULL AND i.status <> 'REVERSED' GROUP BY i.id
-        `).all(userId) as any[],
+        ...warehouseTodos,
         usableMessage: (sn, contractId) => {
             try {
                 warehouse.ledger.assertUsable([sn], contractId);
@@ -3294,119 +3287,127 @@ app.get('/api/purchase-contracts', (req, res) => {
         };
     }));
 });
-app.post('/api/purchase-contracts', (req, res) => {
-    const parsed = purchaseContractCreateSchema.safeParse(req.body);
+/**
+ * 新建采购合同（草稿）：接口与期初导入（backend/import）共用同一套校验与写入。
+ * 不通过时抛 createHttpError（status、message、details）；写入在事务内（调用方已开事务时为保存点）。
+ */
+const createPurchaseContract = (body: unknown): number => {
+    const parsed = purchaseContractCreateSchema.safeParse(body);
     if (!parsed.success) {
         const details = parsed.error.flatten();
-        return res.status(400).json({ error: getFirstValidationMessage(details), details });
+        throw createHttpError(400, getFirstValidationMessage(details), details);
     }
 
+    const data = parsed.data as any;
+    const amountViolations = validateOptionalAmount(data.adjustment_amount, {
+        field: 'adjustment_amount',
+        label: '调整金额',
+    });
+    if (amountViolations.length > 0) {
+        throw createHttpError(400, getFirstRuleViolationMessage(amountViolations), amountViolations);
+    }
+    const dateViolations = validatePurchaseContractDates(data);
+    if (dateViolations.length > 0) {
+        throw createHttpError(400, dateViolations[0].message, dateViolations);
+    }
+
+    // 合同负责人：默认发起人；指定他人时需在职且具有合同发起人或部门负责人角色
+    if (data.owner_id) {
+        const ownerError = validateContractOwner(db, data.owner_id);
+        if (ownerError) throw createHttpError(400, ownerError);
+    }
+    const ownerId = data.owner_id ?? actorId();
+
+    const supplier = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(data.supplier_id) as any;
+    if (!supplier) {
+        throw createHttpError(404, '供应商不存在');
+    }
+    if (String(supplier.type_code || '').toUpperCase() !== 'SUPPLIER') {
+        throw createHttpError(400, 'supplier_id 必须指向供应商类型合作伙伴');
+    }
+
+    if (!data.supplier_name) {
+        data.supplier_name = supplier?.name || '';
+    }
+    const lineDraftResult = Array.isArray(data.lines) && data.lines.length > 0
+        ? prepareContractLineDrafts('PURCHASE', null, data.lines as ContractLineDraftPayload[])
+        : null;
+    const effectiveAdjustmentAmount = roundCurrencyAmount(data.adjustment_amount || 0);
+    const effectiveTotalAmount = lineDraftResult
+        ? computeDerivedContractTotal(lineDraftResult.nextGoodsAmount, effectiveAdjustmentAmount)
+        : Number(data.total_amount);
+
+    let contractId = 0;
+    const tx = db.transaction(() => {
+        const info = db.prepare(`
+            INSERT INTO purchase_contracts (
+                contract_no,
+                supplier_id,
+                supplier_name,
+                total_amount,
+                goods_amount,
+                adjustment_amount,
+                created_at,
+                warranty_start_date,
+                warranty_end_date,
+                delivery_deadline,
+                notes,
+                custom_fields,
+                payment_progress_id,
+                audit_status,
+                created_by_id,
+                owner_id
+            ) VALUES (
+                @contract_no,
+                @supplier_id,
+                @supplier_name,
+                @total_amount,
+                @goods_amount,
+                @adjustment_amount,
+                @created_at,
+                @warranty_start_date,
+                @warranty_end_date,
+                @delivery_deadline,
+                @notes,
+                @custom_fields,
+                @payment_progress_id,
+                @audit_status,
+                @created_by_id,
+                @owner_id
+            )
+        `).run({
+            contract_no: data.contract_no,
+            supplier_id: data.supplier_id,
+            supplier_name: data.supplier_name || '',
+            total_amount: effectiveTotalAmount,
+            goods_amount: 0,
+            adjustment_amount: effectiveAdjustmentAmount,
+            created_at: data.created_at,
+            warranty_start_date: data.warranty_start_date ?? null,
+            warranty_end_date: data.warranty_end_date ?? null,
+            delivery_deadline: data.delivery_deadline ?? null,
+            notes: data.notes ?? null,
+            custom_fields: JSON.stringify(data.custom_fields || {}),
+            payment_progress_id: 'NOT_STARTED',
+            audit_status: 'DRAFT',
+            created_by_id: actorId(),
+            owner_id: ownerId,
+        });
+        contractId = Number(info.lastInsertRowid);
+
+        if (lineDraftResult) {
+            applyContractLineDrafts('PURCHASE', contractId, lineDraftResult.prepared);
+        }
+        syncPurchaseContractAggregates(contractId);
+        recordContractVersion('PURCHASE', contractId, 'CREATE');
+    });
+    tx();
+    return contractId;
+};
+app.post('/api/purchase-contracts', (req, res) => {
     try {
-        const data = parsed.data as any;
-        const amountViolations = validateOptionalAmount(data.adjustment_amount, {
-            field: 'adjustment_amount',
-            label: '调整金额',
-        });
-        if (amountViolations.length > 0) {
-            return res.status(400).json({ error: getFirstRuleViolationMessage(amountViolations), details: amountViolations });
-        }
-        const dateViolations = validatePurchaseContractDates(data);
-        if (dateViolations.length > 0) {
-            return res.status(400).json({ error: dateViolations[0].message, details: dateViolations });
-        }
-
-        // 合同负责人：默认发起人；指定他人时需在职且具有合同发起人或部门负责人角色
-        if (data.owner_id) {
-            const ownerError = validateContractOwner(db, data.owner_id);
-            if (ownerError) return res.status(400).json({ error: ownerError });
-        }
-        const ownerId = data.owner_id ?? actorId();
-
-        const supplier = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(data.supplier_id) as any;
-        if (!supplier) {
-            return res.status(404).json({ error: '供应商不存在' });
-        }
-        if (String(supplier.type_code || '').toUpperCase() !== 'SUPPLIER') {
-            return res.status(400).json({ error: 'supplier_id 必须指向供应商类型合作伙伴' });
-        }
-
-        if (!data.supplier_name) {
-            data.supplier_name = supplier?.name || '';
-        }
-        const lineDraftResult = Array.isArray(data.lines) && data.lines.length > 0
-            ? prepareContractLineDrafts('PURCHASE', null, data.lines as ContractLineDraftPayload[])
-            : null;
-        const effectiveAdjustmentAmount = roundCurrencyAmount(data.adjustment_amount || 0);
-        const effectiveTotalAmount = lineDraftResult
-            ? computeDerivedContractTotal(lineDraftResult.nextGoodsAmount, effectiveAdjustmentAmount)
-            : Number(data.total_amount);
-
-        let contractId = 0;
-        const tx = db.transaction(() => {
-            const info = db.prepare(`
-                INSERT INTO purchase_contracts (
-                    contract_no,
-                    supplier_id,
-                    supplier_name,
-                    total_amount,
-                    goods_amount,
-                    adjustment_amount,
-                    created_at,
-                    warranty_start_date,
-                    warranty_end_date,
-                    delivery_deadline,
-                    notes,
-                    custom_fields,
-                    payment_progress_id,
-                    audit_status,
-                    created_by_id,
-                    owner_id
-                ) VALUES (
-                    @contract_no,
-                    @supplier_id,
-                    @supplier_name,
-                    @total_amount,
-                    @goods_amount,
-                    @adjustment_amount,
-                    @created_at,
-                    @warranty_start_date,
-                    @warranty_end_date,
-                    @delivery_deadline,
-                    @notes,
-                    @custom_fields,
-                    @payment_progress_id,
-                    @audit_status,
-                    @created_by_id,
-                    @owner_id
-                )
-            `).run({
-                contract_no: data.contract_no,
-                supplier_id: data.supplier_id,
-                supplier_name: data.supplier_name || '',
-                total_amount: effectiveTotalAmount,
-                goods_amount: 0,
-                adjustment_amount: effectiveAdjustmentAmount,
-                created_at: data.created_at,
-                warranty_start_date: data.warranty_start_date ?? null,
-                warranty_end_date: data.warranty_end_date ?? null,
-                delivery_deadline: data.delivery_deadline ?? null,
-                notes: data.notes ?? null,
-                custom_fields: JSON.stringify(data.custom_fields || {}),
-                payment_progress_id: 'NOT_STARTED',
-                audit_status: 'DRAFT',
-                created_by_id: actorId(),
-                owner_id: ownerId,
-            });
-            contractId = Number(info.lastInsertRowid);
-
-            if (lineDraftResult) {
-                applyContractLineDrafts('PURCHASE', contractId, lineDraftResult.prepared);
-            }
-            syncPurchaseContractAggregates(contractId);
-            recordContractVersion('PURCHASE', contractId, 'CREATE');
-        });
-        tx();
-        res.json({ id: contractId, audit_status: 'DRAFT' });
+        const id = createPurchaseContract(req.body);
+        res.json({ id, audit_status: 'DRAFT' });
     } catch (error: any) {
         if (error?.status) {
             return res.status(error.status).json({ error: error.message, details: error.details });
@@ -3581,140 +3582,148 @@ app.get('/api/sales-contracts', (req, res) => {
         };
     }));
 });
-app.post('/api/sales-contracts', (req, res) => {
-    const parsed = salesContractCreateSchema.safeParse(req.body);
+/**
+ * 新建销售合同（草稿）：接口与期初导入（backend/import）共用同一套校验与写入。
+ * 不通过时抛 createHttpError（status、message、details）；写入在事务内（调用方已开事务时为保存点）。
+ */
+const createSalesContract = (body: unknown): number => {
+    const parsed = salesContractCreateSchema.safeParse(body);
     if (!parsed.success) {
         const details = parsed.error.flatten();
-        return res.status(400).json({ error: getFirstValidationMessage(details), details });
+        throw createHttpError(400, getFirstValidationMessage(details), details);
     }
 
+    const data = parsed.data as any;
+    const amountViolations = validateOptionalAmount(data.adjustment_amount, {
+        field: 'adjustment_amount',
+        label: '调整金额',
+    });
+    if (amountViolations.length > 0) {
+        throw createHttpError(400, getFirstRuleViolationMessage(amountViolations), amountViolations);
+    }
+    const dateViolations = validateSalesContractDates(data);
+    if (dateViolations.length > 0) {
+        throw createHttpError(400, dateViolations[0].message, dateViolations);
+    }
+
+    // 合同负责人：默认发起人；指定他人时需在职且具有合同发起人或部门负责人角色
+    if (data.owner_id) {
+        const ownerError = validateContractOwner(db, data.owner_id);
+        if (ownerError) throw createHttpError(400, ownerError);
+    }
+    const ownerId = data.owner_id ?? actorId();
+
+    if (!data.sign_company_name) {
+        const customer = db.prepare('SELECT name FROM companies WHERE id=?').get(data.customer_id) as any;
+        data.sign_company_name = customer?.name || '';
+    }
+
+    const customerCompany = getCustomerCompany(Number(data.customer_id));
+    if (!customerCompany) {
+        throw createHttpError(400, '请选择有效客户');
+    }
+    const terminal = getTerminalCustomerOfCompany(Number(data.customer_id), Number(data.terminal_customer_id));
+    if (!terminal) {
+        throw createHttpError(400, '终端客户不属于该客户或不存在');
+    }
+    data.terminal_customer_name = terminal.name;
+    const lineDraftResult = Array.isArray(data.lines) && data.lines.length > 0
+        ? prepareContractLineDrafts('SALES', null, data.lines as ContractLineDraftPayload[])
+        : null;
+    const effectiveAdjustmentAmount = roundCurrencyAmount(data.adjustment_amount || 0);
+    const effectiveTotalAmount = lineDraftResult
+        ? computeDerivedContractTotal(lineDraftResult.nextGoodsAmount, effectiveAdjustmentAmount)
+        : Number(data.total_amount);
+
+    let contractId = 0;
+    const tx = db.transaction(() => {
+        const info = db.prepare(`
+            INSERT INTO sales_contracts (
+                contract_no,
+                customer_id,
+                terminal_customer_id,
+                terminal_customer_name,
+                sign_company_name,
+                project_name,
+                total_amount,
+                goods_amount,
+                adjustment_amount,
+                signed_date,
+                warranty_start_date,
+                warranty_end_date,
+                receivable_amount,
+                pending_invoice_amount,
+                receive_progress_id,
+                invoice_progress_id,
+                audit_status,
+                delivery_deadline,
+                remarks,
+                custom_fields,
+                created_by_id,
+                owner_id
+            ) VALUES (
+                @contract_no,
+                @customer_id,
+                @terminal_customer_id,
+                @terminal_customer_name,
+                @sign_company_name,
+                @project_name,
+                @total_amount,
+                @goods_amount,
+                @adjustment_amount,
+                @signed_date,
+                @warranty_start_date,
+                @warranty_end_date,
+                @receivable_amount,
+                @pending_invoice_amount,
+                @receive_progress_id,
+                @invoice_progress_id,
+                @audit_status,
+                @delivery_deadline,
+                @remarks,
+                @custom_fields,
+                @created_by_id,
+                @owner_id
+            )
+        `).run({
+            contract_no: data.contract_no,
+            customer_id: data.customer_id,
+            terminal_customer_id: data.terminal_customer_id,
+            terminal_customer_name: data.terminal_customer_name || '',
+            sign_company_name: data.sign_company_name || '',
+            project_name: data.project_name,
+            total_amount: effectiveTotalAmount,
+            goods_amount: 0,
+            adjustment_amount: effectiveAdjustmentAmount,
+            signed_date: data.signed_date,
+            warranty_start_date: data.warranty_start_date,
+            warranty_end_date: data.warranty_end_date,
+            receivable_amount: effectiveTotalAmount,
+            pending_invoice_amount: effectiveTotalAmount,
+            receive_progress_id: 'NOT_STARTED',
+            invoice_progress_id: 'NOT_STARTED',
+            audit_status: 'DRAFT',
+            delivery_deadline: data.delivery_deadline ?? null,
+            remarks: data.remarks ?? null,
+            custom_fields: JSON.stringify(data.custom_fields || {}),
+            created_by_id: actorId(),
+            owner_id: ownerId,
+        });
+        contractId = Number(info.lastInsertRowid);
+
+        if (lineDraftResult) {
+            applyContractLineDrafts('SALES', contractId, lineDraftResult.prepared);
+        }
+        syncSalesContractAggregates(contractId);
+        recordContractVersion('SALES', contractId, 'CREATE');
+    });
+    tx();
+    return contractId;
+};
+app.post('/api/sales-contracts', (req, res) => {
     try {
-        const data = parsed.data as any;
-        const amountViolations = validateOptionalAmount(data.adjustment_amount, {
-            field: 'adjustment_amount',
-            label: '调整金额',
-        });
-        if (amountViolations.length > 0) {
-            return res.status(400).json({ error: getFirstRuleViolationMessage(amountViolations), details: amountViolations });
-        }
-        const dateViolations = validateSalesContractDates(data);
-        if (dateViolations.length > 0) {
-            return res.status(400).json({ error: dateViolations[0].message, details: dateViolations });
-        }
-
-        // 合同负责人：默认发起人；指定他人时需在职且具有合同发起人或部门负责人角色
-        if (data.owner_id) {
-            const ownerError = validateContractOwner(db, data.owner_id);
-            if (ownerError) return res.status(400).json({ error: ownerError });
-        }
-        const ownerId = data.owner_id ?? actorId();
-
-        if (!data.sign_company_name) {
-            const customer = db.prepare('SELECT name FROM companies WHERE id=?').get(data.customer_id) as any;
-            data.sign_company_name = customer?.name || '';
-        }
-
-        const customerCompany = getCustomerCompany(Number(data.customer_id));
-        if (!customerCompany) {
-            return res.status(400).json({ error: '请选择有效客户' });
-        }
-        const terminal = getTerminalCustomerOfCompany(Number(data.customer_id), Number(data.terminal_customer_id));
-        if (!terminal) {
-            return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
-        }
-        data.terminal_customer_name = terminal.name;
-        const lineDraftResult = Array.isArray(data.lines) && data.lines.length > 0
-            ? prepareContractLineDrafts('SALES', null, data.lines as ContractLineDraftPayload[])
-            : null;
-        const effectiveAdjustmentAmount = roundCurrencyAmount(data.adjustment_amount || 0);
-        const effectiveTotalAmount = lineDraftResult
-            ? computeDerivedContractTotal(lineDraftResult.nextGoodsAmount, effectiveAdjustmentAmount)
-            : Number(data.total_amount);
-
-        let contractId = 0;
-        const tx = db.transaction(() => {
-            const info = db.prepare(`
-                INSERT INTO sales_contracts (
-                    contract_no,
-                    customer_id,
-                    terminal_customer_id,
-                    terminal_customer_name,
-                    sign_company_name,
-                    project_name,
-                    total_amount,
-                    goods_amount,
-                    adjustment_amount,
-                    signed_date,
-                    warranty_start_date,
-                    warranty_end_date,
-                    receivable_amount,
-                    pending_invoice_amount,
-                    receive_progress_id,
-                    invoice_progress_id,
-                    audit_status,
-                    delivery_deadline,
-                    remarks,
-                    custom_fields,
-                    created_by_id,
-                    owner_id
-                ) VALUES (
-                    @contract_no,
-                    @customer_id,
-                    @terminal_customer_id,
-                    @terminal_customer_name,
-                    @sign_company_name,
-                    @project_name,
-                    @total_amount,
-                    @goods_amount,
-                    @adjustment_amount,
-                    @signed_date,
-                    @warranty_start_date,
-                    @warranty_end_date,
-                    @receivable_amount,
-                    @pending_invoice_amount,
-                    @receive_progress_id,
-                    @invoice_progress_id,
-                    @audit_status,
-                    @delivery_deadline,
-                    @remarks,
-                    @custom_fields,
-                    @created_by_id,
-                    @owner_id
-                )
-            `).run({
-                contract_no: data.contract_no,
-                customer_id: data.customer_id,
-                terminal_customer_id: data.terminal_customer_id,
-                terminal_customer_name: data.terminal_customer_name || '',
-                sign_company_name: data.sign_company_name || '',
-                project_name: data.project_name,
-                total_amount: effectiveTotalAmount,
-                goods_amount: 0,
-                adjustment_amount: effectiveAdjustmentAmount,
-                signed_date: data.signed_date,
-                warranty_start_date: data.warranty_start_date,
-                warranty_end_date: data.warranty_end_date,
-                receivable_amount: effectiveTotalAmount,
-                pending_invoice_amount: effectiveTotalAmount,
-                receive_progress_id: 'NOT_STARTED',
-                invoice_progress_id: 'NOT_STARTED',
-                audit_status: 'DRAFT',
-                delivery_deadline: data.delivery_deadline ?? null,
-                remarks: data.remarks ?? null,
-                custom_fields: JSON.stringify(data.custom_fields || {}),
-                created_by_id: actorId(),
-                owner_id: ownerId,
-            });
-            contractId = Number(info.lastInsertRowid);
-
-            if (lineDraftResult) {
-                applyContractLineDrafts('SALES', contractId, lineDraftResult.prepared);
-            }
-            syncSalesContractAggregates(contractId);
-            recordContractVersion('SALES', contractId, 'CREATE');
-        });
-        tx();
-        res.json({ id: contractId, audit_status: 'DRAFT' });
+        const id = createSalesContract(req.body);
+        res.json({ id, audit_status: 'DRAFT' });
     } catch (error: any) {
         if (error?.status) {
             return res.status(error.status).json({ error: error.message, details: error.details });
@@ -4763,231 +4772,70 @@ const sendStockError = (res: any, e: any, fallback: string) => {
     return res.status(500).json({ error: fallback });
 };
 
+// 采购入库、销售出库：逐行校验与写库存在 backend/stock/contractExec.ts；单行接口（手机端、旧页面）与整单接口共用
+const contractExec = new ContractStockExec({
+    db,
+    warehouse: () => warehouse,
+    operationalBlock: (type, contract, operation) => getContractOperationalBlockMessage(type, contract, operation),
+    onShipped: (serials) => site.profiles.onShipped(serials),
+    recheck: (type, id) => flowEngine.recheckAuto(type, id),
+});
+
 app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
-    const contractId = Number(req.params.id);
-    const contract = db.prepare('SELECT * FROM purchase_contracts WHERE id=?').get(contractId) as any;
-    if (!contract) return res.status(404).json({ error: '采购合同不存在' });
-    const operationBlockedMessage = getContractOperationalBlockMessage('PURCHASE', contract, '入库');
-    if (operationBlockedMessage) {
-        return res.status(409).json({ error: operationBlockedMessage });
-    }
-
-    const parsed = purchaseInboundSchema.safeParse(req.body);
-    if (!parsed.success) {
-        return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
-    }
-    const { contract_line_id, serial_numbers, quantity, bin_id } = parsed.data as any;
-
-    const contractLine = db.prepare(`
-        SELECT * FROM purchase_contract_lines
-        WHERE id = ? AND contract_id = ?
-    `).get(Number(contract_line_id), contractId) as any;
-    if (!contractLine) return res.status(404).json({ error: '采购合同明细行不存在' });
-
-    const product = db.prepare('SELECT * FROM products WHERE id=?').get(contractLine.product_model_id) as any;
-    if (!product) return res.status(404).json({ error: '指定的产品型号不存在' });
-    const isSerial = (product.track_mode || 'SERIAL') === 'SERIAL';
-    const remaining = Math.max(0, (contractLine.quantity || 0) - (contractLine.delivered_quantity || 0));
-
-    let uniqueSns: string[] = [];
-    let qty = 0;
-    if (isSerial) {
-        const sns = ((serial_numbers || []) as any[])
-            .map(sn => String(sn || '').trim())
-            .filter(sn => !!sn);
-        if (sns.length === 0) {
-            return res.status(400).json({ error: '请至少提供一个设备 SN' });
-        }
-        uniqueSns = Array.from(new Set(sns));
-        if (uniqueSns.length !== sns.length) {
-            return res.status(400).json({ error: 'SN 列表中存在重复值，请检查后重试' });
-        }
-        const placeholders = uniqueSns.map(() => '?').join(',');
-        const existing = db.prepare(`SELECT serial_number, status_id FROM devices WHERE serial_number IN (${placeholders})`).all(...uniqueSns) as any[];
-        // 已冲红、已退供应商的设备档案可复用（S3 需求 5.4、S5 退回供应商后重新到货），其他状态按“SN 已存在”拒绝
-        const blockedExisting = existing.filter(e => !['REVERSED', 'RETURNED'].includes(e.status_id));
-        if (blockedExisting.length > 0) {
-            const dupList = blockedExisting.map(e => e.serial_number).join(', ');
-            return res.status(409).json({ error: `以下 SN 已存在，无法重复入库: ${dupList}` });
-        }
-        qty = uniqueSns.length;
-    } else {
-        if ((serial_numbers || []).length > 0) return res.status(400).json({ error: `${product.model_name}按数量管理，请填写数量` });
-        qty = Number(quantity);
-        if (!(qty > 0)) return res.status(400).json({ error: '入库数量必须大于 0' });
-    }
-
-    // 校验：不得超过合同明细计划数量（防止执行层超过计划层）
-    if (qty > remaining) {
-        return res.status(409).json({ error: isSerial ? `入库数量超过合同明细剩余数量（剩余 ${remaining} 台）` : `入库数量超过合同明细剩余数量（剩余 ${remaining}）` });
-    }
-
     try {
-        const ledger = warehouse.ledger;
-        const target = ledger.resolveWarehouse(parsed.data as any);
-        if (!target.counts_available || target.status !== 'ACTIVE') {
-            return res.status(400).json({ error: `不能直接入库到${target.name}，请选择总仓或现场备件仓` });
-        }
-        const bin = ledger.requireBin(target.id, bin_id ?? null);
-        // 到货需验收（S5）：先进待检区，验收合格后再移入目标仓库
-        const inspection = warehouse.wh.arrivalInspectionOn();
-        const place = inspection ? { warehouse_id: ledger.systemWarehouse('INSPECTION').id, bin_id: 0 } : { warehouse_id: target.id, bin_id: bin };
-        let docNo = '';
-        db.transaction(() => {
-            const posted = ledger.postStockDocument({
-                prefix: 'PI', business_type: 'PURCHASE_IN', direction: 'IN',
-                contract_id: contractId, contract_type: 'PURCHASE', company_id: contract.supplier_id || null, company_name: contract.supplier_name || null,
-                remarks: inspection ? `到货待检，验收后放入${target.name}` : '',
-                lines: [{
-                    product_id: product.id, contract_line_id: contractLine.id, from: null, to: place,
-                    serial_numbers: isSerial ? uniqueSns : undefined, quantity: isSerial ? undefined : qty,
-                    create_devices: isSerial ? { model_name: product.model_name, model_code: product.model_code ?? null, purchase_contract_id: contractId, source: 'PURCHASE' } : undefined,
-                }],
-            });
-            docNo = posted.doc_no;
-            if (inspection) {
-                warehouse.wh.createInspectionLines(posted.id, contractId, contractLine.id, product.id, { serials: isSerial ? uniqueSns : undefined, quantity: isSerial ? undefined : qty, intendedWarehouseId: target.id });
-            }
-            // 合同明细已入库数量（含待检）：从单据汇总的执行结果
-            db.prepare(`UPDATE purchase_contract_lines SET delivered_quantity = COALESCE(delivered_quantity, 0) + ? WHERE id = ?`).run(qty, contractLine.id);
-        })();
-        flowEngine.recheckAuto('PURCHASE', contractId);
-        res.json({ success: true, count: qty, doc_no: docNo, inspection });
+        const contractId = Number(req.params.id);
+        contractExec.requireContract('PURCHASE', contractId, '入库');
+        const parsed = purchaseInboundSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
+        const r = contractExec.purchaseInbound(contractId, { lines: [parsed.data as any] });
+        res.json({ success: true, count: r.count, doc_no: r.doc_no, doc_id: r.doc_id, inspection: r.inspection });
+    } catch (e: any) {
+        sendStockError(res, e, '采购入库失败');
+    }
+});
+
+// 整单入库（WP4）：一次提交合同的多行，一张多行入库单；任一行不通过整单不写
+app.post('/api/purchase-contracts/:id/inbound-batch', (req, res) => {
+    try {
+        const contractId = Number(req.params.id);
+        contractExec.requireContract('PURCHASE', contractId, '入库');
+        const parsed = stockExecBatchSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
+        res.json(contractExec.purchaseInbound(contractId, parsed.data as any, { batch: true }));
     } catch (e: any) {
         sendStockError(res, e, '采购入库失败');
     }
 });
 
 app.post('/api/sales-contracts/:id/outbound', (req, res) => {
-    const contractId = Number(req.params.id);
-    const contract = db.prepare('SELECT * FROM sales_contracts WHERE id=?').get(contractId) as any;
-    if (!contract) return res.status(404).json({ error: '销售合同不存在' });
-    const operationBlockedMessage = getContractOperationalBlockMessage('SALES', contract, '出库');
-    if (operationBlockedMessage) {
-        return res.status(409).json({ error: operationBlockedMessage });
-    }
-
-    const parsed = salesOutboundSchema.safeParse(req.body);
-    if (!parsed.success) {
-        return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
-    }
-    const { contract_line_id, serial_numbers, quantity, warehouse_id, bin_id } = parsed.data as any;
-
-    const contractLine = db.prepare(`
-        SELECT * FROM sales_contract_lines
-        WHERE id = ? AND contract_id = ?
-    `).get(Number(contract_line_id), contractId) as any;
-    if (!contractLine) return res.status(404).json({ error: '销售合同明细行不存在' });
-    const product = db.prepare('SELECT * FROM products WHERE id=?').get(contractLine.product_model_id) as any;
-    const isSerial = (product?.track_mode || 'SERIAL') === 'SERIAL';
-    const remaining = Math.max(0, (contractLine.quantity || 0) - (contractLine.shipped_quantity || 0));
-    const ledger = warehouse.ledger;
-    const docBase = {
-        prefix: 'SO', business_type: 'SALES_OUT', direction: 'OUT' as const,
-        contract_id: contractId, contract_type: 'SALES' as const, company_id: contract.customer_id || null, company_name: contract.sign_company_name || null,
-        terminal_customer_id: contract.terminal_customer_id || null, terminal_customer_name: contract.terminal_customer_name || null,
-    };
-
-    if (!isSerial) {
-        if ((serial_numbers || []).length > 0) return res.status(400).json({ error: `${product.model_name}按数量管理，请填写数量` });
-        const qty = Number(quantity);
-        if (!(qty > 0)) return res.status(400).json({ error: '出库数量必须大于 0' });
-        if (qty > remaining) return res.status(409).json({ error: `出库数量超过合同明细剩余数量（剩余 ${remaining}）` });
-        try {
-            const from = ledger.resolveWarehouse({ warehouse_id });
-            if (!from.counts_available) return res.status(409).json({ error: `${from.name}的库存暂不可用` });
-            const bin = ledger.requireBin(from.id, bin_id ?? null);
-            // 可用 = 余额 − 其他合同的预留（本合同预留的可以出）
-            const available = ledger.availableQty(product.id, from.id, contractId);
-            if (qty > available) return res.status(409).json({ error: `${product.model_name}在${from.name}可用只有 ${available}（其余已预留给其他合同）` });
-            let docNo = '';
-            db.transaction(() => {
-                const posted = ledger.postStockDocument({ ...docBase, lines: [{ product_id: product.id, quantity: qty, from: { warehouse_id: from.id, bin_id: bin }, to: null, contract_line_id: contractLine.id }] });
-                docNo = posted.doc_no;
-                db.prepare(`UPDATE sales_contract_lines SET shipped_quantity = COALESCE(shipped_quantity, 0) + ? WHERE id = ?`).run(qty, contractLine.id);
-                warehouse.wh.consumeReservations(contractId, contractLine.id, { warehouseId: from.id, quantity: qty, docNo: posted.doc_no });
-            })();
-            flowEngine.recheckAuto('SALES', contractId);
-            return res.json({ success: true, count: qty, doc_no: docNo });
-        } catch (e: any) {
-            return sendStockError(res, e, '销售出库失败');
-        }
-    }
-
-    const sns = ((serial_numbers || []) as any[])
-        .map(sn => String(sn || '').trim())
-        .filter(sn => !!sn);
-    if (sns.length === 0) {
-        return res.status(400).json({ error: '请至少提供一个设备 SN' });
-    }
-
-    const uniqueSns = Array.from(new Set(sns));
-    if (uniqueSns.length !== sns.length) {
-        return res.status(400).json({ error: 'SN 列表中存在重复值，请检查后重试' });
-    }
-
-    const placeholders = uniqueSns.map(() => '?').join(',');
-    const devices = db.prepare(`SELECT * FROM devices WHERE serial_number IN (${placeholders})`).all(...uniqueSns) as any[];
-    if (devices.length !== uniqueSns.length) {
-        const found = new Set(devices.map(d => d.serial_number));
-        const missing = uniqueSns.filter(sn => !found.has(sn));
-        return res.status(404).json({ error: `以下 SN 未找到对应设备: ${missing.join(', ')}` });
-    }
-
-    const invalidStatus = devices.filter(d => d.status_id !== 'STOCK');
-    if (invalidStatus.length > 0) {
-        const list = invalidStatus.map(d => d.serial_number).join(', ');
-        return res.status(409).json({ error: `以下 SN 当前不在在库状态，无法出库: ${list}` });
-    }
-
-    // 校验：设备型号必须与合同明细行一致
-    const invalidModel = devices.filter(d => Number(d.product_model_id) !== Number(contractLine.product_model_id));
-    if (invalidModel.length > 0) {
-        const list = invalidModel.map(d => d.serial_number).join(', ');
-        return res.status(409).json({ error: `以下 SN 型号与合同明细不一致，无法出库: ${list}` });
-    }
-
-    // 校验：不得超过合同明细计划数量
-    if (uniqueSns.length > remaining) {
-        return res.status(409).json({ error: `出库数量超过合同明细剩余数量（剩余 ${remaining} 台）` });
-    }
-
     try {
-        // S5：所在仓库计入可用（不在待检、不合格、维修、在途），且未预留给其他合同
-        ledger.assertUsable(uniqueSns, contractId);
-        let docNo = '';
-        db.transaction(() => {
-            // 同一合同明细行可能跨仓、跨库位出库：按位置分组
-            const groups = new Map<string, { warehouse_id: number; bin_id: number; sns: string[] }>();
-            devices.forEach((d: any) => {
-                const key = `${d.warehouse_id}:${d.bin_id ?? 0}`;
-                if (!groups.has(key)) groups.set(key, { warehouse_id: d.warehouse_id, bin_id: d.bin_id ?? 0, sns: [] });
-                groups.get(key)!.sns.push(d.serial_number);
-            });
-            const posted = ledger.postStockDocument({
-                ...docBase,
-                lines: Array.from(groups.values()).map((g) => ({
-                    product_id: contractLine.product_model_id, serial_numbers: g.sns, from: { warehouse_id: g.warehouse_id, bin_id: g.bin_id }, to: null, out_status: 'SOLD', contract_line_id: contractLine.id,
-                })),
-            });
-            docNo = posted.doc_no;
-            const updateDevice = db.prepare(`UPDATE devices SET sales_contract_id = ?, current_company_name = ? WHERE serial_number = ?`);
-            uniqueSns.forEach((sn) => updateDevice.run(contractId, contract.sign_company_name || null, sn));
-            // S6：有终端客户的销售出库，设备进入“待安装”
-            if (contract.terminal_customer_id) site.profiles.onShipped(uniqueSns);
-            // Update contract line shipped_quantity（从单据汇总的执行结果）
-            db.prepare(`UPDATE sales_contract_lines SET shipped_quantity = COALESCE(shipped_quantity, 0) + ? WHERE id = ?`).run(uniqueSns.length, contractLine.id);
-            // 预留：本合同预留的记为已出库；出了未预留的设备则释放等量预留
-            warehouse.wh.consumeReservations(contractId, contractLine.id, { serials: uniqueSns, docNo: posted.doc_no });
-        })();
-        flowEngine.recheckAuto('SALES', contractId);
-        res.json({ success: true, count: uniqueSns.length, doc_no: docNo });
+        const contractId = Number(req.params.id);
+        contractExec.requireContract('SALES', contractId, '出库');
+        const parsed = salesOutboundSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
+        const r = contractExec.salesOutbound(contractId, { lines: [parsed.data as any] });
+        res.json({ success: true, count: r.count, doc_no: r.doc_no, doc_id: r.doc_id });
+    } catch (e: any) {
+        sendStockError(res, e, '销售出库失败');
+    }
+});
+
+// 整单出库（WP4）：一次提交合同的多行，一张多行出库单；任一行不通过整单不写
+app.post('/api/sales-contracts/:id/outbound-batch', (req, res) => {
+    try {
+        const contractId = Number(req.params.id);
+        contractExec.requireContract('SALES', contractId, '出库');
+        const parsed = stockExecBatchSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
+        res.json(contractExec.salesOutbound(contractId, parsed.data as any, { batch: true }));
     } catch (e: any) {
         sendStockError(res, e, '销售出库失败');
     }
 });
 
 // 5. DEVICES
+// 列表；设备选择（WP4）用的筛选：仓库 warehouse_id、库位 bin_id（0 = 不分库位）、available=1 所在仓库计入可用、
+// unreserved=1 未被预留（for_contract_id 合同自己的预留不算）、order=fifo 按入库先后；每行带仓库、库位、预留合同
 app.get('/api/devices', (req, res) => {
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 20;
@@ -4995,39 +4843,60 @@ app.get('/api/devices', (req, res) => {
     const search = req.query.q as string;
     const status = req.query.status as string;
     const productModelId = req.query.product_model_id as string;
+    const warehouseId = Number(req.query.warehouse_id) || null;
+    const binId = req.query.bin_id !== undefined && req.query.bin_id !== '' ? Number(req.query.bin_id) : null;
+    const forContractId = Number(req.query.for_contract_id) || null;
 
     // 数据范围：设备按关联采购 / 销售合同是否可见判定
-    const scope = deviceScopeSql();
-    let query = `SELECT * FROM devices WHERE ${scope.sql}`;
-    let countQuery = `SELECT count(*) as count FROM devices WHERE ${scope.sql}`;
+    const scope = deviceScopeSql('d');
+    const from = `FROM devices d
+        LEFT JOIN warehouses w ON w.id = d.warehouse_id
+        LEFT JOIN warehouse_bins b ON b.id = d.bin_id AND d.bin_id > 0
+        LEFT JOIN stock_reservations r ON r.serial_number = d.serial_number AND r.status = 'ACTIVE'
+        LEFT JOIN sales_contracts rc ON rc.id = r.contract_id
+        WHERE ${scope.sql}`;
+    let where = '';
     const params: any[] = [...scope.params];
 
     if (search) {
         const like = `%${search}%`;
-        const clause = ' AND (serial_number LIKE ? OR model_name LIKE ? OR model_code LIKE ?)';
-        query += clause;
-        countQuery += clause;
-        params.push(like, like, like);
+        where += ' AND (d.serial_number LIKE ? OR d.model_name LIKE ? OR d.model_code LIKE ? OR w.name LIKE ? OR b.code LIKE ?)';
+        params.push(like, like, like, like, like);
     }
     if (status && status !== 'ALL') {
-        const clause = ' AND status_id = ?';
-        query += clause;
-        countQuery += clause;
+        where += ' AND d.status_id = ?';
         params.push(status);
     }
     if (productModelId) {
-        const clause = ' AND product_model_id = ?';
-        query += clause;
-        countQuery += clause;
+        where += ' AND d.product_model_id = ?';
         params.push(Number(productModelId));
     }
+    if (warehouseId) {
+        where += ' AND d.warehouse_id = ?';
+        params.push(warehouseId);
+    }
+    if (binId !== null && Number.isFinite(binId)) {
+        where += ' AND COALESCE(d.bin_id, 0) = ?';
+        params.push(binId);
+    }
+    if (req.query.available === '1') where += ' AND COALESCE(w.counts_available, 1) = 1';
+    if (req.query.unreserved === '1') {
+        where += ' AND (r.id IS NULL OR r.contract_id IS ?)';
+        params.push(forContractId);
+    }
 
-    query += ' ORDER BY id DESC LIMIT ? OFFSET ?';
-    const totalResult = db.prepare(countQuery).get(...params) as any;
-    const rows = db.prepare(query).all(...params, limit, offset);
+    const order = req.query.order === 'fifo'
+        ? ` ORDER BY COALESCE(d.inbound_at, '') ASC, d.serial_number ASC`
+        : ' ORDER BY d.id DESC';
+    const totalResult = db.prepare(`SELECT count(*) as count ${from}${where}`).get(...params) as any;
+    const rows = db.prepare(`
+        SELECT d.*, w.name AS warehouse_name, w.type AS warehouse_type, COALESCE(w.counts_available, 1) AS warehouse_counts_available,
+            b.code AS bin_code, r.contract_id AS reserved_for, rc.contract_no AS reserved_contract_no
+        ${from}${where}${order} LIMIT ? OFFSET ?
+    `).all(...params, limit, offset);
 
     res.json({
-        data: rows.map((r: any) => ({...r, custom_fields: JSON.parse(r.custom_fields || '{}')})),
+        data: rows.map((r: any) => ({ ...r, warehouse_counts_available: Boolean(r.warehouse_counts_available), custom_fields: JSON.parse(r.custom_fields || '{}') })),
         total: totalResult ? totalResult.count : 0,
         page, limit
     });

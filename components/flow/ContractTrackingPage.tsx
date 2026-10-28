@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { Bell, ChevronDown, ChevronRight, Eye, Zap } from 'lucide-react';
 import { api } from '../../services/api';
 import { useStore } from '../../store/useStore';
+import { useFocusTarget } from '../../store/navFocus';
 import { Modal } from '../Modal';
 import type { ContractTrackingRow, FlowContractType, MyTaskItem, TrackingBoard } from '../../types';
 import { FlowPanel } from './FlowPanel';
@@ -24,6 +25,14 @@ export const ContractTrackingPage: React.FC = () => {
   const [opened, setOpened] = useState<{ type: FlowContractType; id: number; no: string } | null>(null);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
+
+  // 从「我的待办」进入：直接打开该合同的流程（WP6）
+  useFocusTarget('contract-tracking', (t) => {
+    const type = t.params?.contract_type === 'PURCHASE' ? 'PURCHASE' : t.params?.contract_type === 'SALES' ? 'SALES' : null;
+    if (!t.id || !type) return;
+    setTab('todo');
+    setOpened({ type: typeOf(type), id: t.id, no: String(t.params?.contract_no ?? '') });
+  });
 
   useEffect(() => {
     let cancelled = false;

@@ -1,15 +1,12 @@
-// 首页：待我处理（已超时 / 今天 / 其他，含仓储待办）、卡住的合同、到期款项、维保与借出到期、快捷入口；
-// 现场运维（S6）入口与计数：我的计划、我的异常、验收、培训、SPD 核查（按权限显示）
+// 首页：待我处理（已超时 / 今天 / 其他；与电脑端「我的待办」同一来源，含仓储、巡查计划、待院方确认、异常、验收、SPD 核查）、
+// 卡住的合同、到期款项、维保与借出到期、快捷入口；现场运维（S6）入口与计数：我的计划、我的异常、验收、培训、SPD 核查（按权限显示）
 import React, { useEffect, useState } from 'react';
 import { ScanLine, Wrench, Wallet, MessageSquarePlus, PackagePlus, PackageMinus, Handshake, AlertTriangle, ClipboardList, CircleAlert, BadgeCheck, GraduationCap, FileSearch } from 'lucide-react';
 import { go, http, shortTime, todayStr, yuan } from '../lib';
 import { Card, Empty, Item, Page, SlaPill, useApp } from '../ui';
+import { TODO_TYPE_SHORT } from '../../shared/domain/myTodos';
 
-const KIND_LABEL: Record<string, string> = {
-  FLOW_TASK: '合同', REPAIR: '维修', RECEIPT_CONFIRM: '收款', FOLLOWUP: '跟进',
-  // 仓储（S5）
-  CONFIRM: '确认', TRANSFER_RECEIVE: '调拨', STOCKTAKE: '盘点', INSPECTION: '验收', OLD_PART: '旧件',
-};
+const KIND_LABEL: Record<string, string> = TODO_TYPE_SHORT;
 
 interface SiteTile { label: string; icon: React.ComponentType<{ size?: number }>; to: string; count: number; alert: boolean }
 

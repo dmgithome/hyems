@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { ClipboardList, Download, Pencil, Play, Plus, RotateCcw, Send, Smartphone, Undo2, X } from 'lucide-react';
+import { ClipboardList, Download, Keyboard, Pencil, Play, Plus, RotateCcw, Send, Smartphone, Trash2, Undo2, Wand2, X } from 'lucide-react';
 import { api } from '../../services/api';
+import { useFocusTarget } from '../../store/navFocus';
 import { useCan, useStore } from '../../store/useStore';
 import { Modal } from '../Modal';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -13,22 +14,23 @@ import {
 } from '../../shared/domain/stocktake';
 import { WAREHOUSE_TYPE_LABELS } from '../../shared/domain/inventory';
 import type {
-  ProductModel, StocktakeDetail, StocktakeDiff, StocktakeDiffsView, StocktakeListItem, StocktakeProgress, StocktakeSchedule,
-  StocktakeScope, Warehouse, WarehouseBin,
+  ProductModel, StocktakeDetail, StocktakeDiff, StocktakeDiffsView, StocktakeListItem, StocktakeProgress, StocktakeScanInput, StocktakeScanResult,
+  StocktakeSchedule, StocktakeScope, Warehouse, WarehouseBin,
 } from '../../types';
 import {
   ConfirmProgress, EmptyRow, FilterChips, PageHeader, Pill, PromptModal, ProductSelect, UserMultiPicker,
-  errMsg, fmtAmount, fmtDate, fmtQty, fmtTime, statusTone, usePrompt, useProducts, useUserMap, useWarehouses,
+  errMsg, fmtAmount, fmtDate, fmtQty, fmtTime, parseScannedSerials, statusTone, usePrompt, useProducts, useUserMap, useWarehouses,
 } from './common';
 
 // --------------------------------------------
 // 盘点（S5 需求 9–12）：盘点单（全盘 / 循环 / 抽盘）、开始（记账存快照，不冻结出入库）、进度、提交 / 代提交、
-// 差异复核（原因、处理方式、退回重盘）、复核确认（有调整库存或报损时走确认环节）、调整单冲红、报告；盘点计划自动生成
-// 扫码在手机端完成：手机端 → 我的 → 盘点任务
+// 差异复核（原因、处理方式、全部按建议处理、退回重盘）、复核确认（有调整库存或报损时走确认环节，环节全部关闭时直接生效）、
+// 调整单冲红、报告；盘点计划自动生成。
+// 一人也能盘：复核人可不填（由创建人复核）、可以是盘点人；电脑端可用扫码枪 / 粘贴录入，手机端：我的 → 盘点任务
 // --------------------------------------------
 
 const PERIOD_LABELS: Record<StocktakeSchedule['period'], string> = { MONTHLY: '每月', QUARTERLY: '每季度', YEARLY: '每年' };
-const MOBILE_HINT = '手机扫码盘点：手机端 → 我的 → 盘点任务（扫库位码切换库位，扫设备码记一台，数量物料扫物料码后录数量；离线也能扫，联网后自动上传）。';
+const MOBILE_HINT = '录入盘点结果：电脑端在盘点单里用扫码枪或粘贴序列号、按表填数量物料；手机端 → 我的 → 盘点任务（扫库位码切换库位，扫设备码记一台，离线也能扫，联网后自动上传）。';
 const today = () => new Date().toISOString().slice(0, 10);
 
 /** 多个仓库的库位（盘点范围、按库位分配盘点人用） */
@@ -70,7 +72,7 @@ export const StocktakePage: React.FC = () => {
       <PageHeader
         kicker="stocktake"
         title="盘点"
-        subtitle="盘点不冻结出入库：开始时记下账存，盘点期间正常业务不会变成差异。多人分库位并行扫码，全部提交后由复核人处理差异；有调整库存或报损的差异经确认后自动生成调整单，调错了可对调整单冲红。"
+        subtitle="盘点不冻结出入库：开始时记下账存，盘点期间正常业务不会变成差异。一人或多人分库位扫码（电脑端扫码枪 / 粘贴、手机端扫码），全部提交后由复核人处理差异（可一键按建议处理）；有调整库存或报损的差异经确认后自动生成调整单，调错了可对调整单冲红。"
       />
       {canManage && (
         <FilterChips value={tab} onChange={setTab} options={[{ value: 'orders', label: '盘点单' }, { value: 'schedules', label: '盘点计划' }]} />
@@ -92,6 +94,7 @@ const StocktakeList: React.FC<{ canManage: boolean }> = ({ canManage }) => {
   const [filter, setFilter] = useState<ListFilter>('ALL');
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
+  useFocusTarget('stocktakes', (t) => { if (t.id) setOpenId(t.id); });
   const products = useProducts();
   const version = useStore((s) => s.refreshVersions.stocktake);
 
@@ -271,11 +274,13 @@ interface CounterRow { user_id: number | null; bin_ids: number[] }
 const StocktakeCreateModal: React.FC<{ onClose: () => void; onCreated: (s: StocktakeDetail) => void }> = ({ onClose, onCreated }) => {
   const { warehouses } = useWarehouses();
   const products = useProducts();
+  const me = useStore((s) => s.currentUser);
   const [kind, setKind] = useState<StocktakeKind>('CYCLE');
   const [scope, setScope] = useState<StocktakeScope>({ warehouse_ids: [], bin_ids: [], product_ids: [] });
   const [plannedDate, setPlannedDate] = useState(today());
   const [reviewer, setReviewer] = useState<number | null>(null);
-  const [counters, setCounters] = useState<CounterRow[]>([{ user_id: null, bin_ids: [] }]);
+  // 默认本人盘点（小仓库一个人盘完、复核完）
+  const [counters, setCounters] = useState<CounterRow[]>([{ user_id: me?.id && me.id > 0 ? me.id : null, bin_ids: [] }]);
   const [busy, setBusy] = useState(false);
   const bins = useScopeBins(scope.warehouse_ids);
 
@@ -290,10 +295,8 @@ const StocktakeCreateModal: React.FC<{ onClose: () => void; onCreated: (s: Stock
   const submit = async () => {
     if (scope.warehouse_ids.length === 0) return toast.error('请选择盘点仓库');
     if (!plannedDate) return toast.error('请选择计划日期');
-    if (!reviewer) return toast.error('请选择复核人');
     const rows = counters.filter((c) => c.user_id);
     if (rows.length === 0) return toast.error('请至少指定一名盘点人');
-    if (rows.some((c) => c.user_id === reviewer)) return toast.error('复核人不能是盘点人');
     if (new Set(rows.map((c) => c.user_id)).size !== rows.length) return toast.error('盘点人重复');
     setBusy(true);
     try {
@@ -301,7 +304,7 @@ const StocktakeCreateModal: React.FC<{ onClose: () => void; onCreated: (s: Stock
         kind,
         scope: { warehouse_ids: scope.warehouse_ids, bin_ids: scope.bin_ids?.length ? scope.bin_ids : null, product_ids: scope.product_ids?.length ? scope.product_ids : null },
         planned_date: plannedDate,
-        reviewer_id: reviewer,
+        reviewer_id: reviewer ?? undefined,
         assignments: rows.map((c) => ({ user_id: c.user_id!, bin_ids: c.bin_ids.filter((b) => assignableBins.some((x) => x.id === b)) })),
       });
       toast.success(`已创建盘点单 ${created.stocktake_no}`);
@@ -339,8 +342,8 @@ const StocktakeCreateModal: React.FC<{ onClose: () => void; onCreated: (s: Stock
             <input type="date" className="ew-input" value={plannedDate} onChange={(e) => setPlannedDate(e.target.value)} />
           </label>
           <label className="ew-field">
-            <span>复核人 <span className="text-[var(--ew-error)]">*</span>（不能是盘点人）</span>
-            <UserPicker value={reviewer} onChange={setReviewer} excludeIds={counters.map((c) => c.user_id).filter((x): x is number => Boolean(x))} />
+            <span>复核人（不填 = 我来复核；可以是盘点人）</span>
+            <UserPicker value={reviewer} onChange={setReviewer} placeholder="我来复核" />
           </label>
         </div>
         <ScopeEditor value={scope} onChange={setScope} warehouses={warehouses} bins={bins} products={products} />
@@ -353,7 +356,7 @@ const StocktakeCreateModal: React.FC<{ onClose: () => void; onCreated: (s: Stock
             <div key={i} className="space-y-1.5 rounded-lg border p-2" style={{ borderColor: 'var(--ew-outline-soft)' }}>
               <div className="flex items-center gap-2">
                 <div className="flex-1">
-                  <UserPicker value={c.user_id} onChange={(id) => updateCounter(i, { user_id: id })} excludeIds={[...(reviewer ? [reviewer] : []), ...counters.filter((_, idx) => idx !== i).map((x) => x.user_id).filter((x): x is number => Boolean(x))]} placeholder="选择盘点人" />
+                  <UserPicker value={c.user_id} onChange={(id) => updateCounter(i, { user_id: id })} excludeIds={counters.filter((_, idx) => idx !== i).map((x) => x.user_id).filter((x): x is number => Boolean(x))} placeholder="选择盘点人" />
                 </div>
                 {counters.length > 1 && (
                   <button type="button" className="ew-btn-outline ew-btn-sm text-xs" onClick={() => setCounters((prev) => prev.filter((_, idx) => idx !== i))}>移除</button>
@@ -462,6 +465,8 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
   const canVoid = my.can_manage && !['DONE', 'VOID'].includes(st.status);
   const myAssignment = me ? st.assignments.find((a) => a.user_id === me.id) : undefined;
   const editableDiffs = st.status === 'REVIEWING' && my.is_reviewer;
+  // 电脑端录入：本人是盘点人且未提交，或盘点管理员
+  const canPcCount = st.status === 'COUNTING' && ((my.is_counter && !myAssignment?.submitted_at) || my.can_manage);
 
   return (
     <Modal isOpen wide onClose={() => !busy && onClose()} title={`盘点单 · ${st.stocktake_no}`}>
@@ -480,8 +485,11 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
           {diffs?.amount_visible && st.diff_amount != null && <div><span style={{ color: 'var(--ew-text-muted)' }}>调整 / 报损金额：</span>{fmtAmount(st.diff_amount)}</div>}
         </div>
         {st.void_reason && <div className="ew-banner ew-banner-warning">已作废：{st.void_reason}</div>}
-        {['DRAFT', 'COUNTING'].includes(st.status) && (
+        {st.status === 'DRAFT' && (
           <div className="ew-banner ew-banner-warning flex items-center gap-2"><Smartphone size={16} />{MOBILE_HINT}</div>
+        )}
+        {st.status === 'COUNTING' && !canPcCount && (
+          <div className="ew-banner ew-banner-warning flex items-center gap-2"><Smartphone size={16} />手机扫码：手机端 → 我的 → 盘点任务。</div>
         )}
 
         {/* 盘点人与提交情况 */}
@@ -521,6 +529,11 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
             </tbody>
           </table>
         </div>
+
+        {/* 电脑端录入 */}
+        {canPcCount && (
+          <PcCountPanel stocktake={st} scopeBins={scopeBins} warehouses={warehouses} products={products} progress={progress} onUploaded={() => void load()} />
+        )}
 
         {/* 进度 */}
         {progress && (
@@ -667,7 +680,7 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
         </div>
         {st.status === 'REVIEWING' && my.is_reviewer && (
           <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>
-            复核确认：每条差异须选原因与处理方式；选“补录单据”的须先到对应业务补录（确认时自动复算消除）；有“调整库存”或“报损”时进入确认环节，否则直接完成。
+            复核确认：每条差异须选原因与处理方式（可“全部按建议处理”一次填好）；选“补录单据”的须先到对应业务补录（确认时自动复算消除）；有“调整库存”或“报损”时进入确认环节（未配置确认环节则直接生效），否则直接完成。
           </div>
         )}
       </div>
@@ -723,6 +736,211 @@ const Stat: React.FC<{ label: string; value: number; tone?: 'warning' | 'danger'
 );
 
 // ==========================================================
+// 电脑端录入盘点结果：扫码枪 / 粘贴序列号（系统设备二维码网址自动取出序列号）、数量物料按表填实盘数。
+// 与手机端同一接口（按 client_scan_id 去重）；录完后在“盘点人”表里提交。
+// ==========================================================
+
+interface QtyCountRow { key: number; product_id: number | null; quantity: string }
+
+const newScanId = () =>
+  typeof crypto !== 'undefined' && typeof (crypto as any).randomUUID === 'function'
+    ? `pc-${(crypto as any).randomUUID()}`
+    : `pc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+const PC_FEEDBACK: Record<string, { label: string; tone: 'success' | 'warning' | 'danger' | 'info' }> = {
+  OK: { label: '正常', tone: 'success' },
+  DUPLICATE: { label: '已盘过', tone: 'info' },
+  ALREADY_UPLOADED: { label: '已录过', tone: 'info' },
+  LOCATION_MISMATCH: { label: '位置不符', tone: 'warning' },
+  STATUS_MISMATCH: { label: '状态不符', tone: 'warning' },
+  UNKNOWN: { label: '未知序列号', tone: 'warning' },
+  OUT_OF_SCOPE: { label: '不在范围', tone: 'danger' },
+  UNKNOWN_PRODUCT: { label: '无此物料', tone: 'danger' },
+  SERIAL_PRODUCT: { label: '须逐台录序列号', tone: 'danger' },
+  BAD_QUANTITY: { label: '数量不对', tone: 'danger' },
+  EMPTY: { label: '未识别', tone: 'danger' },
+};
+
+const PcCountPanel: React.FC<{
+  stocktake: StocktakeDetail;
+  scopeBins: Map<number, WarehouseBin[]>;
+  warehouses: Warehouse[];
+  products: ProductModel[];
+  progress: StocktakeProgress | null;
+  onUploaded: () => void;
+}> = ({ stocktake, scopeBins, warehouses, products, progress, onUploaded }) => {
+  const scope = stocktake.scope;
+  const allowNoBin = !scope.bin_ids?.length;
+  const [warehouseId, setWarehouseId] = useState<number>(scope.warehouse_ids[0] ?? 0);
+  const binOptions = useMemo(
+    () => (scopeBins.get(warehouseId) ?? []).filter((b) => b.status === 'ACTIVE' && (allowNoBin || scope.bin_ids!.includes(b.id))),
+    [scopeBins, warehouseId, allowNoBin, scope.bin_ids]
+  );
+  const [binId, setBinId] = useState<number>(0);
+  const [serialText, setSerialText] = useState('');
+  const [qtyRows, setQtyRows] = useState<QtyCountRow[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [results, setResults] = useState<Array<StocktakeScanResult & { label: string }> | null>(null);
+  const serials = useMemo(() => parseScannedSerials(serialText), [serialText]);
+  const qtyProducts = useMemo(
+    () => products.filter((p) => p.track_mode === 'QUANTITY' && (!scope.product_ids?.length || scope.product_ids.includes(p.id))),
+    [products, scope.product_ids]
+  );
+
+  // 库位须在范围内：范围限定了库位时不能选“不分库位”
+  useEffect(() => {
+    if (allowNoBin ? binId !== 0 && !binOptions.some((b) => b.id === binId) : !binOptions.some((b) => b.id === binId)) {
+      setBinId(allowNoBin ? 0 : binOptions[0]?.id ?? 0);
+    }
+  }, [binOptions, allowNoBin, binId]);
+
+  const whName = (id: number) => warehouses.find((w) => w.id === id)?.name ?? stocktake.warehouse_names[scope.warehouse_ids.indexOf(id)] ?? `仓库#${id}`;
+  const updateRow = (key: number, patch: Partial<QtyCountRow>) => setQtyRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+
+  /** 本库位还没录的数量物料（来自未盘清单），列出来填实盘数 */
+  const uncountedQty = (progress?.uncounted_list ?? []).filter((u) => !u.serial_number && u.warehouse_id === warehouseId && (u.bin_id ?? 0) === binId);
+  const fillUncounted = () => {
+    setQtyRows((prev) => {
+      const have = new Set(prev.map((r) => r.product_id));
+      return [...prev, ...uncountedQty.filter((u) => !have.has(u.product_id)).map((u, i) => ({ key: Date.now() + i, product_id: u.product_id, quantity: '' }))];
+    });
+  };
+
+  const submit = async () => {
+    if (!warehouseId) return toast.error('请选择仓库');
+    if (!allowNoBin && !binId) return toast.error('请选择库位');
+    const qtyLines = qtyRows.filter((r) => r.product_id || r.quantity !== '');
+    if (qtyLines.some((r) => !r.product_id || r.quantity === '' || !(Number(r.quantity) >= 0))) return toast.error('数量物料请选择物料并填写实盘数量（没有就填 0）');
+    if (serials.length === 0 && qtyLines.length === 0) return toast.error('请扫码或粘贴序列号，或填写数量物料');
+    const at = new Date().toISOString();
+    const scans: Array<StocktakeScanInput & { label: string; rowKey?: number }> = [
+      ...serials.map((x) => ({ client_scan_id: newScanId(), scanned_at: at, warehouse_id: warehouseId, bin_id: binId, serial_number: x.sn, raw_text: x.raw, label: x.sn })),
+      ...qtyLines.map((r) => ({
+        client_scan_id: newScanId(), scanned_at: at, warehouse_id: warehouseId, bin_id: binId, product_id: r.product_id!, quantity: Number(r.quantity),
+        label: `${products.find((p) => p.id === r.product_id)?.model_name ?? `#${r.product_id}`} × ${r.quantity}`, rowKey: r.key,
+      })),
+    ];
+    setBusy(true);
+    try {
+      const out: StocktakeScanResult[] = [];
+      for (let i = 0; i < scans.length; i += 200) {
+        const batch = scans.slice(i, i + 200).map(({ label: _l, rowKey: _k, ...wire }) => wire);
+        out.push(...(await api.uploadStocktakeScans(stocktake.id, batch)).results);
+      }
+      const byId = new Map(scans.map((x) => [x.client_scan_id, x]));
+      setResults(out.map((r) => ({ ...r, label: byId.get(r.client_scan_id)?.label ?? '' })));
+      // 没被接受的留在输入框 / 表格里，改正后可重录
+      const rejected = new Set(out.filter((r) => !r.accepted).map((r) => r.client_scan_id));
+      setSerialText(scans.filter((x) => x.serial_number && rejected.has(x.client_scan_id)).map((x) => x.raw_text || x.serial_number).join('\n'));
+      const keepRows = new Set(scans.filter((x) => x.rowKey != null && rejected.has(x.client_scan_id)).map((x) => x.rowKey));
+      setQtyRows((prev) => prev.filter((r) => keepRows.has(r.key)));
+      const ok = out.filter((r) => r.accepted).length;
+      if (rejected.size) toast.warning(`已记录 ${ok} 条，${rejected.size} 条未记录，请查看下方结果`);
+      else toast.success(`已记录 ${ok} 条`);
+      onUploaded();
+    } catch (e) {
+      toast.error(errMsg(e, '录入失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const attention = (results ?? []).filter((r) => !r.accepted || !['OK', 'ALREADY_UPLOADED'].includes(r.feedback));
+  return (
+    <div className="space-y-3 rounded-xl border p-3" style={{ borderColor: 'var(--ew-outline-soft)' }}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Keyboard size={16} style={{ color: 'var(--ew-secondary)' }} />
+        <span className="ew-section-title">电脑端录入</span>
+        <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>先选位置，再用扫码枪逐个扫（每扫一个自动换行）或整列粘贴；系统打印的设备二维码会自动取出序列号。</span>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="ew-field">
+          <span>仓库</span>
+          <select className="ew-input" value={warehouseId} onChange={(e) => setWarehouseId(Number(e.target.value))}>
+            {scope.warehouse_ids.map((w) => <option key={w} value={w}>{whName(w)}</option>)}
+          </select>
+        </label>
+        <label className="ew-field">
+          <span>库位</span>
+          <select className="ew-input" value={binId} onChange={(e) => setBinId(Number(e.target.value))}>
+            {allowNoBin && <option value={0}>不分库位</option>}
+            {binOptions.map((b) => <option key={b.id} value={b.id}>{b.code}{b.remark ? ` · ${b.remark}` : ''}</option>)}
+          </select>
+        </label>
+      </div>
+      <label className="ew-field">
+        <span>序列号（扫码枪 / 粘贴，每行一个）</span>
+        <textarea
+          className="ew-input ew-textarea font-mono"
+          rows={5}
+          value={serialText}
+          onChange={(e) => setSerialText(e.target.value)}
+          placeholder={'SN001\nSN002\nhttps://…/mobile.html#/d/SN003?k=…'}
+        />
+        <span className="ew-hint">已识别 {serials.length} 个序列号（重复的只算一次）</span>
+      </label>
+      {qtyProducts.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>数量物料（填实盘数，重录覆盖上一次）</span>
+            <div className="flex gap-2">
+              {uncountedQty.length > 0 && (
+                <button type="button" className="ew-btn-outline ew-btn-sm text-xs" onClick={fillUncounted}>列出本库位未盘的（{uncountedQty.length}）</button>
+              )}
+              <button type="button" className="ew-btn-outline ew-btn-sm text-xs" onClick={() => setQtyRows((prev) => [...prev, { key: Date.now(), product_id: null, quantity: '' }])}>
+                <Plus size={13} />添加物料
+              </button>
+            </div>
+          </div>
+          {qtyRows.length > 0 && (
+            <table className="ew-table w-full text-sm">
+              <thead><tr><th className="text-left">物料</th><th className="text-right">实盘数量</th><th /></tr></thead>
+              <tbody>
+                {qtyRows.map((r) => (
+                  <tr key={r.key}>
+                    <td><ProductSelect products={qtyProducts} trackMode="QUANTITY" value={r.product_id} onChange={(id) => updateRow(r.key, { product_id: id })} /></td>
+                    <td className="text-right"><input type="number" min={0} step="any" className="ew-input w-28 text-right" value={r.quantity} onChange={(e) => updateRow(r.key, { quantity: e.target.value })} /></td>
+                    <td className="text-right">
+                      <button type="button" className="ew-btn-icon-sm" onClick={() => setQtyRows((prev) => prev.filter((x) => x.key !== r.key))} aria-label="删除"><Trash2 size={14} /></button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>记到：{whName(warehouseId)} / {binId ? binOptions.find((b) => b.id === binId)?.code ?? `库位#${binId}` : '不分库位'}</span>
+        <button type="button" className="ew-btn-primary text-sm" disabled={busy} onClick={() => void submit()}>{busy ? '录入中…' : '记录盘点结果'}</button>
+      </div>
+      {results && (
+        <div className="space-y-1 text-xs">
+          <div style={{ color: 'var(--ew-text-secondary)' }}>
+            本次 {results.length} 条：
+            {Object.entries(results.reduce<Record<string, number>>((acc, r) => ({ ...acc, [r.feedback]: (acc[r.feedback] ?? 0) + 1 }), {})).map(([k, n]) => (
+              <span key={k} className="ml-1"><Pill tone={PC_FEEDBACK[k]?.tone ?? 'info'}>{PC_FEEDBACK[k]?.label ?? k} {n}</Pill></span>
+            ))}
+          </div>
+          {attention.length > 0 && (
+            <div className="max-h-40 overflow-y-auto">
+              {attention.map((r) => (
+                <div key={r.client_scan_id} style={{ color: r.accepted ? 'var(--ew-tertiary)' : 'var(--ew-error)' }}>
+                  <span className="font-mono">{r.label}</span>：{r.message}
+                </div>
+              ))}
+            </div>
+          )}
+          {attention.some((r) => r.feedback === 'UNKNOWN') && (
+            <div style={{ color: 'var(--ew-text-muted)' }}>未知序列号在复核时选型号后可盘盈入账。</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ==========================================================
 // 差异表（复核人可编辑原因、处理方式、备注、未知序列号的型号）
 // ==========================================================
 
@@ -743,13 +961,40 @@ const DiffTable: React.FC<{ stocktakeId: number; view: StocktakeDiffsView; edita
   const resolved = view.diffs.length - open.length;
   const rows = onlyOpen ? open : view.diffs;
   const pending = editable ? open.filter((d) => !d.reason_code || !d.action || (d.diff_type === 'GAIN' && d.action === 'ADJUST' && !d.product_id)).length : 0;
+  const unhandled = editable ? open.filter((d) => !d.recount_requested && (!d.reason_code || !d.action)).length : 0;
   const place = (w: string | null, b: string | null) => [w, b].filter(Boolean).join(' / ') || '—';
+  const [applying, setApplying] = useState(false);
+
+  /** 全部按建议处理：盘亏 / 盘盈 / 数量差异 → 调整库存，位置不符 → 更正位置，备注“按实盘调整”；已填的不改 */
+  const applySuggestions = async () => {
+    setApplying(true);
+    try {
+      const r = await api.applyStocktakeSuggestions(stocktakeId);
+      onChange(r);
+      toast.success(`已按建议处理 ${r.applied} 条差异，请检查后复核确认`);
+    } catch (e) {
+      toast.error(errMsg(e, '处理失败'));
+    } finally {
+      setApplying(false);
+    }
+  };
 
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-3">
         <span className="ew-section-title">差异（{open.length} 条{resolved ? `，已自动消除 ${resolved} 条` : ''}）</span>
         {editable && pending > 0 && <Pill tone="warning">还有 {pending} 条未处理</Pill>}
+        {editable && unhandled > 0 && (
+          <button
+            type="button"
+            className="ew-btn-primary ew-btn-sm text-xs"
+            disabled={applying}
+            onClick={() => void applySuggestions()}
+            title="盘亏、盘盈、数量差异 → 调整库存；位置不符 → 更正位置；账面已售出 / 借出的状态不符 → 补录单据。原因与备注（按实盘调整）一并填好，已填的不改。"
+          >
+            <Wand2 size={13} />{applying ? '处理中…' : `全部按建议处理（${unhandled} 条）`}
+          </button>
+        )}
         {resolved > 0 && (
           <label className="inline-flex items-center gap-1 text-xs">
             <input type="checkbox" checked={!onlyOpen} onChange={(e) => setOnlyOpen(!e.target.checked)} />显示已自动消除的
@@ -827,6 +1072,7 @@ const DiffTable: React.FC<{ stocktakeId: number; view: StocktakeDiffsView; edita
                             {d.allowed_actions.map((a) => <option key={a} value={a}>{DIFF_ACTION_LABELS[a]}</option>)}
                           </select>
                           {d.action === 'ADD_DOC' && <div className="mt-0.5" style={{ color: 'var(--ew-text-muted)' }}>去对应业务补录后确认时自动消除</div>}
+                          {!d.action && d.suggestion && <div className="mt-0.5" style={{ color: 'var(--ew-text-muted)' }}>建议：{DIFF_ACTION_LABELS[d.suggestion.action]}</div>}
                         </td>
                         <td>
                           <input
@@ -1053,10 +1299,8 @@ const ScheduleModal: React.FC<{
     if (!name.trim()) return toast.error('请填写名称');
     if (!scope.warehouse_ids?.length) return toast.error('请选择盘点仓库');
     if (counterIds.length === 0) return toast.error('请选择盘点人');
-    if (!reviewer) return toast.error('请选择复核人');
-    if (counterIds.includes(reviewer)) return toast.error('复核人不能是盘点人');
     const data = {
-      name: name.trim(), kind, period, day_of_period: Math.min(28, Math.max(1, Number(day) || 1)), counter_ids: counterIds, reviewer_id: reviewer as number, enabled,
+      name: name.trim(), kind, period, day_of_period: Math.min(28, Math.max(1, Number(day) || 1)), counter_ids: counterIds, reviewer_id: reviewer ?? undefined, enabled,
       scope: { warehouse_ids: scope.warehouse_ids, bin_ids: scope.bin_ids?.length ? scope.bin_ids : null, product_ids: scope.product_ids?.length ? scope.product_ids : null },
     };
     setBusy(true);
@@ -1111,13 +1355,13 @@ const ScheduleModal: React.FC<{
             <input type="number" min={1} max={28} className="ew-input" value={day} onChange={(e) => setDay(Number(e.target.value))} />
           </label>
           <label className="ew-field sm:col-span-2">
-            <span>复核人 <span className="text-[var(--ew-error)]">*</span>（不能是盘点人）</span>
-            <UserPicker value={reviewer} onChange={setReviewer} excludeIds={counterIds} />
+            <span>复核人（不填 = 我来复核；可以是盘点人）</span>
+            <UserPicker value={reviewer} onChange={setReviewer} placeholder="我来复核" />
           </label>
         </div>
         <div>
           <div className="ew-label">盘点人 <span className="text-[var(--ew-error)]">*</span></div>
-          <UserMultiPicker value={counterIds} onChange={setCounterIds} excludeIds={reviewer ? [reviewer] : []} placeholder="添加盘点人" />
+          <UserMultiPicker value={counterIds} onChange={setCounterIds} placeholder="添加盘点人" />
         </div>
         <ScopeEditor value={scope} onChange={setScope} warehouses={warehouses} bins={bins} products={products} />
       </div>

@@ -4,6 +4,7 @@
 import type { Express } from 'express';
 import type Database from 'better-sqlite3';
 import { CAUSE_LABELS } from '../../shared/domain/repairSla';
+import { validateConfirmBatch } from '../../shared/domain/siteOps';
 import { localDate } from '../../shared/domain/workCalendar';
 import { FlowError } from '../flow/common';
 import { AcceptanceService } from './acceptance';
@@ -37,11 +38,10 @@ export class SiteSettings extends SiteCore {
     return this.emergencyPlan();
   }
 
-  /** 重发、未确认关闭：与发起确认同样的处理人校验 */
-  assertCanHandleConfirmation(confirmationId: number) {
-    const c = this.db.prepare('SELECT biz_type, biz_id FROM site_confirmations WHERE id = ?').get(confirmationId) as any;
-    if (!c) throw new FlowError(404, '确认记录不存在');
-    this.canRequest(c.biz_type, c.biz_id);
+  /** 重发、未确认关闭：与发起确认同样的处理人校验（按批：批内每条都须能处理） */
+  assertCanHandleConfirmation(members: Array<{ biz_type: string; biz_id: number }>) {
+    if (!members.length) throw new FlowError(404, '确认记录不存在');
+    for (const c of members) this.canRequest(c.biz_type, c.biz_id);
   }
 }
 
@@ -89,8 +89,13 @@ export function setupSite(app: Express, db: Database.Database, deps: SiteDeps & 
         title: `${v.kind_label} ${v.record_no}`, device: `${v.model_name ?? ''} ${v.device_sn ?? ''}`.trim(),
         date: v.submitted_at ? localDate(Date.parse(v.submitted_at), deps.calendar()) : '',
         lines: ng.length ? ng.map((it: any) => `异常：${it.name}${it.description ? `（${it.description}）` : ''}`) : [`${v.items.length} 项检查全部正常`],
-        terminal_customer_id: v.terminal_customer_id, engineer_id: v.engineer_id,
+        terminal_customer_id: v.terminal_customer_id, engineer_id: v.engineer_id, has_issue: ng.length > 0,
       };
+    },
+    validateBatch: (ids) => {
+      const rows = ids.map((id) => record(id));
+      const v = validateConfirmBatch(rows);
+      if (v.length) throw new FlowError(rows.some((r) => r.status !== 'PENDING_CONFIRM') ? 409 : 400, v[0].message, v);
     },
     assertCanRequest: (id) => {
       const r = record(id);

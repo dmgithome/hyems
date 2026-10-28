@@ -26,7 +26,7 @@ const FIELD_LABELS: Record<string, string> = {
 export class ProfileService extends SiteCore {
   // ---------------- 运维档案 ----------------
   getProfile(terminalId: number) {
-    const t = this.db.prepare('SELECT id, name FROM terminal_customers WHERE id = ?').get(terminalId) as any;
+    const t = this.terminal(terminalId);
     if (!t) throw new FlowError(404, '终端客户不存在');
     const p = this.profile(terminalId);
     const devices = this.db.prepare(`SELECT operation_status, COUNT(*) AS n FROM devices WHERE id IN (${this.deviceIdsSql()}) GROUP BY operation_status`).all(terminalId, terminalId, terminalId) as any[];
@@ -52,8 +52,9 @@ export class ProfileService extends SiteCore {
     `;
   }
 
+  /** 全部医院（companies 中的终端客户），有没有建档案都列出 */
   listProfiles() {
-    const terminals = this.db.prepare(`SELECT id, name FROM terminal_customers ORDER BY name`).all() as any[];
+    const terminals = this.db.prepare(`SELECT id, name FROM companies WHERE type_code = 'TERMINAL_CUSTOMER' ORDER BY name`).all() as any[];
     return terminals.map((t) => {
       const p = this.profile(t.id);
       const inUse = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM devices WHERE operation_status IN ('TRIAL', 'IN_USE') AND id IN (${this.deviceIdsSql()})`).get(t.id, t.id, t.id) as any).n);
@@ -66,7 +67,7 @@ export class ProfileService extends SiteCore {
   }
 
   saveProfile(terminalId: number, input: Record<string, any>, opts: { transfer_open_work?: boolean } = {}) {
-    const t = this.db.prepare('SELECT id, name FROM terminal_customers WHERE id = ?').get(terminalId) as any;
+    const t = this.terminal(terminalId);
     if (!t) throw new FlowError(404, '终端客户不存在');
     const active = new Set((this.db.prepare(`SELECT id FROM users WHERE status = 'ACTIVE'`).all() as any[]).map((u) => u.id));
     for (const k of ['engineer_id', 'dispatcher_id'] as const) {
@@ -150,6 +151,7 @@ export class ProfileService extends SiteCore {
       return this.listLocations(l.terminal_customer_id, { includeDisabled: true }).find((x) => x.id === id);
     }
     if (!(Number(input.terminal_customer_id) > 0)) throw new FlowError(400, '请选择终端客户');
+    if (!this.terminal(Number(input.terminal_customer_id))) throw new FlowError(404, '终端客户不存在');
     const newId = Number(this.db.prepare('INSERT INTO site_locations (terminal_customer_id, campus, building_floor, dept_name, dept_type, spot, contact_name, contact_phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(Number(input.terminal_customer_id), ...vals).lastInsertRowid);
     return this.listLocations(Number(input.terminal_customer_id)).find((x) => x.id === newId);

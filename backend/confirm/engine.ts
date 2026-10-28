@@ -2,12 +2,15 @@
 // 确认环节引擎（S5）：报废、让步接收、盘点差异共用
 // 顺序执行，每个环节任一处理人同意即通过；退回、不同意、转交、代理、超时提醒与超时转交、管理员干预。
 // 处理人解析、代理、自动通过、截止时间复用 S2 规则（contractFlow.ts、workCalendar.ts）。
+// 没有启用的环节时（小公司可全部关闭）：照样建确认记录并记“未配置确认环节，直接生效”，提交即通过。
 // --------------------------------------------
 import type Database from 'better-sqlite3';
 import {
   activeConfirmSteps,
   CONFIRM_BIZ_LABELS,
+  confirmStepsOff,
   DEFAULT_CONFIRM_STEPS,
+  DIRECT_EFFECT_TEXT,
   rawConfirmHandlers,
   validateConfirmSteps,
   type ConfirmBizType,
@@ -279,7 +282,10 @@ export class ConfirmEngine {
   // ---------------- 写入（调用方负责事务时用 *InTx） ----------------
   /** 发起（或退回、撤回后重新发起，新一轮） */
   start(bizType: ConfirmBizType, bizId: number, input: { submitterId: number; amount?: number | null; warehouseId?: number | null; bizNo: string; title: string }) {
-    const { steps, skipped } = activeConfirmSteps(this.config(bizType), input.amount ?? null);
+    const config = this.config(bizType);
+    const { steps, skipped } = activeConfirmSteps(config, input.amount ?? null);
+    // 全部关闭：仍建确认记录（留痕），提交即通过，业务回调在同一事务内生效
+    const off = confirmStepsOff(config);
     const existing = this.flow(bizType, bizId);
     if (existing && existing.status === 'RUNNING') throw new FlowError(409, '已在确认中');
     let flow: ConfirmFlowRow;
@@ -297,6 +303,7 @@ export class ConfirmEngine {
       flow = this.db.prepare('SELECT * FROM confirm_flows WHERE id = ?').get(id) as ConfirmFlowRow;
     }
     this.log(flow, 'SUBMIT', { comment: skipped.length ? `金额未达门槛，跳过：${skipped.map((s) => s.name).join('、')}` : null });
+    if (off) this.log(flow, 'DIRECT', { comment: DIRECT_EFFECT_TEXT });
     this.arrive(flow, 0);
     return this.flow(bizType, bizId)!;
   }

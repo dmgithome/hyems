@@ -117,9 +117,9 @@ export function RepairPage({ id }: { id: number }) {
   if (error) return <Page title="维修工单"><div className="m-banner bad">{error}</div></Page>;
   if (!t) return <Page title="维修工单"><Empty>加载中…</Empty></Page>;
   const editable = can('repair.edit');
-  // S6：现场维修已登记恢复的走院方确认关闭；返厂取回后须登记去向，不能“完成即回库”
+  // S6：现场维修已登记恢复的走院方确认关闭；返厂维修（创建时选的或中途改的）只能经“返厂完成”登记去向关闭（WP5，与服务端一致）
   const mode = site?.sla?.mode ?? site?.repair_mode ?? t.repair_mode ?? 'DEPOT';
-  const depotLocked = mode === 'DEPOT' && Boolean(site?.depot_pickup_at ?? t.depot_pickup_at) && !(site?.depot_destination ?? t.depot_destination);
+  const depotLocked = (site?.repair_mode ?? t.repair_mode) === 'DEPOT';
   const awaitingConfirm = mode === 'ONSITE' && Boolean(site?.recovered_at ?? t.recovered_at);
   const showComplete = !depotLocked && !awaitingConfirm;
   const CLOSE_MODE: Record<string, string> = { CONFIRMED: '院方确认关闭', UNCONFIRMED: '院方未确认关闭', DIRECT: '直接完成' };
@@ -216,7 +216,7 @@ export function RepairPage({ id }: { id: number }) {
                 }}>{mode === 'ONSITE' && site ? '直接完成' : '完成'}</button>
               )}
             </div>
-            {depotLocked && <div className="m-muted m-small">返厂维修已取回，修好后请在上方“返厂完成”登记去向。</div>}
+            {depotLocked && <div className="m-muted m-small">返厂维修修好后请在上方“返厂完成”登记去向（送回原医院 / 入库 / 报废），不能直接完成。</div>}
             {awaitingConfirm && <div className="m-muted m-small">已登记恢复，请在上方发起院方确认，确认后工单关闭。</div>}
           </div>
         </Card>

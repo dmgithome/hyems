@@ -243,54 +243,6 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
     }
   };
 
-  const handleCompleteRepair = async () => {
-    if (!activeTicket) return;
-
-    const issueDescription = formData.issue_description.trim();
-    if (!issueDescription) {
-      toast.error('请填写故障描述');
-      return;
-    }
-    const solution = formData.solution.trim();
-    const resultNotes = formData.result_notes.trim();
-    if (!formData.problem_category) {
-      toast.error('请先选择问题分类');
-      return;
-    }
-    if (!solution) {
-      toast.error('维修完成前请填写处理方案');
-      return;
-    }
-    if (!resultNotes) {
-      toast.error('维修完成前请填写维修结果说明');
-      return;
-    }
-
-    setIsUpdatingStatus(true);
-    try {
-      const technician = formData.technician.trim() || activeTicket.technician || 'CurrentUser';
-      const updated = await api.updateRepair(activeTicket.id, {
-        status_name: '已完成',
-        technician,
-        issue_description: issueDescription,
-        problem_category: formData.problem_category,
-        fault_reason: formData.fault_reason || undefined,
-        solution,
-        parts_replaced: formData.parts_replaced || undefined,
-        repair_cost: formData.repair_cost !== '' ? Number(formData.repair_cost) : undefined,
-        result_notes: resultNotes,
-      } as any);
-
-      setCurrentTicket(updated);
-      onUpdate();
-      toast.success('工单已完成');
-    } catch (e: any) {
-      toast.error(e?.message || '状态更新失败');
-    } finally {
-      setIsUpdatingStatus(false);
-    }
-  };
-
   if (!activeTicket) return null;
 
   return (
@@ -331,7 +283,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         <RepairSiteSection
           ticketId={activeTicket.id}
           onChanged={(site) => {
-            setCurrentTicket((prev) => (prev ? { ...prev, status_id: site.status_id, status_name: site.status_name ?? prev.status_name, technician: site.technician ?? prev.technician } : prev));
+            setCurrentTicket((prev) => (prev ? { ...prev, status_id: site.status_id, status_name: site.status_name ?? prev.status_name, technician: site.technician ?? prev.technician, repair_mode: site.repair_mode ?? prev.repair_mode } : prev));
             onUpdate();
           }}
         />
@@ -473,30 +425,22 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
           </div>
         </div>
 
-        {/* 状态操作按钮 */}
-        <div className="grid grid-cols-2 gap-4 pt-4 border-t" style={{ borderColor: 'var(--ew-outline-soft)' }}>
-          <button
-            onClick={handleStartRepair}
-            disabled={isUpdatingStatus || activeTicket.status_name === '维修中' || activeTicket.status_name === '已完成'}
-            className="flex flex-col items-center justify-center p-4 border-2 rounded-lg transition-all"
-            style={activeTicket.status_name === '维修中'
-              ? { borderColor: 'var(--ew-tertiary)', background: 'var(--ew-tertiary-tint)', color: 'var(--ew-tertiary)' }
-              : { borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-secondary)' }}
-          >
-            <Wrench size={24} className="mb-1" />
-            <span className="font-bold text-sm">开始维修</span>
-          </button>
-
-          <button
-            onClick={handleCompleteRepair}
-            disabled={isUpdatingStatus || activeTicket.status_name === '已完成'}
-            className="flex flex-col items-center justify-center p-4 border-2 rounded-lg transition-all"
-            style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-secondary)' }}
-          >
-            <FileCheck size={24} className="mb-1" />
-            <span className="font-bold text-sm">维修完成</span>
-          </button>
-        </div>
+        {/* 状态操作：接单在这里；关闭只走上方“现场运维”——现场维修“已恢复”后院方确认关闭，返厂维修“返厂完成”登记去向（WP5，一种关闭方式） */}
+        {activeTicket.status_id !== 'COMPLETED' && activeTicket.status_id !== 'CANCELLED' && (
+          <div className="flex flex-wrap items-center gap-3 pt-4 border-t" style={{ borderColor: 'var(--ew-outline-soft)' }}>
+            {activeTicket.status_id === 'PENDING' && (
+              <button type="button" onClick={handleStartRepair} disabled={isUpdatingStatus} className="ew-btn-outline ew-btn-sm">
+                <Wrench size={14} />
+                开始维修
+              </button>
+            )}
+            <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+              {activeTicket.repair_mode === 'ONSITE'
+                ? '关闭工单：在上方“现场运维”登记“已恢复”后请院方确认，确认后自动关闭。'
+                : '关闭工单：修好后在上方“现场运维”点“返厂完成”，选择去向（送回原医院 / 入库 / 报废）。'}
+            </span>
+          </div>
+        )}
 
         {activeTicket.status_name === '已完成' && (
           <div className="flex items-center justify-between gap-3 rounded-lg p-3" style={{ background: 'var(--ew-surface-low)' }}>

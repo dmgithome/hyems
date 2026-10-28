@@ -28,6 +28,7 @@ import { useDynamicColumns } from '../hooks/useDynamicColumns';
 import { getColorMap } from './colorUtils';
 import { purchaseContractCreateSchema, salesContractCreateSchema } from '../shared/schemas/contract';
 import { useCan, useCanViewAmounts, useStore } from '../store/useStore';
+import { useFocusTarget } from '../store/navFocus';
 import { UserPicker } from './UserPicker';
 import { Modal } from './Modal';
 import { CONTRACT_OWNER_ROLES } from '../shared/domain/permissions';
@@ -439,6 +440,17 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
     },
     [resetWorkbenchState, reset, loadWorkbenchLines, loadWorkbenchTerms]
   );
+
+  // 从「我的待办」进入（收款待确认、跟进到期）：列表加载后打开该合同（WP6）
+  const [focusContractId, setFocusContractId] = useState<number | null>(null);
+  useFocusTarget(type === 'purchase' ? 'purchase-contracts' : 'sales-contracts', (t) => { if (t.id) setFocusContractId(t.id); });
+  useEffect(() => {
+    if (!focusContractId || isLoading) return;
+    const target = (allContracts as any[]).find((item) => item.id === focusContractId);
+    setFocusContractId(null);
+    if (target) openContractWorkbench(target, 'view');
+    else toast.error('没有找到该合同，可能不在你的数据范围内');
+  }, [focusContractId, isLoading, allContracts, openContractWorkbench]);
 
   const handleReturnToList = () => {
     setWorkbenchMode('list');

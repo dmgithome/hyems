@@ -9,6 +9,8 @@ import type { ConfirmEngine } from '../confirm/engine';
 import { FlowError } from '../flow/common';
 import type { StocktakeService } from '../stocktake/service';
 import type { WarehouseService } from './service';
+import { lookupSerials } from './lookup';
+import { normalizeLookupContext } from '../../shared/domain/serialEntry';
 
 const num = (v: unknown) => (v === undefined || v === null || v === '' ? null : Number(v));
 
@@ -63,7 +65,11 @@ export function registerWarehouseRoutes(app: Express, svc: { wh: WarehouseServic
   // ---------------- 库存查看、产品库存设置 ----------------
   app.get('/api/stock/summary', (req, res) => handle(res, () => wh.stockSummary({ product_id: num(req.query.product_id), warehouse_id: num(req.query.warehouse_id), q: req.query.q ? String(req.query.q) : null })));
   app.get('/api/stock/serials', (req, res) => handle(res, () => wh.stockSerials({ product_id: num(req.query.product_id), warehouse_id: num(req.query.warehouse_id) })));
+  // 序列号查询（WP4）：录入框实时校验、设备选择粘贴勾选；只读
+  app.post('/api/devices/lookup', (req, res) => handle(res, () => lookupSerials(wh.db, req.body?.serial_numbers, normalizeLookupContext(req.body?.context))));
   app.put('/api/products/:id/stock-settings', (req, res) => handle(res, () => wh.updateStockSettings(Number(req.params.id), req.body || {})));
+  // 移库：同一仓库内换库位，一步完成
+  app.post('/api/stock/bin-moves', (req, res) => handle(res, () => wh.moveBins(req.body || {})));
 
   // ---------------- 到货验收 ----------------
   app.get('/api/system-settings/arrival-inspection', (_req, res) => handle(res, () => ({ enabled: wh.arrivalInspectionOn(), check_items: wh.checkItems() })));
@@ -151,6 +157,8 @@ export function registerWarehouseRoutes(app: Express, svc: { wh: WarehouseServic
   app.post('/api/stocktakes/:id/submit', (req, res) => handle(res, () => st.submit(Number(req.params.id), req.body || {})));
   app.get('/api/stocktakes/:id/diffs', (req, res) => handle(res, () => st.diffs(Number(req.params.id))));
   app.put('/api/stocktakes/:id/diffs/:diffId', (req, res) => handle(res, () => st.updateDiff(Number(req.params.id), Number(req.params.diffId), req.body || {})));
+  // 全部按建议处理：未处理的差异按规则填上原因与处理方式
+  app.post('/api/stocktakes/:id/diffs/apply-suggestions', (req, res) => handle(res, () => st.applySuggestions(Number(req.params.id))));
   app.post('/api/stocktakes/:id/recount', (req, res) => handle(res, () => st.recount(Number(req.params.id), req.body || {})));
   app.post('/api/stocktakes/:id/review-confirm', (req, res) => handle(res, () => st.reviewConfirm(Number(req.params.id))));
   app.post('/api/stocktakes/:id/withdraw-confirm', (req, res) => handle(res, () => st.withdrawConfirm(Number(req.params.id))));

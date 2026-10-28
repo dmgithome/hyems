@@ -2,15 +2,18 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { Can } from './Can';
 import { api, generateCode } from '../services/api';
-import { LoanOrder, Company, Device, EnumItem, SortState, EntityType, TerminalCustomer, LoanContract } from '../types';
+import { LoanOrder, Company, EnumItem, SortState, EntityType, TerminalCustomer, LoanContract } from '../types';
 import { getColorMap } from './colorUtils';
-import { Search, Plus, Calendar, Clock, Undo2, Lock, X, Filter, FileText } from 'lucide-react';
+import { Search, Plus, Calendar, Clock, Undo2, Lock, Filter, FileText, ListChecks } from 'lucide-react';
 import { Modal } from './Modal';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DetailCustomFields } from './DetailCustomFields';
 import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
 import { DynamicFilterPanel } from './DynamicFilterPanel';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from './SerialInput';
+import { DevicePickerDialog } from './DevicePickerDialog';
+import type { SerialLookupRow } from '../shared/domain/serialEntry';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
 import { toast } from 'sonner';
 
@@ -63,7 +66,6 @@ export const LoanList: React.FC = () => {
   const [borrowers, setBorrowers] = useState<Company[]>([]);
   const [terminalCustomers, setTerminalCustomers] = useState<TerminalCustomer[]>([]);
   const [terminalCustomersLoading, setTerminalCustomersLoading] = useState(false);
-  const [inventory, setInventory] = useState<Device[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   
   // 出借合同列表（仅生效中的合同）- Requirements: 5.1
@@ -91,28 +93,26 @@ export const LoanList: React.FC = () => {
       borrowerId: 0,
       terminalCustomerId: 0,
       duration: 7,
-      selectedDeviceIds: [] as number[],
       purpose: '',
       custom_fields: {} as Record<string, any>
   });
-  
-  // Local search filter for the inventory selection modal
-  const [deviceFilter, setDeviceFilter] = useState('');
+
+  // 借出设备（WP4）：扫码枪 / 粘贴 / 从库存中选，只能选可用的设备（在库、所在仓库计入可用、未预留）
+  const [loanSerials, setLoanSerials] = useState<string[]>([]);
+  const [loanRows, setLoanRows] = useState<SerialLookupRow[]>([]);
+  const [loanSerialState, setLoanSerialState] = useState<SerialEntryState | null>(null);
+  const [pickingDevices, setPickingDevices] = useState(false);
 
   const loadData = () => {
     setIsLoading(true);
     Promise.all([
         api.getLoanOrders(), 
         api.getCompanies(),
-        // Get all available devices (In Stock)
-        // In a real huge app, we'd use a special search API for "available for loan", but filtered full list is fine for < 1000 items
-        api.getDevices({ status: 'STOCK', limit: 1000 }),
         // 获取出借合同列表 - Requirements: 5.1
         api.getLoanContracts()
-    ]).then(([loanList, comps, devRes, contracts]) => {
+    ]).then(([loanList, comps, contracts]) => {
       setLoans(loanList);
       setBorrowers(comps.filter(c => c.type_code === 'CUSTOMER'));
-      setInventory(devRes.data); // Use .data from paginated response
       // 仅保留生效中的合同供选择 - Requirements: 5.1
       setLoanContracts(contracts.filter(c => c.status === 'ACTIVE'));
       setIsLoading(false);
@@ -152,11 +152,12 @@ export const LoanList: React.FC = () => {
           borrowerId: 0, 
           terminalCustomerId: 0, 
           duration: 7, 
-          selectedDeviceIds: [], 
           purpose: '', 
           custom_fields: {}
       });
-      setDeviceFilter('');
+      setLoanSerials([]);
+      setLoanRows([]);
+      setLoanSerialState(null);
       setCreateModalOpen(true);
   };
 
@@ -180,8 +181,19 @@ export const LoanList: React.FC = () => {
           toast.error("请选择出借合同");
           return;
       }
-      if(createForm.selectedDeviceIds.length === 0) {
+      const serialBlock = serialEntryBlockMessage(loanSerialState, '设备序列号');
+      if (serialBlock) {
+          toast.error(serialBlock);
+          return;
+      }
+      if(loanSerials.length === 0) {
           toast.error("请至少选择一台设备");
+          return;
+      }
+      const rowBySn = new Map<string, SerialLookupRow>(loanRows.map(r => [r.serial_number, r]));
+      const deviceIds = loanSerials.map(sn => rowBySn.get(sn)?.device_id).filter((id): id is number => typeof id === 'number');
+      if (deviceIds.length !== loanSerials.length) {
+          toast.error("部分序列号未能校验，请稍后重试");
           return;
       }
       if(!createForm.borrowerId) {
@@ -199,7 +211,7 @@ export const LoanList: React.FC = () => {
               borrowerId: createForm.borrowerId,
               terminalCustomerId: createForm.terminalCustomerId,
               durationDays: createForm.duration,
-              deviceIds: createForm.selectedDeviceIds,
+              deviceIds,
               purpose: createForm.purpose,
               custom_fields: createForm.custom_fields
           });
@@ -226,28 +238,6 @@ export const LoanList: React.FC = () => {
           throw e;
       }
   };
-
-  const toggleDeviceSelection = (id: number) => {
-      setCreateForm(prev => {
-          if (prev.selectedDeviceIds.includes(id)) {
-              return { ...prev, selectedDeviceIds: prev.selectedDeviceIds.filter(d => d !== id) };
-          } else {
-              return { ...prev, selectedDeviceIds: [...prev.selectedDeviceIds, id] };
-          }
-      });
-  };
-  
-  const filteredInventory = useMemo(() => {
-      const lower = deviceFilter.toLowerCase();
-      return inventory.filter(d => 
-          d.serial_number.toLowerCase().includes(lower) || 
-          d.model_name.toLowerCase().includes(lower)
-      );
-  }, [inventory, deviceFilter]);
-
-  const selectedDevicesSummary = useMemo(() => {
-      return inventory.filter(d => createForm.selectedDeviceIds.includes(d.id));
-  }, [inventory, createForm.selectedDeviceIds]);
 
   const renderStatusBadge = (item: LoanOrder) => {
       const isOverdue = item.status === 'ACTIVE' && new Date(item.due_date) < new Date();
@@ -579,58 +569,29 @@ export const LoanList: React.FC = () => {
 
             <div className="border-t border-[var(--ew-outline-soft)] pt-4 mt-2">
                 <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2 flex justify-between">
-                    <span>选择设备</span>
-                    <span className="text-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] px-2 py-0.5 rounded text-xs font-bold">已选 {createForm.selectedDeviceIds.length} 台</span>
+                    <span>借出设备</span>
+                    <span className="text-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] px-2 py-0.5 rounded text-xs font-bold">已选 {loanSerials.length} 台</span>
                 </label>
-                
-                {/* Search Box inside Modal */}
-                <div className="relative mb-2">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" size={14} />
-                    <input 
-                        type="text"
-                        placeholder="搜索SN或型号过滤..."
-                        className="w-full ew-input pl-9"
-                        value={deviceFilter}
-                        onChange={(e) => setDeviceFilter(e.target.value)}
-                    />
-                </div>
-
-                <div className="max-h-48 overflow-y-auto border border-[var(--ew-outline-soft)] rounded-lg bg-[var(--ew-surface-low)] p-2">
-                    {inventory.length === 0 ? (
-                        <p className="text-[var(--ew-text-muted)] text-xs p-2 text-center">库存中无可借出设备。</p>
-                    ) : filteredInventory.length === 0 ? (
-                        <p className="text-[var(--ew-text-muted)] text-xs p-2 text-center">未找到匹配的设备。</p>
-                    ) : (
-                        filteredInventory.map(dev => (
-                            <label key={dev.id} className="flex items-center p-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded cursor-pointer hover:border-[var(--ew-secondary)] mb-1">
-                                <input 
-                                    type="checkbox" 
-                                    className="mr-3 h-4 w-4 text-[var(--ew-secondary)]"
-                                    checked={createForm.selectedDeviceIds.includes(dev.id)}
-                                    onChange={() => toggleDeviceSelection(dev.id)}
-                                />
-                                <div className="text-sm">
-                                    <span className="font-mono text-[var(--ew-text-secondary)] font-bold">{dev.serial_number}</span>
-                                    <span className="text-[var(--ew-text-muted)] mx-2">|</span>
-                                    <span className="text-[var(--ew-text-secondary)]">{dev.model_name}</span>
-                                </div>
-                            </label>
-                        ))
-                    )}
-                </div>
-
-                {/* Selected Summary Chips */}
-                {selectedDevicesSummary.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-2">
-                        {selectedDevicesSummary.map(d => (
-                             <span key={d.id} className="flex items-center gap-1 bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] text-xs px-2 py-1 rounded border border-[var(--ew-outline-soft)]">
-                                {d.serial_number}
-                                <button type="button" onClick={() => toggleDeviceSelection(d.id)} className="hover:text-[var(--ew-error)]"><X size={12}/></button>
-                             </span>
-                        ))}
-                    </div>
-                )}
+                <SerialInput
+                    value={loanSerials}
+                    onChange={(sns, rows) => { setLoanSerials(sns); setLoanRows(rows); }}
+                    onValidityChange={setLoanSerialState}
+                    context={{ mode: 'out' }}
+                    listHeight={200}
+                    actions={<button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setPickingDevices(true)}><ListChecks size={13} />从库存中选</button>}
+                />
+                <p className="text-xs text-[var(--ew-text-muted)] mt-1">只能借出在库、所在仓库可用（不在待检、不合格、维修、在途）且未被预留的设备。</p>
             </div>
+            {pickingDevices && (
+                <DevicePickerDialog
+                    open
+                    onClose={() => setPickingDevices(false)}
+                    title="选择借出的设备"
+                    mode="out"
+                    initialSelected={loanSerials}
+                    onConfirm={(devices) => setLoanSerials(devices.map(d => d.serial_number))}
+                />
+            )}
         </form>
         <div className="mt-6 flex justify-end gap-3">
              <button type="button" onClick={() => setCreateModalOpen(false)} className="ew-btn-outline">取消</button>

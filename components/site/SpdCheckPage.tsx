@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { Send } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan } from '../../store/useStore';
+import { useFocusTarget } from '../../store/navFocus';
 import { Modal } from '../Modal';
 import { previousMonth, SEVERITY_LABELS, validateSpdCheck, type Severity } from '../../shared/domain/siteOps';
 import type { SpdCheck, SpdCheckInput } from '../../types';
@@ -31,6 +32,13 @@ export const SpdCheckPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState<SpdCheck | null>(null);
   const terminals = useTerminals();
+  // 从「我的待办」进入：切到该核查的月份并打开（WP6）
+  useFocusTarget('spd-checks', (t) => {
+    if (!t.id) return;
+    api.getSpdCheck(t.id)
+      .then((c) => { setMonth(c.month); setOpen(c); })
+      .catch((e) => toast.error(errMsg(e, '加载核查记录失败')));
+  });
   const version = useSiteVersion();
 
   useEffect(() => {

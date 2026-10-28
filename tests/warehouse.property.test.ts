@@ -4,27 +4,45 @@ import {
   assertDeviceUsable,
   availableQuantity,
   pickReservationSerials,
+  transferAutoReceives,
   transferStatusAfter,
+  validateBinMoveInput,
   validateIssueReturn,
   validateReservation,
   validateTrackModeChange,
   validateTransferReceive,
 } from '../shared/domain/inventory';
 import {
+  allowedDiffActions,
   computeDiffs,
+  defaultReviewerId,
   effectiveScans,
+  needsSuggestion,
   newScansOnly,
+  RESTORABLE_STATUSES,
   scheduleDue,
+  suggestDiffHandling,
   uncountedItems,
+  validateDiffHandling,
+  validateStocktakeInput,
   type BookPosition,
   type DiffRow,
   type QtyMove,
   type ScanRow,
   type SerialMove,
   type SnapshotRow,
+  type StocktakeDiffType,
   type StocktakeScope,
 } from '../shared/domain/stocktake';
-import { activeConfirmSteps, DEFAULT_CONFIRM_STEPS } from '../shared/domain/confirmFlow';
+import {
+  activeConfirmSteps,
+  confirmStepsOff,
+  DEFAULT_CONFIRM_STEPS,
+  DIRECT_EFFECT_TEXT,
+  validateConfirmSteps,
+  type ConfirmHandlerType,
+  type ConfirmStepConfig,
+} from '../shared/domain/confirmFlow';
 
 // --------------------------------------------
 // 盘点场景生成：仓库 1、2 在范围内，3 不在；库位 0～2；序列号产品 10、11，数量产品 20。
@@ -387,5 +405,104 @@ describe('确认环节与盘点计划', () => {
     expect(scheduleDue({ period: 'QUARTERLY', day_of_period: 1 }, '2026-11-01')).toBe(false);
     expect(scheduleDue({ period: 'QUARTERLY', day_of_period: 1 }, '2026-10-02')).toBe(true);
     expect(scheduleDue({ period: 'YEARLY', day_of_period: 1, last_generated_at: '2026-01-01' }, '2026-01-20')).toBe(false);
+  });
+});
+
+// --------------------------------------------
+// WP4 仓储简化：确认环节可全部关闭、一人盘点、全部按建议处理、发出即签收、移库
+// --------------------------------------------
+describe('WP4 仓储简化规则', () => {
+  const stepArb = fc.record({
+    seq: fc.nat(5),
+    name: fc.constantFrom('鉴定', '审批', '财务确认'),
+    handler_type: fc.constantFrom<ConfirmHandlerType>('SUBMITTER_MANAGER', 'WAREHOUSE_MANAGER', 'OPS_LEAD'),
+    handler_user_ids: fc.constant([] as number[]),
+    overdue_action: fc.constant('REMIND' as const),
+    min_amount: fc.option(fc.integer({ min: 0, max: 20000 }), { nil: null }),
+    enabled: fc.boolean(),
+  });
+
+  it('确认环节可以一个都不启用（直接生效）：校验通过，本次没有要走的环节', () => {
+    fc.assert(
+      fc.property(fc.array(stepArb, { maxLength: 4 }), fc.integer({ min: 0, max: 50000 }), (raw, amount) => {
+        const steps = raw.map((s) => ({ ...s, enabled: false })) as ConfirmStepConfig[];
+        expect(validateConfirmSteps(steps, { activeUserIds: new Set() })).toEqual([]);
+        expect(confirmStepsOff(steps)).toBe(true);
+        expect(activeConfirmSteps(steps, amount).steps).toEqual([]);
+        // 有任一启用的环节就不是“直接生效”
+        if (raw.some((s) => s.enabled)) expect(confirmStepsOff(raw as ConfirmStepConfig[])).toBe(false);
+      })
+    );
+    expect(validateConfirmSteps([], { activeUserIds: new Set() })).toEqual([]);
+    expect(DIRECT_EFFECT_TEXT).toBe('未配置确认环节，直接生效');
+    // 启用的“指定人员”环节仍须选人
+    expect(validateConfirmSteps([{ seq: 1, name: '审批', handler_type: 'USERS', handler_user_ids: [], overdue_action: 'REMIND', enabled: true }], { activeUserIds: new Set() })[0].message).toContain('请选择处理人');
+  });
+
+  it('盘点单：复核人可不填、可以是盘点人；不填时由创建人复核，计划生成时由第一位盘点人复核', () => {
+    const base = { kind: 'SPOT', scope: { warehouse_ids: [1] }, planned_date: '2026-10-28' };
+    expect(validateStocktakeInput({ ...base, assignments: [{ user_id: 5 }] })).toEqual([]);
+    expect(validateStocktakeInput({ ...base, reviewer_id: 5, assignments: [{ user_id: 5 }] })).toEqual([]);
+    expect(validateStocktakeInput({ ...base, reviewer_id: -1, assignments: [{ user_id: 5 }] })[0].field).toBe('reviewer_id');
+    expect(validateStocktakeInput({ ...base, assignments: [] })[0].message).toBe('请至少指定一名盘点人');
+    fc.assert(
+      fc.property(
+        fc.option(fc.integer({ min: 1, max: 50 }), { nil: undefined }),
+        fc.option(fc.integer({ min: 0, max: 50 }), { nil: null }),
+        fc.array(fc.integer({ min: 1, max: 50 }), { minLength: 1, maxLength: 4 }),
+        (reviewer, creator, counters) => {
+          const r = defaultReviewerId({ reviewer_id: reviewer, creator_id: creator, counter_ids: counters });
+          if (reviewer) expect(r).toBe(reviewer);
+          else if (creator) expect(r).toBe(creator);
+          else expect(r).toBe(counters[0]);
+          expect(r).toBeGreaterThan(0);
+        }
+      )
+    );
+  });
+
+  it('全部按建议处理：建议的处理方式一定是该差异允许的，且通过处理校验；以实盘为准', () => {
+    const statusArb = fc.constantFrom('SOLD', 'LOAN', 'ISSUED', 'SCRAP', 'REVERSED', 'LOST', 'RETURNED', 'RMA', null);
+    fc.assert(
+      fc.property(
+        fc.constantFrom<StocktakeDiffType>('LOSS', 'GAIN', 'LOCATION', 'STATUS', 'QTY'),
+        fc.integer({ min: 0, max: 50 }), fc.integer({ min: 0, max: 50 }), statusArb,
+        (diff_type, book, count, status) => {
+          const diff = { diff_type, book_quantity: book, count_quantity: count, book_status_id: status };
+          const sug = suggestDiffHandling(diff);
+          expect(allowedDiffActions(diff)).toContain(sug.action);
+          expect(validateDiffHandling(diff, sug)).toEqual([]);
+          expect(sug.note.length).toBeGreaterThan(0);
+          if (diff_type === 'LOSS' || diff_type === 'GAIN' || diff_type === 'QTY') expect(sug).toMatchObject({ action: 'ADJUST', note: '按实盘调整' });
+          if (diff_type === 'LOCATION') expect(sug.action).toBe('FIX_LOCATION');
+          if (diff_type === 'STATUS') expect(sug.action).toBe(RESTORABLE_STATUSES.includes(String(status)) ? 'FIX_LOCATION' : 'ADD_DOC');
+          if (diff_type === 'QTY') expect(sug.reason_code).toBe(count < book ? 'PERMANENT' : 'INPUT_ERROR');
+        }
+      )
+    );
+    // 已填好、已自动消除、退回重盘中的不填
+    expect(needsSuggestion({ auto_resolved: 0, reason_code: null, action: null })).toBe(true);
+    expect(needsSuggestion({ auto_resolved: 0, reason_code: 'PERMANENT', action: null })).toBe(true);
+    expect(needsSuggestion({ auto_resolved: 0, reason_code: 'PERMANENT', action: 'ADJUST' })).toBe(false);
+    expect(needsSuggestion({ auto_resolved: 1, reason_code: null, action: null })).toBe(false);
+    expect(needsSuggestion({ auto_resolved: 0, recount_requested: 1, reason_code: null, action: null })).toBe(false);
+  });
+
+  it('发出即签收：只有发出人本人是目标仓库负责人时', () => {
+    fc.assert(
+      fc.property(fc.option(fc.integer({ min: 0, max: 20 }), { nil: null }), fc.uniqueArray(fc.integer({ min: 1, max: 20 }), { maxLength: 5 }), (sender, managers) => {
+        expect(transferAutoReceives(sender, managers)).toBe(sender != null && sender > 0 && managers.includes(sender));
+      })
+    );
+  });
+
+  it('移库：须选仓库、至少一项物料；数量行须选物料、数量大于 0、原库位与目标库位不同', () => {
+    expect(validateBinMoveInput({ warehouse_id: 1, to_bin_id: 2, serial_numbers: ['A'] })).toEqual([]);
+    expect(validateBinMoveInput({ warehouse_id: 1, to_bin_id: null, lines: [{ product_id: 3, quantity: 2, from_bin_id: 5 }] })).toEqual([]);
+    expect(validateBinMoveInput({ to_bin_id: 2, serial_numbers: ['A'] })[0].message).toBe('请选择仓库');
+    expect(validateBinMoveInput({ warehouse_id: 1, to_bin_id: 2, serial_numbers: [' '] })[0].message).toBe('请添加要移库的物料');
+    expect(validateBinMoveInput({ warehouse_id: 1, to_bin_id: 2, lines: [{ product_id: 3, quantity: 0, from_bin_id: 1 }] })[0].message).toContain('数量必须大于 0');
+    expect(validateBinMoveInput({ warehouse_id: 1, to_bin_id: 2, lines: [{ product_id: 3, quantity: 1, from_bin_id: 2 }] })[0].message).toContain('原库位与目标库位相同');
+    expect(validateBinMoveInput({ warehouse_id: 1, to_bin_id: null, lines: [{ product_id: 3, quantity: 1, from_bin_id: null }] })[0].message).toContain('原库位与目标库位相同');
   });
 });

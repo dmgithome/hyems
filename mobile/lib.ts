@@ -194,6 +194,33 @@ export function loadProducts(): Promise<ProductLite[]> {
     });
   return productsReady;
 }
+// --------------------------------------------
+// 仓库与库位（WP4）：入库选真实仓库（按 id，不按名称），断网时用本机缓存
+// --------------------------------------------
+export interface WarehouseLite {
+  id: number;
+  code: string;
+  name: string;
+  type: string;
+  counts_available: boolean;
+  status: string;
+}
+export interface BinLite {
+  id: number;
+  code: string;
+  remark: string | null;
+}
+/** 可直接入库的仓库：启用的总仓、现场备件仓（计入可用） */
+export async function loadInboundWarehouses(): Promise<WarehouseLite[]> {
+  const { data } = await getCached<WarehouseLite[]>('/warehouses', 'warehouses');
+  return (data ?? []).filter((w) => w.status === 'ACTIVE' && w.counts_available && w.type !== 'IN_TRANSIT');
+}
+/** 某仓库启用的库位 */
+export async function loadBins(warehouseId: number): Promise<BinLite[]> {
+  const { data } = await getCached<{ bins: Array<BinLite & { status: string }> }>(`/warehouses/${warehouseId}`, `warehouse:${warehouseId}`);
+  return (data?.bins ?? []).filter((b) => b.status === 'ACTIVE').map((b) => ({ id: b.id, code: b.code, remark: b.remark ?? null }));
+}
+
 /** 按物料编码（型号编码）找产品，不区分大小写 */
 export const productByCode = (products: ProductLite[], code: string) => {
   const k = code.trim().toUpperCase();

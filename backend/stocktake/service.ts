@@ -5,19 +5,23 @@
 // --------------------------------------------
 import type Database from 'better-sqlite3';
 import {
+  allowedDiffActions,
   classifySerialScan,
   computeDiffs,
+  defaultReviewerId,
   DIFF_ACTION_LABELS,
-  DIFF_ACTIONS_BY_TYPE,
   DIFF_REASON_LABELS,
   DIFF_TYPE_LABELS,
   effectiveScans,
   inScope,
   needsConfirm,
+  needsSuggestion,
   newScansOnly,
+  RESTORABLE_STATUSES,
   scheduleDue,
   SCAN_FEEDBACK_TEXT,
   stocktakeNo,
+  suggestDiffHandling,
   uncountedItems,
   validateDiffHandling,
   validateReviewComplete,
@@ -46,8 +50,8 @@ const parseJson = <T,>(s: string | null | undefined, fallback: T): T => {
   }
 };
 
-/** 账面状态为这些时，“更正位置 / 状态”可直接恢复为在库；已售出、借出等须补录单据 */
-const RESTORABLE_STATUS = ['SCRAP', 'REVERSED', 'LOST', 'RETURNED'];
+/** 账面状态为这些时，“更正位置 / 状态”可直接恢复为在库；已售出、借出等须补录单据（规则在 shared） */
+const RESTORABLE_STATUS = RESTORABLE_STATUSES;
 
 interface StocktakeRow {
   id: number;
@@ -160,7 +164,10 @@ export class StocktakeService {
     whs.forEach((w) => this.ledger.requireWarehouse(w));
     const active = new Set((this.db.prepare(`SELECT id FROM users WHERE status = 'ACTIVE'`).all() as any[]).map((u) => u.id));
     const counters = (input.assignments as any[]).map((a) => ({ user_id: Number(a.user_id), bin_ids: Array.isArray(a.bin_ids) ? a.bin_ids.map(Number) : [] }));
-    if ([...counters.map((c) => c.user_id), Number(input.reviewer_id)].some((id) => !active.has(id))) throw new FlowError(400, '盘点人、复核人需为在职用户');
+    if (new Set(counters.map((c) => c.user_id)).size !== counters.length) throw new FlowError(400, '盘点人重复');
+    // 复核人可不填：由创建人复核（计划生成时为第一位盘点人）；复核人也可以是盘点人（一人盘点）
+    const reviewerId = defaultReviewerId({ reviewer_id: input.reviewer_id, creator_id: currentUser()?.id ?? null, counter_ids: counters.map((c) => c.user_id) })!;
+    if ([...counters.map((c) => c.user_id), reviewerId].some((id) => !active.has(id))) throw new FlowError(400, '盘点人、复核人需为在职用户');
     const scope: StocktakeScope = {
       warehouse_ids: whs,
       bin_ids: Array.isArray(input.scope.bin_ids) && input.scope.bin_ids.length ? input.scope.bin_ids.map(Number) : null,
@@ -172,7 +179,7 @@ export class StocktakeService {
       const seq = last ? Number(String(last.stocktake_no).split('-')[2]) + 1 : 1;
       const newId = Number(this.db.prepare(`
         INSERT INTO stocktakes (stocktake_no, kind, scope_json, status, planned_date, reviewer_id, schedule_id, created_by, created_at) VALUES (?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?)
-      `).run(stocktakeNo(ym, seq), input.kind, JSON.stringify(scope), input.planned_date, Number(input.reviewer_id), opts.scheduleId ?? null, actorId(), nowIso()).lastInsertRowid);
+      `).run(stocktakeNo(ym, seq), input.kind, JSON.stringify(scope), input.planned_date, reviewerId, opts.scheduleId ?? null, actorId(), nowIso()).lastInsertRowid);
       const ins = this.db.prepare('INSERT INTO stocktake_assignments (stocktake_id, user_id, bin_ids) VALUES (?, ?, ?)');
       for (const c of counters) ins.run(newId, c.user_id, c.bin_ids.length ? JSON.stringify(c.bin_ids) : null);
       return newId;
@@ -345,6 +352,7 @@ export class StocktakeService {
       my_submitted_at: assignment?.submitted_at ?? null,
       uncounted_list: uncounted.slice(0, 500).map((u) => ({
         product_id: u.product_id, product_name: productNames.get(u.product_id) ?? `型号#${u.product_id}`, serial_number: u.serial_number ?? null,
+        warehouse_id: u.warehouse_id, bin_id: u.bin_id,
         warehouse_name: this.ledger.warehouse(u.warehouse_id)?.name, bin_code: this.ledger.binCode(u.bin_id), book_quantity: u.book_quantity,
       })),
       recent: scans.filter((x) => !userId || x.user_id === userId).slice(-30).reverse().map((x: any) => ({
@@ -442,7 +450,8 @@ export class StocktakeService {
         recount_requested: Boolean(d.recount_requested),
         amount: showAmount ? d.amount : null,
         type_label: DIFF_TYPE_LABELS[d.diff_type as keyof typeof DIFF_TYPE_LABELS],
-        allowed_actions: DIFF_ACTIONS_BY_TYPE[d.diff_type as keyof typeof DIFF_ACTIONS_BY_TYPE].filter((a) => a !== 'FIX_LOCATION' || d.diff_type !== 'STATUS' || RESTORABLE_STATUS.includes(d.book_status_id)),
+        allowed_actions: allowedDiffActions(d),
+        suggestion: needsSuggestion(d) ? suggestDiffHandling(d) : null,
         book_status_name: d.book_status_id ? DEVICE_STATUS_LABELS[d.book_status_id] ?? d.book_status_id : null,
       })),
       reason_labels: DIFF_REASON_LABELS,
@@ -468,6 +477,29 @@ export class StocktakeService {
     this.db.prepare('UPDATE stocktake_diffs SET reason_code = COALESCE(?, reason_code), action = COALESCE(?, action), note = COALESCE(?, note), product_id = COALESCE(?, product_id) WHERE id = ?')
       .run(input.reason_code ?? null, input.action ?? null, input.note ?? null, input.product_id ?? null, diffId);
     return this.diffs(id);
+  }
+
+  /**
+   * 全部按建议处理：还没填原因或处理方式的差异，按 suggestDiffHandling 补上（已填的不覆盖，备注为空时写“按实盘调整”等）。
+   * 之后照常复核确认：未知序列号仍须选型号、“补录单据”仍须先补录。
+   */
+  applySuggestions(id: number) {
+    const s = this.get(id);
+    this.assertReviewer(s);
+    if (s.status !== 'REVIEWING') throw new FlowError(409, '只有待复核的盘点单可以处理差异');
+    const open = (this.db.prepare('SELECT * FROM stocktake_diffs WHERE stocktake_id = ?').all(id) as any[]).filter((d) => needsSuggestion(d));
+    const upd = this.db.prepare(`
+      UPDATE stocktake_diffs SET reason_code = COALESCE(reason_code, ?), action = COALESCE(action, ?),
+        note = CASE WHEN note IS NULL OR TRIM(note) = '' THEN ? ELSE note END
+      WHERE id = ?
+    `);
+    this.tx(() => {
+      for (const d of open) {
+        const sug = suggestDiffHandling(d);
+        upd.run(sug.reason_code, sug.action, sug.note, d.id);
+      }
+    });
+    return { applied: open.length, ...this.diffs(id) };
   }
 
   // ==========================================================
@@ -678,7 +710,10 @@ export class StocktakeService {
     if (!input.name || !String(input.name).trim()) throw new FlowError(400, '请填写名称');
     if (!['MONTHLY', 'QUARTERLY', 'YEARLY'].includes(input.period)) throw new FlowError(400, '周期只能是每月、每季或每年');
     const day = Math.min(28, Math.max(1, Number(input.day_of_period) || 1));
-    const params = [String(input.name).trim(), input.kind, JSON.stringify(input.scope), input.period, day, JSON.stringify((input.counter_ids as number[]).map(Number)), Number(input.reviewer_id), input.enabled === false ? 0 : 1];
+    const counterIds = (input.counter_ids as number[]).map(Number);
+    // 复核人可不填：由建计划的人复核
+    const reviewerId = defaultReviewerId({ reviewer_id: input.reviewer_id, creator_id: currentUser()?.id ?? null, counter_ids: counterIds })!;
+    const params = [String(input.name).trim(), input.kind, JSON.stringify(input.scope), input.period, day, JSON.stringify(counterIds), reviewerId, input.enabled === false ? 0 : 1];
     if (id) this.db.prepare('UPDATE stocktake_schedules SET name = ?, kind = ?, scope_json = ?, period = ?, day_of_period = ?, counter_ids = ?, reviewer_id = ?, enabled = ? WHERE id = ?').run(...params, id);
     else id = Number(this.db.prepare('INSERT INTO stocktake_schedules (name, kind, scope_json, period, day_of_period, counter_ids, reviewer_id, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(...params).lastInsertRowid);
     return this.listSchedules().find((s) => s.id === id);

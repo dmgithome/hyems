@@ -5,7 +5,7 @@
 // --------------------------------------------
 import type Database from 'better-sqlite3';
 import { ACCEPTANCE_TEST_SEEDS, CHECK_ITEM_SEEDS, EXAM_ITEM_SEEDS, LEVEL_RULE_SEEDS, PLAN_RULE_SEEDS } from '../../shared/domain/siteSeeds';
-import { DEVICE_CATEGORY_LABELS } from '../../shared/domain/siteOps';
+import { DEFAULT_INSPECTION_CONFIRM_MODE, DEVICE_CATEGORY_LABELS } from '../../shared/domain/siteOps';
 import { DEFAULT_SLA } from '../../shared/domain/repairSla';
 
 const addColumn = (db: Database.Database, table: string, column: string, type: string) => {
@@ -260,6 +260,10 @@ export function initSiteSchema(db: Database.Database) {
     ['site_issue_id', 'INTEGER'],
   ] as const) addColumn(db, 'repair_tickets', col, type);
   addColumn(db, 'asset_checks', 'source_ref', 'TEXT');
+  // WP2：一键批量完成的记录标记；院方确认按批（同一批记录共用一次签名或一条短信，短信 token 只存在批内一行）
+  addColumn(db, 'inspection_records', 'entry_mode', 'TEXT');
+  addColumn(db, 'site_confirmations', 'batch_no', 'TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_site_confirm_batch ON site_confirmations(batch_no)');
 
   seedSite(db);
 }
@@ -287,6 +291,7 @@ export function seedSite(db: Database.Database) {
     setting.run('acceptance_tests', JSON.stringify(ACCEPTANCE_TEST_SEEDS));
     setting.run('exam_items', JSON.stringify(EXAM_ITEM_SEEDS));
     setting.run('emergency_plan_attachment_id', '');
+    setting.run('inspection_confirm_mode', DEFAULT_INSPECTION_CONFIRM_MODE);
 
     const insType = db.prepare('INSERT OR IGNORE INTO enum_types (code, name) VALUES (?, ?)');
     const insItem = db.prepare('INSERT OR IGNORE INTO enum_items (type_code, id, label, color) VALUES (?, ?, ?, ?)');

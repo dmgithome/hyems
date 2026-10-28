@@ -3,13 +3,14 @@ import { toast } from 'sonner';
 import { Modal } from '../Modal';
 import { api } from '../../services/api';
 import type { StockReverseCheck } from '../../types';
+import { movementTypeLabel } from '../../shared/domain/inventory';
 
 // --------------------------------------------
 // 入库 / 出库冲红（S3）：货没发出、扫错、录错时撤回单据影响；客户收到后退回请走退货
 // S5：领用、盘盈 / 盘亏、位置调整单与数量物料的出入库按通用冲红（序列号可勾选，数量行可部分冲红）
 // --------------------------------------------
 
-export const REVERSIBLE_DOC_TYPES = ['PURCHASE_IN', 'SALES_OUT', 'ISSUE_OUT', 'STOCKTAKE_GAIN', 'STOCKTAKE_LOSS', 'LOCATION_ADJUST'];
+export const REVERSIBLE_DOC_TYPES = ['PURCHASE_IN', 'SALES_OUT', 'ISSUE_OUT', 'STOCKTAKE_GAIN', 'STOCKTAKE_LOSS', 'LOCATION_ADJUST', 'BIN_MOVE'];
 
 export const DOC_TYPE_LABELS: Record<string, string> = {
   PURCHASE_IN: '采购入库',
@@ -20,6 +21,7 @@ export const DOC_TYPE_LABELS: Record<string, string> = {
   STOCKTAKE_GAIN: '盘盈',
   STOCKTAKE_LOSS: '盘亏',
   LOCATION_ADJUST: '位置调整',
+  BIN_MOVE: '移库',
 };
 
 /** 单据类型中文名；*_REVERSAL 统一显示为“xx冲红” */
@@ -30,7 +32,8 @@ export const docTypeLabel = (code?: string | null) => {
     const base = code.slice(0, -'_REVERSAL'.length);
     return `${DOC_TYPE_LABELS[base] ?? ''}冲红`;
   }
-  return code;
+  // 其余按库存流水类型（如期初入库、期初在用）
+  return movementTypeLabel(code);
 };
 
 interface Props {

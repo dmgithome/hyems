@@ -352,6 +352,10 @@ export const SCAN_FEEDBACK_TEXT: Record<ScanFeedback, string> = {
 // --------------------------------------------
 // 盘点单、差异处理校验
 // --------------------------------------------
+/**
+ * 盘点单输入：类型、仓库、计划日期、至少一名盘点人。
+ * 复核人可不填（由创建人复核），也可以是盘点人——1～2 人的仓库一个人就能盘完、复核完。
+ */
 export function validateStocktakeInput(input: {
   kind?: unknown;
   scope?: { warehouse_ids?: unknown } | null;
@@ -364,12 +368,64 @@ export function validateStocktakeInput(input: {
   const whs = input.scope?.warehouse_ids;
   if (!Array.isArray(whs) || whs.length === 0) v.push({ field: 'scope', message: '请选择盘点仓库' });
   if (typeof input.planned_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.planned_date)) v.push({ field: 'planned_date', message: '请填写计划日期' });
-  if (!(Number(input.reviewer_id) > 0)) v.push({ field: 'reviewer_id', message: '请选择复核人' });
+  if (input.reviewer_id != null && input.reviewer_id !== '' && !(Number(input.reviewer_id) > 0)) v.push({ field: 'reviewer_id', message: '复核人不合法' });
   const counters = (input.assignments ?? []).map((a) => Number(a.user_id)).filter((id) => id > 0);
   if (counters.length === 0) v.push({ field: 'assignments', message: '请至少指定一名盘点人' });
-  if (counters.includes(Number(input.reviewer_id))) v.push({ field: 'reviewer_id', message: '复核人不能是盘点人' });
   return v;
 }
+
+/** 复核人：指定了用指定的；没指定由创建人复核；系统按计划生成（没有创建人）时由第一位盘点人复核 */
+export function defaultReviewerId(input: { reviewer_id?: unknown; creator_id?: number | null; counter_ids: number[] }): number | null {
+  if (Number(input.reviewer_id) > 0) return Number(input.reviewer_id);
+  if (input.creator_id != null && input.creator_id > 0) return input.creator_id;
+  return input.counter_ids.find((id) => id > 0) ?? null;
+}
+
+/** 账面状态为这些时，“更正位置 / 状态”可直接恢复为在库；已售出、借出等须补录单据 */
+export const RESTORABLE_STATUSES = ['SCRAP', 'REVERSED', 'LOST', 'RETURNED'];
+
+/** 某条差异可选的处理方式（状态不符且账面不可直接恢复时不能“更正位置 / 状态”） */
+export function allowedDiffActions(diff: { diff_type: StocktakeDiffType; book_status_id?: string | null }): DiffAction[] {
+  return DIFF_ACTIONS_BY_TYPE[diff.diff_type].filter((a) => a !== 'FIX_LOCATION' || diff.diff_type !== 'STATUS' || RESTORABLE_STATUSES.includes(String(diff.book_status_id ?? '')));
+}
+
+export interface DiffSuggestion {
+  reason_code: DiffReasonCode;
+  action: DiffAction;
+  note: string;
+}
+
+/** “全部按建议处理”的默认备注 */
+export const SUGGESTED_NOTE = '按实盘调整';
+
+/**
+ * 建议处理（“全部按建议处理”）：以实盘为准——
+ * 盘亏 / 数量少 → 调整库存（永久性）；盘盈 / 数量多 → 调整库存（录入错误）；
+ * 位置不符 → 更正位置；状态不符（账面已报废、已冲红、盘亏、已退回）→ 更正为在库；
+ * 状态不符（账面已售出、借出等）只能补录单据（暂时性）。
+ * 返回的处理方式一定在 allowedDiffActions 之内。
+ */
+export function suggestDiffHandling(diff: { diff_type: StocktakeDiffType; book_quantity: number; count_quantity: number; book_status_id?: string | null }): DiffSuggestion {
+  switch (diff.diff_type) {
+    case 'LOSS':
+      return { reason_code: 'PERMANENT', action: 'ADJUST', note: SUGGESTED_NOTE };
+    case 'GAIN':
+      return { reason_code: 'INPUT_ERROR', action: 'ADJUST', note: SUGGESTED_NOTE };
+    case 'QTY':
+      return { reason_code: Number(diff.count_quantity) < Number(diff.book_quantity) ? 'PERMANENT' : 'INPUT_ERROR', action: 'ADJUST', note: SUGGESTED_NOTE };
+    case 'LOCATION':
+      return { reason_code: 'INPUT_ERROR', action: 'FIX_LOCATION', note: '按实盘更正位置' };
+    case 'STATUS':
+    default:
+      return allowedDiffActions({ diff_type: 'STATUS', book_status_id: diff.book_status_id }).includes('FIX_LOCATION')
+        ? { reason_code: 'INPUT_ERROR', action: 'FIX_LOCATION', note: '按实盘更正为在库' }
+        : { reason_code: 'TEMPORARY', action: 'ADD_DOC', note: '账面不在库，请补录对应单据（如出库冲红、借出归还）' };
+  }
+}
+
+/** 需要填建议的差异：未自动消除、未退回重盘、原因或处理方式还空着 */
+export const needsSuggestion = (d: { auto_resolved: boolean | number; recount_requested?: boolean | number; reason_code?: string | null; action?: string | null }) =>
+  !d.auto_resolved && !d.recount_requested && (!d.reason_code || !d.action);
 
 export function validateDiffHandling(diff: { diff_type: StocktakeDiffType }, input: { reason_code?: unknown; action?: unknown }): RuleViolation[] {
   const v: RuleViolation[] = [];

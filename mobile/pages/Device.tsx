@@ -1,8 +1,9 @@
 // 设备卡（登录用户）与公开简卡 + 免登录报修（医院人员）
 import React, { useEffect, useState } from 'react';
-import { MapPin, Phone, Wrench } from 'lucide-react';
+import { ClipboardCheck, MapPin, Phone, Wrench } from 'lucide-react';
 import { go, http, shortTime, uploadAttachment, useDraft, useRequestId, compressPhoto } from '../lib';
 import { AttachmentList, Card, Empty, Field, Item, Page, PhotoPicker, Sheet, showToast, useApp } from '../ui';
+import { StartInspectionSheet } from './Plans';
 
 const STATUS_TONE: Record<string, string> = { STOCK: 'ok', SOLD: '', REPAIR: 'warn', LOAN: 'warn', REVERSED: 'bad' };
 
@@ -12,6 +13,7 @@ export function DevicePage({ sn, k }: { sn: string; k: string | null }) {
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState('');
   const [locOpen, setLocOpen] = useState(false);
+  const [inspect, setInspect] = useState<any[] | null>(null);
 
   const load = () =>
     http<any>(`/devices/by-sn/${encodeURIComponent(sn)}/card`).then(setCard).catch((e) => {
@@ -40,6 +42,10 @@ export function DevicePage({ sn, k }: { sn: string; k: string | null }) {
     }
   };
   const days = card.warranty_days_left;
+  // 开始巡查：先列出该设备未完成的计划，也可临时巡查
+  const openInspect = () => {
+    http<any>(`/devices/${card.id}/site`).then((v) => setInspect(v.pending_plans ?? [])).catch(() => setInspect([]));
+  };
 
   return (
     <Page title={card.model_name || '设备'}>
@@ -60,6 +66,7 @@ export function DevicePage({ sn, k }: { sn: string; k: string | null }) {
         <div className="m-actions" style={{ marginTop: 8 }}>
           {has('REPAIR') && <button className="m-btn primary" onClick={() => go(`#/repair/new?sn=${encodeURIComponent(card.serial_number)}`)}><Wrench size={16} />报修</button>}
           {has('PROCESS_REPAIR') && <button className="m-btn" onClick={() => go(`#/repair/${card.open_repairs[0].id}`)}>处理维修</button>}
+          {has('INSPECT') && <button className="m-btn" onClick={openInspect}><ClipboardCheck size={16} />开始巡查</button>}
           {has('LOCATION') && <button className="m-btn" onClick={() => setLocOpen(true)}><MapPin size={16} />更新位置</button>}
         </div>
         <div className="m-actions" style={{ marginTop: 8 }}>
@@ -101,6 +108,7 @@ export function DevicePage({ sn, k }: { sn: string; k: string | null }) {
       {card.attachments.length > 0 && <Card title="现场照片与单据"><AttachmentList items={card.attachments} /></Card>}
 
       <LocationSheet open={locOpen} device={card} onClose={() => setLocOpen(false)} onDone={async () => { setLocOpen(false); await load(); }} />
+      <StartInspectionSheet open={inspect !== null} deviceId={card.id} plans={inspect ?? []} title={`开始巡查 · ${card.serial_number}`} onClose={() => setInspect(null)} />
     </Page>
   );
 }

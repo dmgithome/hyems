@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ArrowLeftRight, CheckCircle2, ExternalLink, RotateCcw, XCircle } from 'lucide-react';
 import { api } from '../../services/api';
+import { useFocusTarget } from '../../store/navFocus';
 import { useCan, useCanViewAmounts, useStore } from '../../store/useStore';
 import { Modal } from '../Modal';
 import { UserPicker } from '../UserPicker';
@@ -31,6 +32,7 @@ export const MyConfirmPage: React.FC<{ onNavigate?: (tab: string) => void }> = (
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [openId, setOpenId] = useState<number | null>(null);
+  useFocusTarget('my-confirms', (t) => { if (t.id) setOpenId(t.id); });
   const canViewAmounts = useCanViewAmounts();
   const version = useStore((s) => s.refreshVersions.confirm);
 

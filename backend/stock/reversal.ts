@@ -13,7 +13,7 @@ import type { Ledger } from '../warehouse/ledger';
 type Kind = 'PURCHASE' | 'SALES';
 
 /** S5：经库存账生成的单据按通用冲红（按原单据的变动记录还原设备与数量） */
-const GENERIC_REVERSIBLE = ['ISSUE_OUT', 'STOCKTAKE_GAIN', 'STOCKTAKE_LOSS', 'LOCATION_ADJUST'];
+const GENERIC_REVERSIBLE = ['ISSUE_OUT', 'STOCKTAKE_GAIN', 'STOCKTAKE_LOSS', 'LOCATION_ADJUST', 'BIN_MOVE'];
 
 export interface StockReversalDeps {
   generateDocNo(prefix: string): string;
@@ -58,7 +58,7 @@ export function registerStockReversalRoutes(app: Express, db: Database.Database,
     const doc = db.prepare('SELECT * FROM stock_documents WHERE id = ?').get(id) as any;
     if (!doc || !scopeCanSee('STOCK_DOCUMENT', doc)) throw new FlowError(404, '单据不存在');
     if (doc.business_type !== 'PURCHASE_IN' && doc.business_type !== 'SALES_OUT' && !GENERIC_REVERSIBLE.includes(doc.business_type)) {
-      throw new FlowError(400, '只能冲红采购入库、销售出库、领用、盘点调整单');
+      throw new FlowError(400, '只能冲红采购入库、销售出库、领用、盘点调整单、移库单');
     }
     return doc;
   };
@@ -103,7 +103,8 @@ export function registerStockReversalRoutes(app: Express, db: Database.Database,
         const table = type === 'PURCHASE' ? 'purchase_contract_lines' : 'sales_contract_lines';
         for (const q of reversedQty) {
           const line = after.lines.find((l: any) => l.id === q.line_id);
-          if (line?.contract_line_id) db.prepare(`UPDATE ${table} SET ${column} = MAX(0, COALESCE(${column}, 0) - ?) WHERE id = ?`).run(q.quantity, line.contract_line_id);
+          // 期初导入的已执行数量（opening_*，WP3）是下限：冲红只撤回单据带来的数量
+          if (line?.contract_line_id) db.prepare(`UPDATE ${table} SET ${column} = MAX(COALESCE(opening_${column}, 0), COALESCE(${column}, 0) - ?) WHERE id = ?`).run(q.quantity, line.contract_line_id);
           if (type === 'PURCHASE') {
             let left = q.quantity;
             for (const il of db.prepare(`SELECT * FROM inspection_lines WHERE arrival_doc_id = ? AND product_id = ? AND result IS NULL AND serial_number IS NULL ORDER BY id`).all(doc.id, q.product_id) as any[]) {
@@ -244,7 +245,7 @@ export function registerStockReversalRoutes(app: Express, db: Database.Database,
         if (first.contract_line_id) {
           const column = direction === 'IN' ? 'delivered_quantity' : 'shipped_quantity';
           const table = direction === 'IN' ? 'purchase_contract_lines' : 'sales_contract_lines';
-          db.prepare(`UPDATE ${table} SET ${column} = MAX(0, COALESCE(${column}, 0) - ?) WHERE id = ?`).run(lineItems.length, first.contract_line_id);
+          db.prepare(`UPDATE ${table} SET ${column} = MAX(COALESCE(opening_${column}, 0), COALESCE(${column}, 0) - ?) WHERE id = ?`).run(lineItems.length, first.contract_line_id);
         }
       }
 

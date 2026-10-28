@@ -46,6 +46,10 @@ import { SpdCheckPage } from './components/site/SpdCheckPage';
 import { AssessmentPage } from './components/site/AssessmentPage';
 import { MonthlyReportPage } from './components/site/MonthlyReportPage';
 import { SiteSettingsPage } from './components/site/SiteSettingsPage';
+import { OpeningImportPage } from './components/import/OpeningImportPage';
+import { MyTodoPage } from './components/MyTodoPage';
+import { useNavFocus } from './store/navFocus';
+import type { TodoTarget } from './shared/domain/myTodos';
 
 const THEME_STORAGE_KEY = 'ew-theme';
 type ThemeMode = 'light' | 'dark';
@@ -62,7 +66,8 @@ const getInitialTheme = (): ThemeMode => {
 };
 
 const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  // 登录后进入「我的待办」（WP6）
+  const [activeTab, setActiveTab] = useState('my-todos');
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const { authStatus, currentUser, permissions, setCurrentUser } = useStore();
 
@@ -75,6 +80,18 @@ const App: React.FC = () => {
   useEffect(() => {
     api.getMe().then(setCurrentUser).catch(() => setCurrentUser(null));
   }, [setCurrentUser]);
+
+  // 换了登录用户（退出后重新登录）时回到「我的待办」
+  const userId = currentUser?.id ?? null;
+  useEffect(() => {
+    if (userId != null) setActiveTab('my-todos');
+  }, [userId]);
+
+  /** 从待办等入口跳到某页面；目标页面支持时打开对应记录（见 store/navFocus.ts） */
+  const openTarget = (target: TodoTarget) => {
+    useNavFocus.getState().openTarget(target);
+    setActiveTab(target.tab);
+  };
 
   // 当前页无权限时（登录后、角色调整后）显示第一个可用页面，避免先渲染无权限页面
   const tabs = allowedTabs(permissions);
@@ -98,6 +115,7 @@ const App: React.FC = () => {
 
   const renderContent = () => {
     switch (currentTab) {
+      case 'my-todos': return <MyTodoPage onNavigate={openTarget} />;
       case 'dashboard': return <Dashboard onNavigate={handleDashboardNavigate} />;
       case 'inventory': return <InventoryTable />;
       case 'purchase-inbounds': return <PurchaseInboundList />;
@@ -135,6 +153,7 @@ const App: React.FC = () => {
       case 'improvements': return <ImprovementList />;
       case 'products': return <ProductList />;
       case 'enums': return <EnumList />;
+      case 'opening-import': return <OpeningImportPage />;
       case 'custom_fields': return <CustomFieldManager />;
       case 'users': return <UserAdmin />;
       case 'roles': return <RoleAdmin />;

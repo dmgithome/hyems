@@ -103,8 +103,14 @@ export class SiteCore {
     return loan?.terminal_customer_id ?? null;
   }
 
+  /** 医院（终端客户）：companies 中 type_code = 'TERMINAL_CUSTOMER' 的记录 */
+  terminal(id: number | null | undefined): { id: number; name: string } | null {
+    if (!id) return null;
+    return (this.db.prepare(`SELECT id, name FROM companies WHERE id = ? AND type_code = 'TERMINAL_CUSTOMER'`).get(id) as { id: number; name: string } | undefined) ?? null;
+  }
+
   terminalName(id: number | null | undefined) {
-    return id ? ((this.db.prepare('SELECT name FROM terminal_customers WHERE id = ?').get(id) as any)?.name ?? `终端客户#${id}`) : '';
+    return id ? (this.terminal(id)?.name ?? `终端客户#${id}`) : '';
   }
 
   categoryOf(d: any): string {

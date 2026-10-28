@@ -1,20 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Download, Plus, Search, Send, Trash2 } from 'lucide-react';
+import { Download, ListChecks, Plus, Search, Send, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan, useStore } from '../../store/useStore';
 import { Modal } from '../Modal';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from '../SerialInput';
+import { DevicePickerDialog } from '../DevicePickerDialog';
 import { SCRAP_EDITABLE, SCRAP_REASON_LABELS, SCRAP_STATUS_LABELS, type ScrapReason, type ScrapStatus } from '../../shared/domain/inventory';
 import type { ScrapInput, ScrapOrder } from '../../types';
 import {
-  BinSelect, ConfirmProgress, EmptyRow, errMsg, FilterChips, fmtAmount, fmtDate, fmtQty, fmtTime, PageHeader, parseSerials, Pill,
+  BinSelect, ConfirmProgress, EmptyRow, errMsg, FilterChips, fmtAmount, fmtDate, fmtQty, fmtTime, PageHeader, Pill,
   ProductSelect, PromptModal, statusTone, usePrompt, useProducts, useWarehouses, WarehouseSelect,
 } from './common';
 
 // --------------------------------------------
-// 报废（S5 需求 8）：申请 → 确认环节（默认运维负责人鉴定 → 部门负责人审批）→ 报废出库 → 补登处置；
-// 审批前可撤回，被退回后修改重提，审批通过未出库前可撤销（原因必填）；可导出《报废情况说明》附表
+// 报废（S5 需求 8）：申请 → 确认环节（默认运维负责人鉴定 → 部门负责人审批）→ 最后审批通过即自动报废出库 → 补登处置（可选）；
+// 确认环节全部关闭时提交即报废出库；审批前可撤回，被退回后修改重提；
+// 旧数据（审批通过但未出库）保留“补做报废出库”与撤销；可导出《报废情况说明》附表
 // --------------------------------------------
 
 type Filter = 'ALL' | ScrapStatus;
@@ -66,7 +69,7 @@ export const ScrapPage: React.FC = () => {
       <PageHeader
         kicker="scrap"
         title="报废"
-        subtitle="报废申请经确认环节（在“仓储设置”中配置）同意后，执行报废出库，设备状态改为“已报废”；处置方式与凭证可稍后补登。"
+        subtitle="报废申请经确认环节（在“仓储设置”中配置，可全部关闭）同意后自动报废出库，设备状态改为“已报废”；处置方式与凭证可稍后补登。"
         actions={canScrap && <button type="button" className="ew-btn-primary" onClick={() => setEditing('NEW')}><Plus size={16} />新建报废</button>}
       />
 
@@ -146,12 +149,14 @@ const ScrapEditModal: React.FC<{ scrap: ScrapOrder | null; onClose: () => void; 
   const [reason, setReason] = useState<ScrapReason>(scrap?.reason_code ?? 'DAMAGED');
   const [opinion, setOpinion] = useState(scrap?.opinion ?? '');
   const [dataCleared, setDataCleared] = useState(Boolean(scrap?.data_cleared));
-  const [serialText, setSerialText] = useState((scrap?.lines ?? []).filter((l) => l.serial_number).map((l) => l.serial_number).join('\n'));
+  // 序列号：扫码枪 / 粘贴 / 从库存中选，实时校验在库、未预留（WP4）
+  const [serials, setSerials] = useState<string[]>(() => (scrap?.lines ?? []).filter((l) => l.serial_number).map((l) => String(l.serial_number)));
+  const [serialState, setSerialState] = useState<SerialEntryState | null>(null);
+  const [picking, setPicking] = useState(false);
   const [qtyRows, setQtyRows] = useState<QtyRow[]>(
     (scrap?.lines ?? []).filter((l) => !l.serial_number).map((l, i) => ({ key: i + 1, product_id: l.product_id, warehouse_id: l.warehouse_id, bin_id: l.bin_id || null, quantity: String(l.quantity) }))
   );
   const [busy, setBusy] = useState(false);
-  const serials = parseSerials(serialText);
 
   const updateRow = (key: number, patch: Partial<QtyRow>) => setQtyRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
 
@@ -160,6 +165,8 @@ const ScrapEditModal: React.FC<{ scrap: ScrapOrder | null; onClose: () => void; 
     const qtyLines = qtyRows.filter((r) => r.product_id || r.quantity || r.warehouse_id);
     const bad = qtyLines.find((r) => !r.product_id || !r.warehouse_id || !(Number(r.quantity) > 0));
     if (bad) return toast.error('按数量报废的物料请选择物料、所在仓库并填写大于 0 的数量');
+    const block = serialEntryBlockMessage(serialState);
+    if (block) return toast.error(block);
     const lines: ScrapInput['lines'] = [
       ...serials.map((sn) => ({ serial_number: sn })),
       ...qtyLines.map((r) => ({ product_id: r.product_id!, warehouse_id: r.warehouse_id!, bin_id: r.bin_id, quantity: Number(r.quantity) })),
@@ -175,7 +182,7 @@ const ScrapEditModal: React.FC<{ scrap: ScrapOrder | null; onClose: () => void; 
       } else {
         saved = await api.createScrapOrder({ ...data, submit: andSubmit });
       }
-      toast.success(andSubmit ? `报废单 ${saved.scrap_no} 已提交确认` : `已保存 ${saved.scrap_no}`);
+      toast.success(!andSubmit ? `已保存 ${saved.scrap_no}` : saved.status === 'DONE' ? `报废单 ${saved.scrap_no} 已报废出库` : `报废单 ${saved.scrap_no} 已提交确认，通过后自动报废出库`);
       onSaved(saved);
     } catch (e) {
       toast.error(errMsg(e, '保存失败'));
@@ -215,11 +222,26 @@ const ScrapEditModal: React.FC<{ scrap: ScrapOrder | null; onClose: () => void; 
           <span>鉴定意见 <span className="text-[var(--ew-error)]">*</span></span>
           <textarea className="ew-input ew-textarea" rows={3} value={opinion} onChange={(e) => setOpinion(e.target.value)} placeholder="如：主板烧毁，厂家确认无法维修" />
         </label>
-        <label className="ew-field">
-          <span>序列号物料（每行一个；设备须在库、未被预留）</span>
-          <textarea className="ew-input ew-textarea font-mono" rows={4} value={serialText} onChange={(e) => setSerialText(e.target.value)} placeholder={'SN001\nSN002'} />
-          <span className="ew-hint">已识别 {serials.length} 台；所在仓库按设备当前位置自动带出</span>
-        </label>
+        <div className="ew-field">
+          <span>序列号物料（扫码枪、粘贴或从库存中选；设备须在库、未被预留，所在仓库按设备当前位置自动带出）</span>
+          <SerialInput
+            value={serials}
+            onChange={setSerials}
+            onValidityChange={setSerialState}
+            context={{ mode: 'stock' }}
+            actions={<button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setPicking(true)}><ListChecks size={13} />从库存中选</button>}
+          />
+        </div>
+        {picking && (
+          <DevicePickerDialog
+            open
+            onClose={() => setPicking(false)}
+            title="选择报废的设备"
+            mode="stock"
+            initialSelected={serials}
+            onConfirm={(devices) => setSerials(devices.map((d) => d.serial_number))}
+          />
+        )}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>按数量管理的物料</span>
@@ -402,16 +424,21 @@ const ScrapDetailModal: React.FC<{ id: number; onClose: () => void; onEdit: (s: 
               <>
                 <button type="button" className="ew-btn-outline" disabled={busy} onClick={cancel}>撤销</button>
                 <button type="button" className="ew-btn-outline" disabled={busy} onClick={() => onEdit(s)}>修改</button>
-                <button type="button" className="ew-btn-primary" disabled={busy} onClick={() => void run(() => api.submitScrapOrder(s.id), '已提交确认')}><Send size={16} />{s.status === 'DRAFT' ? '提交' : '重新提交'}</button>
+                <button type="button" className="ew-btn-primary" disabled={busy} onClick={() => void run(async () => {
+                  const r = await api.submitScrapOrder(s.id);
+                  if (r.status === 'DONE') toast.info('确认已通过，已自动报废出库');
+                  return r;
+                }, '已提交')}><Send size={16} />{s.status === 'DRAFT' ? '提交' : '重新提交'}</button>
               </>
             )}
             {s.status === 'CONFIRMING' && s.confirm?.can_withdraw && (
               <button type="button" className="ew-btn-outline" disabled={busy} onClick={() => void run(() => api.withdrawScrapOrder(s.id), '已撤回，可修改后重新提交')}>撤回</button>
             )}
+            {/* 旧数据：改版前审批通过、尚未出库的报废单（现在审批通过即自动出库） */}
             {s.status === 'APPROVED' && canScrap && (
               <>
                 <button type="button" className="ew-btn-outline" disabled={busy} onClick={cancel}>撤销</button>
-                <button type="button" className="ew-btn-danger" disabled={busy} onClick={() => setExecuteOpen(true)}>报废出库</button>
+                <button type="button" className="ew-btn-danger" disabled={busy} onClick={() => setExecuteOpen(true)} title="审批已通过但尚未出库的旧报废单">补做报废出库</button>
               </>
             )}
             {s.status === 'DONE' && canScrap && !disposalOpen && (
@@ -429,8 +456,8 @@ const ScrapDetailModal: React.FC<{ id: number; onClose: () => void; onEdit: (s: 
         isOpen={executeOpen}
         onClose={() => setExecuteOpen(false)}
         onConfirm={() => run(() => api.executeScrapOrder(s.id), '已报废出库')}
-        title="报废出库"
-        message={`确认将 ${s.lines.length} 项物料报废出库？序列号设备状态将改为“已报废”，数量物料从所在仓库扣减。`}
+        title="补做报废出库"
+        message={`这是审批已通过但尚未出库的报废单。确认将 ${s.lines.length} 项物料报废出库？序列号设备状态将改为“已报废”，数量物料从所在仓库扣减。`}
         confirmText="报废出库"
         isDestructive
       />

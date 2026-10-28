@@ -1,15 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { api, generateCode } from '../services/api';
-import { SalesContract, SalesContractLine, StockDocument } from '../types';
-import { Modal } from './Modal';
-import { ArrowUpFromLine, ChevronDown, ChevronRight, FileText, Search, Undo2 } from 'lucide-react';
+import { api } from '../services/api';
+import { SalesContract, StockDocument } from '../types';
+import { ArrowUpFromLine, ChevronDown, ChevronRight, Search, Undo2 } from 'lucide-react';
 import { useCan } from '../store/useStore';
 import { StockReversalModal } from './finance/StockReversalModal';
-import { useProducts } from './warehouse/common';
-import { OutboundDevicePicker, QuantityOutboundFields } from './warehouse/StockExecFields';
-
-type CreateStep = 'SELECT_CONTRACT' | 'SELECT_LINE' | 'SELECT_DEVICES';
+import { ContractExecModal } from './warehouse/ContractExecModal';
 
 export const SalesOutboundList: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
@@ -20,22 +16,8 @@ export const SalesOutboundList: React.FC = () => {
 
   const [search, setSearch] = useState('');
 
+  // 新建出库：选一次合同，整单多行一次提交（WP4）
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [createStep, setCreateStep] = useState<CreateStep>('SELECT_CONTRACT');
-  const [selectedContract, setSelectedContract] = useState<SalesContract | null>(null);
-  const [lines, setLines] = useState<SalesContractLine[]>([]);
-  const [isLoadingLines, setIsLoadingLines] = useState(false);
-  const [selectedLine, setSelectedLine] = useState<SalesContractLine | null>(null);
-
-  const [selectedSerials, setSelectedSerials] = useState<string[]>([]);
-  // S5：数量物料按仓库 + 数量出库
-  const [warehouseId, setWarehouseId] = useState<number | null>(null);
-  const [binId, setBinId] = useState<number | null>(null);
-  const [quantityInput, setQuantityInput] = useState('');
-  const products = useProducts();
-  const selectedProduct = selectedLine ? products.find((p) => p.id === selectedLine.product_model_id) : undefined;
-  const byQuantity = selectedProduct?.track_mode === 'QUANTITY';
-  const unit = byQuantity ? selectedProduct?.unit || '' : '台';
 
   const [expandedDocIds, setExpandedDocIds] = useState<Set<number>>(() => new Set());
   const [docDetailsMap, setDocDetailsMap] = useState<Record<number, any>>({});
@@ -82,113 +64,7 @@ export const SalesOutboundList: React.FC = () => {
     });
   }, [docs, search, contractMap]);
 
-  const openCreate = () => {
-    setCreateModalOpen(true);
-    setCreateStep('SELECT_CONTRACT');
-    setSelectedContract(null);
-    setLines([]);
-    setSelectedLine(null);
-    setSelectedSerials([]);
-    setWarehouseId(null);
-    setBinId(null);
-    setQuantityInput('');
-  };
-
-  const getRemaining = (line: SalesContractLine): number => {
-    return Math.max(0, (line.quantity || 0) - (line.shipped_quantity || 0));
-  };
-
-  const loadLines = async (contract: SalesContract) => {
-    setIsLoadingLines(true);
-    try {
-      const data = await api.getSalesContractLines(contract.id);
-      setLines(data);
-    } catch (err: any) {
-      toast.error(err?.message || '加载合同明细失败');
-      setLines([]);
-    } finally {
-      setIsLoadingLines(false);
-    }
-  };
-
-  const selectContract = async (contract: SalesContract) => {
-    setSelectedContract(contract);
-    setSelectedLine(null);
-    setSelectedSerials([]);
-    setCreateStep('SELECT_LINE');
-    await loadLines(contract);
-  };
-
-  const selectLine = (line: SalesContractLine) => {
-    setSelectedLine(line);
-    setSelectedSerials([]);
-    setWarehouseId(null);
-    setBinId(null);
-    setQuantityInput(String(getRemaining(line)));
-    setCreateStep('SELECT_DEVICES');
-  };
-
-  const submitOutbound = async () => {
-    if (!selectedContract) {
-      toast.error('请先选择销售合同');
-      return;
-    }
-    if (!selectedLine) {
-      toast.error('请先选择合同明细行');
-      return;
-    }
-    if (byQuantity) {
-      const qty = Number(quantityInput);
-      const left = getRemaining(selectedLine);
-      if (!warehouseId) {
-        toast.error('请选择出库仓库');
-        return;
-      }
-      if (!(qty > 0)) {
-        toast.error('请填写出库数量');
-        return;
-      }
-      if (qty > left) {
-        toast.error(`出库数量超过剩余数量（剩余 ${left}）`);
-        return;
-      }
-      try {
-        await api.salesContractOutbound(selectedContract.id, {
-          contract_line_id: selectedLine.id,
-          quantity: qty,
-          warehouse_id: warehouseId,
-          ...(binId ? { bin_id: binId } : {}),
-        });
-        toast.success(`出库成功：${qty}${unit}`);
-        setCreateModalOpen(false);
-        await loadData();
-      } catch (err: any) {
-        toast.error(err?.message || '出库失败');
-      }
-      return;
-    }
-    if (selectedSerials.length === 0) {
-      toast.error('请至少选择一个要出库的设备');
-      return;
-    }
-    const remaining = getRemaining(selectedLine);
-    if (selectedSerials.length > remaining) {
-      toast.error(`出库数量超过剩余数量（剩余 ${remaining} 台）`);
-      return;
-    }
-
-    try {
-      await api.salesContractOutbound(selectedContract.id, {
-        contract_line_id: selectedLine.id,
-        serial_numbers: selectedSerials,
-      });
-      toast.success(`出库成功：${selectedSerials.length} 台`);
-      setCreateModalOpen(false);
-      await loadData();
-    } catch (err: any) {
-      toast.error(err?.message || '出库失败');
-    }
-  };
+  const openCreate = () => setCreateModalOpen(true);
 
   const toggleDocDetail = async (docId: number) => {
     const isExpanded = expandedDocIds.has(docId);
@@ -218,7 +94,7 @@ export const SalesOutboundList: React.FC = () => {
         <div>
           <div className="ew-kicker">sales outbound</div>
           <h1 className="ew-page-title">销售出库</h1>
-          <p className="ew-page-subtitle">独立录入销售出库单（必须关联合同）。</p>
+          <p className="ew-page-subtitle">选一次销售合同，各行扫码、从库存中选或填数量，一次提交（必须关联已审核合同）。</p>
         </div>
         <div className="flex gap-3">
           <button
@@ -326,144 +202,7 @@ export const SalesOutboundList: React.FC = () => {
         </table>
       </div>
 
-      <Modal
-        isOpen={createModalOpen}
-        onClose={() => setCreateModalOpen(false)}
-        title="新建销售出库"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setCreateModalOpen(false)}
-              className="ew-btn-outline"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={submitOutbound}
-              disabled={createStep !== 'SELECT_DEVICES'}
-              className="ew-btn-primary disabled:opacity-40"
-            >
-              确认出库
-            </button>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
-            <div className="flex items-center justify-between">
-              <div className="font-medium">出库单号</div>
-              <div className="font-mono text-xs text-[var(--ew-text-muted)]">{generateCode('SO')}</div>
-            </div>
-            <div className="text-xs text-[var(--ew-text-muted)]">说明：销售出库必须关联合同与合同明细行，确认后立即影响库存。</div>
-          </div>
-
-          {/* Step 1: Select contract */}
-          <div className="space-y-2">
-            <div className="text-sm font-bold text-[var(--ew-text-primary)]">1) 选择销售合同</div>
-            <div className="max-h-40 overflow-y-auto border border-[var(--ew-outline-soft)] rounded-lg bg-[var(--ew-surface)]">
-              {contracts.length === 0 ? (
-                <div className="p-3 text-sm text-[var(--ew-text-muted)]">暂无销售合同</div>
-              ) : (
-                contracts.map(c => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => selectContract(c)}
-                    className={`w-full text-left px-3 py-2 border-b border-[var(--ew-outline-soft)] hover:bg-[var(--ew-surface-low)] text-sm ${selectedContract?.id === c.id ? 'bg-[var(--ew-secondary-tint)]' : ''}`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="font-mono text-[var(--ew-text-primary)]">{c.contract_no}</div>
-                      <div className="text-xs text-[var(--ew-text-muted)]">{c.signed_date}</div>
-                    </div>
-                    <div className="text-xs text-[var(--ew-text-muted)]">客户：{c.sign_company_name || '-'} · 项目：{c.project_name || '-'}</div>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-
-          {/* Step 2: Select line */}
-          <div className="space-y-2">
-            <div className="text-sm font-bold text-[var(--ew-text-primary)]">2) 选择合同明细行</div>
-            {!selectedContract ? (
-              <div className="p-3 text-sm text-[var(--ew-text-muted)] border border-dashed border-[var(--ew-outline-soft)] rounded-lg">请先选择销售合同</div>
-            ) : isLoadingLines ? (
-              <div className="p-3 text-sm text-[var(--ew-text-muted)]">加载明细中...</div>
-            ) : (
-              <div className="max-h-40 overflow-y-auto border border-[var(--ew-outline-soft)] rounded-lg bg-[var(--ew-surface)]">
-                {lines.length === 0 ? (
-                  <div className="p-3 text-sm text-[var(--ew-text-muted)]">该合同暂无明细</div>
-                ) : (
-                  lines.map(l => {
-                    const remaining = getRemaining(l);
-                    return (
-                      <button
-                        key={l.id}
-                        type="button"
-                        onClick={() => selectLine(l)}
-                        className={`w-full text-left px-3 py-2 border-b border-[var(--ew-outline-soft)] hover:bg-[var(--ew-surface-low)] text-sm ${selectedLine?.id === l.id ? 'bg-[var(--ew-secondary-tint)]' : ''}`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="font-medium text-[var(--ew-text-primary)]">{l.product_name}</div>
-                          <div className="text-xs text-[var(--ew-text-muted)]">剩余 {remaining} / {l.quantity}</div>
-                        </div>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Step 3: Select devices */}
-          <div className="space-y-2">
-            <div className="text-sm font-bold text-[var(--ew-text-primary)]">3) {byQuantity ? '选择出库仓库与数量' : '选择出库设备 SN'}</div>
-            {!selectedLine || !selectedContract ? (
-              <div className="p-3 text-sm text-[var(--ew-text-muted)] border border-dashed border-[var(--ew-outline-soft)] rounded-lg">请先选择合同明细行</div>
-            ) : (
-              <>
-                <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
-                  <div>产品：<span className="font-medium">{selectedLine.product_name}</span>{byQuantity && <span className="ew-pill ew-pill-neutral ml-2">按数量管理</span>}</div>
-                  <div>计划 {selectedLine.quantity}{unit} · 已出库 {selectedLine.shipped_quantity || 0}{unit} · 剩余 {getRemaining(selectedLine)}{unit}</div>
-                </div>
-
-                {byQuantity ? (
-                  <QuantityOutboundFields
-                    key={selectedLine.id}
-                    productId={selectedLine.product_model_id}
-                    unit={selectedProduct?.unit}
-                    remaining={getRemaining(selectedLine)}
-                    warehouseId={warehouseId}
-                    binId={binId}
-                    quantity={quantityInput}
-                    onWarehouseChange={setWarehouseId}
-                    onBinChange={setBinId}
-                    onQuantityChange={setQuantityInput}
-                  />
-                ) : (
-                  <OutboundDevicePicker
-                    key={selectedLine.id}
-                    productId={selectedLine.product_model_id}
-                    contractId={selectedContract.id}
-                    remaining={getRemaining(selectedLine)}
-                    selected={selectedSerials}
-                    onChange={setSelectedSerials}
-                  />
-                )}
-
-                <div className="flex justify-end items-center text-xs text-[var(--ew-text-muted)]">
-                  <span className="flex items-center gap-1">
-                    <FileText size={12} />
-                    待检、不合格、维修、在途仓库的设备及预留给其他合同的设备不能出库
-                  </span>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </Modal>
+      <ContractExecModal direction="OUT" open={createModalOpen} onClose={() => setCreateModalOpen(false)} onDone={() => void loadData()} />
       <StockReversalModal
         docId={reversingDocId}
         onClose={() => setReversingDocId(null)}

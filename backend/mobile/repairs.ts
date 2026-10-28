@@ -59,6 +59,9 @@ export function defaultRepairMode(source: RepairSource, device: { status_id: str
   return 'DEPOT';
 }
 
+/** 返厂维修不能直接完成时的提示（WP5） */
+export const DEPOT_COMPLETE_HINT = '返厂维修请用“返厂完成”登记去向（送回原医院 / 入库 / 报废），不能直接完成';
+
 /** 手机端操作在日志里注明来源 */
 const sourceTag = () => (currentUser()?.client === 'MOBILE' ? '（手机）' : '');
 
@@ -161,8 +164,9 @@ export class RepairService {
         me ?? this.engineersFor(customer?.id ?? null, terminal?.id ?? contract?.terminal_customer_id ?? null)[0] ?? null, source,
         input.reporter_name || null, input.reporter_phone || null, input.symptom || null, now
       ).lastInsertRowid);
-      this.db.prepare('UPDATE repair_tickets SET repair_mode = ?, level = ?, depot_prev_status = ?, depot_prev_warehouse_id = ?, depot_prev_location = ? WHERE id = ?')
-        .run(mode, level, mode === 'DEPOT' ? device.status_id : null, mode === 'DEPOT' ? device.warehouse_id ?? null : null, mode === 'DEPOT' ? device.location ?? null : null, id);
+      // 创建即返厂：取回日记为报修当天（WP5：返厂期间从这天起算，巡查计划暂停）
+      this.db.prepare('UPDATE repair_tickets SET repair_mode = ?, level = ?, depot_pickup_at = ?, depot_prev_status = ?, depot_prev_warehouse_id = ?, depot_prev_location = ? WHERE id = ?')
+        .run(mode, level, mode === 'DEPOT' ? localDate(Date.now()) : null, mode === 'DEPOT' ? device.status_id : null, mode === 'DEPOT' ? device.warehouse_id ?? null : null, mode === 'DEPOT' ? device.location ?? null : null, id);
       this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(now, device.id);
       // 现场维修不改库存状态、不记流水（S6 需求 10.2）；返厂维修保持原行为
       if (mode === 'DEPOT') {
@@ -237,13 +241,16 @@ export class RepairService {
     return this.get(id);
   }
 
-  /** 完成：问题分类与结果说明必填；设备回库（与原有规则一致） */
-  complete(id: number, body: Record<string, any> = {}) {
+  /**
+   * 完成：问题分类与结果说明必填。
+   * 返厂维修（无论创建时选的还是中途改的）只能经“返厂完成”登记去向后关闭（WP5）：直接完成接口一律 409；
+   * opts.depot 仅供返厂完成（repairOps.depotComplete）在登记去向后调用，HTTP 接口传不进来。
+   */
+  complete(id: number, body: Record<string, any> = {}, opts: { depot?: boolean } = {}) {
     // 先按“本次填写 + 已有记录”校验，通过后才保存，避免校验失败时留下半截记录
     const current = this.get(id);
     if (!current) throw new FlowError(404, '维修工单不存在');
-    // 现场改返厂后设备已进维修区（经库存账），须按去向完成（S6 需求 11.3），不能走“完成即回库”
-    if (current.repair_mode === 'DEPOT' && current.depot_pickup_at && !current.depot_destination) throw new FlowError(409, '返厂维修请登记去向（送回原医院 / 入库 / 报废）');
+    if (current.repair_mode === 'DEPOT' && !opts.depot) throw new FlowError(409, DEPOT_COMPLETE_HINT);
     const { ticket, status } = this.transition(id, 'COMPLETE', {
       problem_category: body.problem_category || current.problem_category,
       result_notes: body.result_notes || current.result_notes,

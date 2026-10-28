@@ -54,7 +54,7 @@ const RecordTags: React.FC<{ record: FinanceRecord; isInvoice?: boolean }> = ({ 
 };
 
 const canReverseRecord = (r: FinanceRecord) =>
-  (r.record_kind || 'NORMAL') === 'NORMAL' && !r.reversed_by_id && r.amount > 0 && ((r as ReceiptRecord).confirm_status ?? 'CONFIRMED') === 'CONFIRMED';
+  ['NORMAL', 'OPENING'].includes(r.record_kind || 'NORMAL') && !r.reversed_by_id && r.amount > 0 && ((r as ReceiptRecord).confirm_status ?? 'CONFIRMED') === 'CONFIRMED';
 
 const RecordCard: React.FC<{
   title: string;

@@ -11,6 +11,8 @@ import {
   shortageHint,
   stockAgeDays,
   transferStatusAfter,
+  transferAutoReceives,
+  validateBinMoveInput,
   validateInspectionResult,
   validateIssueInput,
   validateIssueReturn,
@@ -704,6 +706,7 @@ export class WarehouseService {
     const open = ['IN_TRANSIT', 'PARTIAL'].includes(t.status);
     return {
       ...t,
+      auto_received: Boolean(t.auto_received),
       from_warehouse_name: this.ledger.warehouse(t.from_warehouse_id)?.name,
       to_warehouse_name: this.ledger.warehouse(t.to_warehouse_id)?.name,
       created_by_name: userName(this.db, t.created_by),
@@ -760,6 +763,9 @@ export class WarehouseService {
     const transit = this.ledger.systemWarehouse('IN_TRANSIT');
     const lines = this.db.prepare('SELECT * FROM transfer_lines WHERE transfer_id = ?').all(id) as any[];
     const from = this.ledger.requireWarehouse(t.from_warehouse_id);
+    const to = this.ledger.requireWarehouse(t.to_warehouse_id);
+    // 发出人同时是目标仓库负责人：发出即签收（不用自己再签一次）
+    const autoReceive = transferAutoReceives(currentUser()?.id ?? null, this.ledger.managerIds(to.id));
     this.tx(() => {
       const ledgerLines: LedgerLine[] = [];
       const serials = lines.filter((l) => l.serial_number);
@@ -784,6 +790,17 @@ export class WarehouseService {
       }
       const posted = this.ledger.postStockDocument({ prefix: 'TO', business_type: 'TRANSFER_OUT', direction: 'MOVE', ref_type: 'TRANSFER', ref_id: id, remarks: `调拨 ${t.transfer_no} 发出：${t.reason}`, lines: ledgerLines });
       this.db.prepare(`UPDATE transfer_orders SET status = 'IN_TRANSIT', out_doc_id = ?, sent_at = ? WHERE id = ?`).run(posted.id, nowIso(), id);
+      if (autoReceive) {
+        // 在途 → 目标仓库（不分库位），全部签收；单据备注留痕
+        this.ledger.postStockDocument({
+          prefix: 'TI', business_type: 'TRANSFER_IN', direction: 'MOVE', ref_type: 'TRANSFER', ref_id: id,
+          remarks: `调拨 ${t.transfer_no} 发出即签收（发出人为${to.name}负责人）`,
+          lines: ledgerLines.map((l) => ({ ...l, from: { warehouse_id: transit.id, bin_id: 0 }, to: { warehouse_id: to.id, bin_id: 0 } })),
+        });
+        this.db.prepare('UPDATE transfer_lines SET received_quantity = quantity WHERE transfer_id = ?').run(id);
+        this.db.prepare(`UPDATE transfer_orders SET status = 'RECEIVED', finished_at = ?, auto_received = 1 WHERE id = ?`).run(nowIso(), id);
+        return;
+      }
       emitEvent(this.db, 'TRANSFER_TO_RECEIVE', {
         bizType: 'TRANSFER', bizId: id, receivers: this.receiverIds(t),
         payload: { transfer_id: id, transfer_no: t.transfer_no, from_name: from.name, to_name: this.ledger.warehouse(t.to_warehouse_id)?.name, eta: t.eta, count: lines.reduce((s, l) => s + Number(l.quantity), 0) },
@@ -877,6 +894,46 @@ export class WarehouseService {
       from_warehouse_id: t.to_warehouse_id, to_warehouse_id: t.from_warehouse_id, reason: `反向调拨（原 ${t.transfer_no}）：${reason || ''}`.trim(), reverse_of_id: id,
       lines: lines.map((l) => (l.serial_number ? { serial_number: l.serial_number } : { product_id: l.product_id, quantity: l.received_quantity })),
     });
+  }
+
+  // ==========================================================
+  // 移库：同一仓库内换库位，一步完成（不经在途、不需要签收），经库存账留痕、可冲红
+  // ==========================================================
+  moveBins(input: { warehouse_id?: unknown; to_bin_id?: unknown; serial_numbers?: unknown; lines?: unknown; remarks?: unknown }) {
+    const v = validateBinMoveInput(input);
+    if (v.length) throw new FlowError(400, v[0].message, v);
+    const w = this.ledger.requireWarehouse(Number(input.warehouse_id));
+    if (w.type === 'IN_TRANSIT') throw new FlowError(400, '在途仓不设库位');
+    if (w.status !== 'ACTIVE') throw new FlowError(400, `${w.name}已停用`);
+    const toBin = this.ledger.requireBin(w.id, num(input.to_bin_id));
+    if (toBin && (this.db.prepare('SELECT status FROM warehouse_bins WHERE id = ?').get(toBin) as any)?.status !== 'ACTIVE') throw new FlowError(400, '目标库位已停用');
+    const to: Place = { warehouse_id: w.id, bin_id: toBin };
+    const serials = Array.from(new Set((Array.isArray(input.serial_numbers) ? input.serial_numbers : []).map((s) => String(s ?? '').trim()).filter(Boolean)));
+    const ledgerLines: LedgerLine[] = [];
+    const groups = new Map<string, { product_id: number; bin: number; sns: string[] }>();
+    for (const sn of serials) {
+      const d = this.ledger.deviceState(sn);
+      if (!d) throw new FlowError(404, `未找到序列号 ${sn}`);
+      if (d.status_id !== 'STOCK' || d.warehouse_id !== w.id) throw new FlowError(409, `${sn} 不在${w.name}`);
+      if ((d.bin_id ?? 0) === toBin) throw new FlowError(400, `${sn} 已在目标库位`);
+      const k = `${d.product_model_id}:${d.bin_id ?? 0}`;
+      const g = groups.get(k) ?? { product_id: d.product_model_id, bin: d.bin_id ?? 0, sns: [] };
+      g.sns.push(sn);
+      groups.set(k, g);
+    }
+    for (const g of groups.values()) ledgerLines.push({ product_id: g.product_id, serial_numbers: g.sns, from: { warehouse_id: w.id, bin_id: g.bin }, to });
+    for (const l of (Array.isArray(input.lines) ? input.lines : []) as any[]) {
+      const product = this.ledger.product(Number(l.product_id));
+      if (product.track_mode !== 'QUANTITY') throw new FlowError(400, `${product.model_name}按序列号管理，请填写序列号`);
+      ledgerLines.push({ product_id: product.id, quantity: Number(l.quantity), from: { warehouse_id: w.id, bin_id: this.ledger.requireBin(w.id, num(l.from_bin_id)) }, to });
+    }
+    const target = [w.name, this.ledger.binCode(toBin) ?? '不分库位'].join(' / ');
+    const remarks = String(input.remarks ?? '').trim();
+    const posted = this.tx(() => this.ledger.postStockDocument({
+      prefix: 'YK', business_type: 'BIN_MOVE', direction: 'MOVE', ref_type: 'BIN_MOVE',
+      remarks: `移库到 ${target}${remarks ? `：${remarks}` : ''}`, lines: ledgerLines,
+    }));
+    return { success: true, doc_no: posted.doc_no, doc_id: posted.id, count: ledgerLines.reduce((s, l) => s + (l.serial_numbers?.length || Number(l.quantity || 0)), 0) };
   }
 
   // ==========================================================
@@ -1153,7 +1210,7 @@ export class WarehouseService {
     return this.scrapView(id);
   }
 
-  /** 撤销：审批通过但未出库前，或草稿 / 被退回 / 已撤回时（原因必填） */
+  /** 撤销：草稿 / 被退回 / 已撤回时，或（旧数据）审批通过但未出库时（原因必填） */
   cancelScrap(id: number, reason: string) {
     const s = this.scrap(id);
     if (!reason || !String(reason).trim()) throw new FlowError(400, '请填写撤销原因');
@@ -1162,10 +1219,24 @@ export class WarehouseService {
     return this.scrapView(id);
   }
 
-  /** 报废出库：设备状态改为已报废，数量物料减少 */
+  /**
+   * 确认环节全部通过（或未配置确认环节直接生效）的回调，在确认的同一短事务内：
+   * 记为已批准并自动报废出库。出库失败（如期间设备已出库）整个确认回滚，提示退回修改。
+   */
+  scrapApproved(id: number) {
+    this.db.prepare(`UPDATE scrap_orders SET status = 'APPROVED', approved_at = ? WHERE id = ?`).run(nowIso(), id);
+    try {
+      this.postScrapOut(this.scrap(id));
+    } catch (e) {
+      if (e instanceof FlowError) throw new FlowError(e.status, `报废出库失败：${e.message}；请退回申请人修改报废单`, e.details);
+      throw e;
+    }
+  }
+
+  /** 补做报废出库：只用于旧数据（审批通过后需手工出库时期留下的“已批准未出库”单据） */
   executeScrap(id: number) {
     const s = this.scrap(id);
-    if (s.status !== 'APPROVED') throw new FlowError(409, '报废单审批通过后才能出库');
+    if (s.status !== 'APPROVED') throw new FlowError(409, s.status === 'DONE' ? '已报废出库' : '报废单审批通过后才能出库');
     this.tx(() => this.postScrapOut(s));
     return this.scrapView(id);
   }

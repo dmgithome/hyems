@@ -6,7 +6,8 @@ import { useCan, useStore } from '../../store/useStore';
 import { Modal } from '../Modal';
 import { UserPicker } from '../UserPicker';
 import { WAREHOUSE_TYPE_LABELS } from '../../shared/domain/inventory';
-import { CONFIRM_STATUS_LABELS, type ConfirmStatus } from '../../shared/domain/confirmFlow';
+import { CONFIRM_STATUS_LABELS, DIRECT_EFFECT_TEXT, type ConfirmStatus } from '../../shared/domain/confirmFlow';
+import { parseScanText } from '../../shared/domain/deviceCode';
 import type { ConfirmFlowView, ConfirmTaskView, ProductModel, UserSummary, Warehouse, WarehouseBin } from '../../types';
 
 // --------------------------------------------
@@ -26,6 +27,23 @@ export const fmtAmount = (n?: number | null) => (n == null ? '—' : `¥${Number
 /** 序列号输入：换行、逗号、空格分隔，去重 */
 export const parseSerials = (raw: string): string[] =>
   Array.from(new Set(raw.split(/[\s,，;；]+/).map((s) => s.trim()).filter(Boolean)));
+
+/**
+ * 扫码枪 / 粘贴的序列号：按 parseSerials 拆分，系统自己打印的设备二维码（网址）取出其中的序列号；
+ * 返回 { sn, raw }，raw 为原始扫码内容（留痕用）。
+ */
+export const parseScannedSerials = (raw: string): Array<{ sn: string; raw: string }> => {
+  const seen = new Set<string>();
+  const out: Array<{ sn: string; raw: string }> = [];
+  for (const token of parseSerials(raw)) {
+    const parsed = parseScanText(token);
+    const sn = (parsed.kind === 'DEVICE_CODE' ? parsed.sn : parsed.value).trim();
+    if (!sn || seen.has(sn)) continue;
+    seen.add(sn);
+    out.push({ sn, raw: token });
+  }
+  return out;
+};
 
 export const errMsg = (e: unknown, fallback = '操作失败') => (e as any)?.message || fallback;
 
@@ -263,6 +281,7 @@ export const CONFIRM_LOG_LABELS: Record<string, string> = {
   WITHDRAW: '撤回',
   CANCEL: '取消',
   APPROVED: '全部通过',
+  DIRECT: '直接生效',
   NO_HANDLER: '找不到处理人，交系统管理员',
   INTERVENE_REASSIGN: '管理员换人',
   INTERVENE_SKIP: '管理员跳过',
@@ -348,6 +367,13 @@ export const ConfirmProgress: React.FC<{ flow: ConfirmFlowView | null | undefine
         <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>发起人 {flow.submitter_name} · {fmtTime(flow.started_at)}</span>
       </div>
       <div className="space-y-1.5">
+        {stepsInRound.length === 0 && flow.status === 'APPROVED' && (
+          <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+            {[...flow.logs].reverse().find((l) => l.action === 'SUBMIT' || l.action === 'DIRECT')?.action === 'DIRECT'
+              ? `${DIRECT_EFFECT_TEXT}（可在「仓储设置」中添加确认环节）`
+              : '本次无需确认（金额未达环节门槛），提交即通过'}
+          </div>
+        )}
         {stepsInRound.map((step) => {
           const tasks = roundTasks.filter((t) => t.step_seq === step.seq);
           const current = flow.status === 'RUNNING' && flow.current_seq === step.seq;

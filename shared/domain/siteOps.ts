@@ -230,6 +230,117 @@ export function validatePlanRule(r: { generate_rule?: unknown; due_rule?: unknow
 export const planKey = (deviceId: number, kind: string, period: string) => `${deviceId}:${kind}:${period}`;
 
 // --------------------------------------------
+// 计划状态；返厂维修期间免检（WP5）
+// 设备返厂维修期间不在医院：不派新计划（本周期记一条“返厂免检”计划留痕）；截止日落在返厂期间的未完成计划
+// 到期改为“返厂免检”而不是逾期；考核看板与月报的覆盖率不把免检设备算作漏检。设备送回后下一周期照常生成。
+// --------------------------------------------
+export type PlanStatus = 'PENDING' | 'OVERDUE' | 'DONE' | 'CANCELLED' | 'EXEMPT';
+export const PLAN_STATUS_LABELS: Record<PlanStatus, string> = { PENDING: '待执行', OVERDUE: '已逾期', DONE: '已完成', CANCELLED: '已取消', EXEMPT: '返厂免检' };
+/** 未完成（可执行）的计划状态 */
+export const OPEN_PLAN_STATUSES: PlanStatus[] = ['PENDING', 'OVERDUE'];
+/** 免检原因（写在计划的取消 / 免检原因里） */
+export const DEPOT_EXEMPT_REASON = '返厂维修期间免检';
+
+/** 设备返厂维修的期间（本地日期 YYYY-MM-DD；to 为空表示还没送回） */
+export interface DepotWindow {
+  from: string;
+  to: string | null;
+}
+
+/**
+ * 一张维修工单对应的返厂期间：返厂方式、未取消；从取回日（创建即返厂时为报修日）到关闭日。
+ * 已登记去向后又重新打开的工单，设备已送回（或入库、报废），不再算返厂期间。
+ */
+export function depotWindowOf(t: {
+  repair_mode?: string | null;
+  status_id?: string | null;
+  depot_pickup_at?: string | null;
+  depot_destination?: string | null;
+  /** 报修日（本地日期） */
+  reported_day: string;
+  /** 关闭日（本地日期） */
+  closed_day?: string | null;
+}): DepotWindow | null {
+  if ((t.repair_mode || 'DEPOT') !== 'DEPOT' || t.status_id === 'CANCELLED') return null;
+  const from = t.depot_pickup_at ? String(t.depot_pickup_at).slice(0, 10) : t.reported_day;
+  if (t.status_id === 'COMPLETED') return { from, to: t.closed_day ? String(t.closed_day).slice(0, 10) : from };
+  if (t.depot_destination) return null;
+  return { from, to: null };
+}
+
+/** 某日设备是否在返厂维修 */
+export const awayForRepairOn = (date: string, windows: DepotWindow[]): boolean =>
+  windows.some((w) => w.from <= date && (w.to == null || date <= w.to));
+
+/** 设备现在是否在返厂维修：库存状态“维修中”（返厂取回），或有未结束的返厂期间 */
+export const atFactoryNow = (statusId: string | null | undefined, windows: DepotWindow[], today: string): boolean =>
+  statusId === 'REPAIR' || awayForRepairOn(today, windows);
+
+/**
+ * 计划生成资格：试运行 / 在用且不在返厂 → 生成待执行计划（PENDING）；试运行 / 在用但返厂中 → 本周期记“返厂免检”（EXEMPT），
+ * 不派给工程师；其余运行状态不生成（null）
+ */
+export function planEligibility(operationStatus: string | null | undefined, atFactory: boolean): 'PENDING' | 'EXEMPT' | null {
+  if (!PLANNABLE_STATUSES.includes(operationStatus as OperationStatus)) return null;
+  return atFactory ? 'EXEMPT' : 'PENDING';
+}
+
+/** 截止日已过仍未完成的计划：截止日设备在返厂维修 → 返厂免检；否则逾期（专项检查不免检） */
+export function overduePlanStatus(kind: string, awayOnDueDate: boolean): 'EXEMPT' | 'OVERDUE' {
+  return awayOnDueDate && kind !== 'SPECIAL' ? 'EXEMPT' : 'OVERDUE';
+}
+
+// --------------------------------------------
+// 一键批量完成（WP2）：选一批计划，检查项全部按“正常”生成记录并提交；
+// 需要现场填写的（数值项、传感器比对的参考仪器与证书）跳过，列出来逐台执行
+// --------------------------------------------
+/** 一次批量处理的上限（计划、记录） */
+export const BATCH_LIMIT = 200;
+
+/** 记录录入方式：逐台扫码执行（默认，空值）/ 一键批量完成 */
+export type InspectionEntryMode = 'SCAN' | 'BATCH';
+export const ENTRY_MODE_LABELS: Record<InspectionEntryMode, string> = { SCAN: '扫码逐项执行', BATCH: '一键批量完成（全部正常）' };
+
+/** 计划能否一键完成：不能时返回原因（检查项来自开始时的快照） */
+export function batchSkipReason(kind: CheckKind, items: Array<Pick<CheckItemLike, 'name' | 'result_type'>>): string | null {
+  if (kind === 'SENSOR') return '传感器比对须填写参考仪器与证书，请逐台执行';
+  if (items.length === 0) return `没有配置“${CHECK_KIND_LABELS[kind] ?? kind}”检查项`;
+  const numeric = items.filter((it) => it.result_type === 'NUMBER').map((it) => it.name);
+  if (numeric.length) return `有数值项须现场填写：${numeric.slice(0, 3).join('、')}${numeric.length > 3 ? ` 等 ${numeric.length} 项` : ''}`;
+  return null;
+}
+
+/** 批量处理的 id 列表：去重、正整数、不超过上限 */
+export function normalizeBatchIds(ids: unknown, what = '计划'): { ids: number[]; error: string | null } {
+  if (!Array.isArray(ids) || ids.length === 0) return { ids: [], error: `请选择${what}` };
+  const list = Array.from(new Set(ids.map((x) => Number(x))));
+  if (list.some((x) => !Number.isInteger(x) || x <= 0)) return { ids: [], error: `${what}编号不正确` };
+  if (list.length > BATCH_LIMIT) return { ids: [], error: `一次最多处理 ${BATCH_LIMIT} 条${what}` };
+  return { ids: list, error: null };
+}
+
+/** 巡查养护是否需要院方确认：BATCH 同一医院一批记录一次签名或一条短信；NONE 提交即完成 */
+export type InspectionConfirmMode = 'BATCH' | 'NONE';
+export const INSPECTION_CONFIRM_MODE_LABELS: Record<InspectionConfirmMode, string> = {
+  BATCH: '需要院方确认（同一医院一批记录一次签名或一条短信）',
+  NONE: '不需要院方确认（提交即完成）',
+};
+export const DEFAULT_INSPECTION_CONFIRM_MODE: InspectionConfirmMode = 'BATCH';
+export const parseInspectionConfirmMode = (v: unknown): InspectionConfirmMode => (v === 'NONE' ? 'NONE' : 'BATCH');
+/** 按设置无需院方确认时写入确认记录的说明 */
+export const NO_CONFIRM_NOTE = '按设置无需院方确认';
+
+/** 批量院方确认：记录须都在待院方确认、属于同一医院 */
+export function validateConfirmBatch(records: Array<{ id: number; status: string; terminal_customer_id: number | null; record_no?: string }>): RuleViolation[] {
+  const v: RuleViolation[] = [];
+  const notReady = records.filter((r) => r.status !== 'PENDING_CONFIRM');
+  if (notReady.length) v.push({ field: 'biz_ids', message: `${notReady.map((r) => r.record_no ?? `#${r.id}`).slice(0, 3).join('、')} 不在待院方确认状态` });
+  const hospitals = new Set(records.map((r) => r.terminal_customer_id ?? 0));
+  if (hospitals.size > 1) v.push({ field: 'biz_ids', message: '一次确认的记录须属于同一家医院' });
+  return v;
+}
+
+// --------------------------------------------
 // 异常跟踪
 // --------------------------------------------
 export type Severity = 'HIGH' | 'MEDIUM' | 'LOW';

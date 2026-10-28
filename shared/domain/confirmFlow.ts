@@ -67,9 +67,15 @@ export const DEFAULT_CONFIRM_STEPS: Record<ConfirmBizType, ConfirmStepConfig[]> 
   ],
 };
 
+/** 没有启用的环节：允许（小公司可全部关闭），单据提交后直接生效，日志记这句话 */
+export const DIRECT_EFFECT_TEXT = '未配置确认环节，直接生效';
+
+/** 是否全部关闭（提交即生效） */
+export const confirmStepsOff = (steps: Pick<ConfirmStepConfig, 'enabled'>[]) => !steps.some((s) => s.enabled);
+
+/** 环节配置校验；允许零个启用环节（直接生效） */
 export function validateConfirmSteps(steps: ConfirmStepConfig[], ctx: { activeUserIds: ReadonlySet<number> }): RuleViolation[] {
   const v: RuleViolation[] = [];
-  if (!steps.some((s) => s.enabled)) v.push({ field: 'steps', message: '至少需要一个启用的确认环节' });
   steps.forEach((s, i) => {
     const at = (msg: string) => v.push({ field: `steps[${i}]`, message: `第 ${i + 1} 个环节${s.name ? `「${s.name}」` : ''}：${msg}` });
     if (!s.name || !s.name.trim()) at('请填写环节名称');

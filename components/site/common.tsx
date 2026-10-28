@@ -7,6 +7,7 @@ import { useStore } from '../../store/useStore';
 import { Modal } from '../Modal';
 import { compressImage } from '../AttachmentPanel';
 import { ATTACHMENT_ACCEPT, ATTACHMENT_MAX_BYTES } from '../../shared/domain/attachments';
+import { PLAN_STATUS_LABELS as SHARED_PLAN_STATUS_LABELS } from '../../shared/domain/siteOps';
 import type { AttachmentItem, SiteConfirmation, SiteConfirmRequest, SiteLog } from '../../types';
 import { EmptyRow, errMsg, fmtTime, Pill, PromptModal, usePrompt } from '../warehouse/common';
 
@@ -52,13 +53,16 @@ export const Dialog: React.FC<React.ComponentProps<typeof Modal>> = (props) => (
 );
 
 // ---------------- 状态文字（显示用） ----------------
-export const PLAN_STATUS_LABELS: Record<string, string> = { PENDING: '待执行', OVERDUE: '已逾期', DONE: '已完成', CANCELLED: '已取消' };
+/** 计划状态（含 WP5 返厂免检），以 shared/domain/siteOps 为准 */
+export const PLAN_STATUS_LABELS: Record<string, string> = SHARED_PLAN_STATUS_LABELS;
 export const RECORD_STATUS_LABELS: Record<string, string> = {
   DRAFT: '执行中', PENDING_CONFIRM: '待院方确认', CONFIRMED: '院方已确认', UNCONFIRMED_CLOSED: '未确认关闭', VOID: '已作废', CORRECTION: '更正记录', CLOSED: '未找到设备',
 };
 export const RECORD_OUTCOME_LABELS: Record<string, string> = { ALL_OK: '全部正常', HAS_ISSUE: '有异常', DEVICE_NOT_FOUND: '未找到设备' };
-export const CONFIRM_STATUS_TEXT: Record<string, string> = { SENT: '等待院方确认', CONFIRMED: '院方已确认', OBJECTED: '院方有异议', EXPIRED: '已失效', UNCONFIRMED_CLOSED: '未确认关闭' };
-export const CONFIRM_MODE_TEXT: Record<string, string> = { SIGNATURE: '现场签名', SMS: '短信确认' };
+export const CONFIRM_STATUS_TEXT: Record<string, string> = { SENT: '等待院方确认', CONFIRMED: '院方已确认', OBJECTED: '院方有异议', EXPIRED: '已失效', UNCONFIRMED_CLOSED: '未确认关闭', SUPERSEDED: '已改为现场签名' };
+export const CONFIRM_MODE_TEXT: Record<string, string> = { SIGNATURE: '现场签名', SMS: '短信确认', NONE: '无需院方确认' };
+/** 巡查养护记录录入方式 */
+export const ENTRY_MODE_TEXT: Record<string, string> = { BATCH: '一键批量完成' };
 export const ISSUE_STATUS_TEXT: Record<string, string> = { OPEN: '处理中', DONE: '已关闭', TO_REPAIR: '已转维修', CANCELLED: '已取消' };
 export const ISSUE_SOURCE_TEXT: Record<string, string> = { INSPECTION: '巡查养护', ACCEPTANCE: '验收遗留', SPD_CHECK: 'SPD 核查', MANUAL: '手工登记' };
 export const REPAIR_OUT_STATUS_TEXT: Record<string, string> = { PENDING: '待发出', SENT: '已发出', RETURNED: '已返回', CLOSED: '已关闭' };
@@ -396,7 +400,10 @@ export const ConfirmationList: React.FC<{
           ) : (
             list.map((c) => (
               <tr key={c.id}>
-                <td>{CONFIRM_MODE_TEXT[c.mode] ?? c.mode}</td>
+                <td>
+                  {CONFIRM_MODE_TEXT[c.mode] ?? c.mode}
+                  {c.batch_size > 1 && <div style={{ color: 'var(--ew-text-muted)' }} title={c.batch_no ?? ''}>同批 {c.batch_size} 条</div>}
+                </td>
                 <td><StatusPill status={c.status} labels={CONFIRM_STATUS_TEXT} /></td>
                 <td>
                   {c.signer_name || '—'}{c.phone ? ` / ${c.phone}` : ''}

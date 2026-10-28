@@ -22,6 +22,27 @@ export const ASSESSMENT_ITEMS: Array<{ no: number; name: string }> = [
   { no: 38, name: '操作掌握' },
 ];
 
+/**
+ * 覆盖口径（WP5）：返厂维修期间免检（计划状态“返厂免检”）且没有做的设备不算应做、不算漏检；免检设备如果送回后做了，照常计入。
+ * 返回应做台数、已做台数（只数应做的）、免检不计的台数。
+ */
+export function coverageOf(inUseIds: Iterable<number>, doneIds: Iterable<number>, exemptIds: Iterable<number> = []) {
+  const done = new Set(doneIds);
+  const exempt = new Set(exemptIds);
+  let required = 0;
+  let covered = 0;
+  let exempted = 0;
+  for (const id of new Set(inUseIds)) {
+    if (exempt.has(id) && !done.has(id)) {
+      exempted++;
+      continue;
+    }
+    required++;
+    if (done.has(id)) covered++;
+  }
+  return { required, done: covered, exempted };
+}
+
 export interface AssessmentCell {
   item: number;
   status: CellStatus;
@@ -38,13 +59,13 @@ export interface AssessmentFacts {
   devices: Array<{ id: number; sn: string; category: DeviceCategory | null; dept_type: DeptType | null; dept_name?: string | null }>;
   /** 本年度配置适配性自查表（HW-BD-15）已上传 */
   self_check_uploaded: boolean;
-  /** 最近一次有月度巡查的月份：已巡查设备、操作卡项异常的设备 */
-  latest_monthly: { month: string; inspected_ids: number[]; op_card_ng_ids: number[] } | null;
+  /** 最近一次有月度巡查的月份：已巡查设备、操作卡项异常的设备、返厂免检的设备（不算未巡查） */
+  latest_monthly: { month: string; inspected_ids: number[]; op_card_ng_ids: number[]; exempt_ids?: number[] } | null;
   /** 期间内应核查的月份 */
   months: string[];
   spd: Array<{ month: string; daily_done: boolean; monthly_done: boolean; expiry: boolean; low_stock: boolean; offline: boolean }>;
-  /** 每月：当月在用设备、已巡查设备、记录是否全部经院方确认 */
-  coverage: Array<{ month: string; in_use: number; inspected: number; all_confirmed: boolean }>;
+  /** 每月：当月应巡查的在用设备（不含返厂免检，见 coverageOf）、已巡查设备、记录是否全部经院方确认、返厂免检不计的台数 */
+  coverage: Array<{ month: string; in_use: number; inspected: number; all_confirmed: boolean; exempt?: number }>;
   has_inspection: boolean;
   emergency_plan_uploaded: boolean;
   overdue_open_tickets: number;
@@ -99,7 +120,8 @@ export function assessCustomer(f: AssessmentFacts): AssessmentCell[] {
   // 33 SOP 与操作卡
   if (!f.latest_monthly) cell(33, 'NOT_STARTED', ['无月度巡查记录']);
   else {
-    const notInspected = f.devices.filter((d) => !f.latest_monthly!.inspected_ids.includes(d.id));
+    const exempt = new Set(f.latest_monthly.exempt_ids ?? []);
+    const notInspected = f.devices.filter((d) => !f.latest_monthly!.inspected_ids.includes(d.id) && !exempt.has(d.id));
     const ng = f.devices.filter((d) => f.latest_monthly!.op_card_ng_ids.includes(d.id));
     cell(33, notInspected.length === 0 && ng.length === 0 ? 'OK' : 'GAP', [
       ...notInspected.map((d) => `${d.sn} ${f.latest_monthly!.month} 未巡查`),
@@ -141,7 +163,7 @@ export function assessCustomer(f: AssessmentFacts): AssessmentCell[] {
   if (!f.has_inspection) cell(36, 'NOT_STARTED', ['无巡查记录']);
   else {
     const miss = f.coverage.filter((c) => c.in_use > 0 && (c.inspected < c.in_use || !c.all_confirmed))
-      .map((c) => `${c.month} ${c.inspected < c.in_use ? `覆盖 ${c.inspected}/${c.in_use}` : '有记录未经院方确认'}`);
+      .map((c) => `${c.month} ${c.inspected < c.in_use ? `覆盖 ${c.inspected}/${c.in_use}${c.exempt ? `（另有 ${c.exempt} 台返厂免检不计）` : ''}` : '有记录未经院方确认'}`);
     cell(36, miss.length === 0 ? 'OK' : 'GAP', miss);
   }
 
@@ -194,17 +216,18 @@ export interface MonthlyInput {
   exams: Array<{ passed: boolean }>;
   new_staff: Array<{ passed: boolean }>;
   spd: Array<{ daily_total: number | null; daily_same_day: number | null; monthly_reconciled: boolean; push_all: boolean }>;
+  /** 返厂免检的计划（WP5）：当月的月度巡查、当季的季度养护与传感器比对；这些设备没做不算漏检 */
+  exempt?: Array<{ device_id: number; kind: string }>;
 }
 
 const pct = (n: number | null, d: number | null) => (n == null || d == null || d === 0 ? null : n / d);
 const fmt = (v: number | null) => (v == null ? '—' : `${Math.round(v * 1000) / 10}%`);
 
 export function monthlyMetrics(i: MonthlyInput): Metric[] {
-  const inUse = new Set(i.in_use_ids);
-  const monthly = new Set(i.records.filter((r) => r.kind === 'MONTHLY' && inUse.has(r.device_id)).map((r) => r.device_id));
-  const quarterly = new Set(i.quarter_records.filter((r) => r.kind === 'QUARTERLY' && inUse.has(r.device_id)).map((r) => r.device_id));
-  const reagent = new Set(i.reagent_in_use_ids);
-  const sensor = new Set(i.quarter_records.filter((r) => r.kind === 'SENSOR' && reagent.has(r.device_id)).map((r) => r.device_id));
+  const exemptOf = (kind: string) => (i.exempt ?? []).filter((e) => e.kind === kind).map((e) => e.device_id);
+  const monthly = coverageOf(i.in_use_ids, i.records.filter((r) => r.kind === 'MONTHLY').map((r) => r.device_id), exemptOf('MONTHLY'));
+  const quarterly = coverageOf(i.in_use_ids, i.quarter_records.filter((r) => r.kind === 'QUARTERLY').map((r) => r.device_id), exemptOf('QUARTERLY'));
+  const sensor = coverageOf(i.reagent_in_use_ids, i.quarter_records.filter((r) => r.kind === 'SENSOR').map((r) => r.device_id), exemptOf('SENSOR'));
   const responded = i.tickets.filter((t) => t.responded);
   const needOnsite = i.tickets.filter((t) => t.need_onsite);
   const repeat = new Map<string, number>();
@@ -221,14 +244,14 @@ export function monthlyMetrics(i: MonthlyInput): Metric[] {
     return { no, name, target, numerator: n, denominator: d, value, display: display ?? fmt(value) };
   };
   return [
-    m(1, '月度巡查覆盖率', '100%', monthly.size, inUse.size),
-    i.quarter_end ? m(2, '季度维护完成率', '100%', quarterly.size, inUse.size) : m(2, '季度维护完成率（季末月）', '100%', null, null),
+    m(1, '月度巡查覆盖率', '100%', monthly.done, monthly.required),
+    i.quarter_end ? m(2, '季度维护完成率', '100%', quarterly.done, quarterly.required) : m(2, '季度维护完成率（季末月）', '100%', null, null),
     m(3, '巡查维护记录完整率', '100%', i.records.filter((r) => r.confirmed && r.complete).length, i.records.length),
     m(4, '巡查维护异常关闭率', '≥95%', i.issues_due.filter((x) => x.closed).length, i.issues_due.length),
     m(5, '2 小时有效响应达成率', '100%', responded.filter((t) => t.response_met).length, responded.length),
     m(6, '48 小时到场达成率', '100%', needOnsite.filter((t) => t.onsite_met).length, needOnsite.length),
     { no: 7, name: '重复故障数', target: '0', numerator: repeatDevices.size, denominator: null, value: null, display: String(repeatDevices.size) },
-    i.quarter_end ? m(8, '试剂柜传感器比对完成率', '100%', sensor.size, reagent.size) : m(8, '试剂柜传感器比对完成率（季末月）', '100%', null, null),
+    i.quarter_end ? m(8, '试剂柜传感器比对完成率', '100%', sensor.done, sensor.required) : m(8, '试剂柜传感器比对完成率（季末月）', '100%', null, null),
     m(9, '培训考核合格率', '—', i.exams.filter((e) => e.passed).length, i.exams.length),
     m(10, '新进人员独立操作前培训覆盖率', '100%', i.new_staff.filter((s) => s.passed).length, i.new_staff.length),
     m(11, '日清差异当日处理率', '100%', spdSame, spdTotal),

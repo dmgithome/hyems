@@ -402,9 +402,10 @@ export class FlowEngine {
     for (const r of rows) this.closeTask(r.id, status);
   }
 
-  /** 审批阶段结束：合同变为已审核，记录最后一位同意人与版本 */
-  private enterExecution(flow: FlowRow) {
+  /** 审批阶段结束：合同变为已审核，记录最后一位同意人与版本（期初导入：换原因、不发通知） */
+  private enterExecution(flow: FlowRow, opts: { reason?: string; silent?: boolean } = {}) {
     if (flow.phase !== 'APPROVAL') return;
+    const reason = opts.reason ?? '合同流程审批通过';
     flow.phase = 'EXECUTION';
     this.saveFlow(flow);
     const approveSeqs = this.stepsOf(flow).filter((s) => s.kind === 'APPROVE').map((s) => s.seq);
@@ -420,10 +421,11 @@ export class FlowEngine {
       approvedBy: userName(this.db, approverId),
       approvedById: approverId && approverId > 0 ? approverId : null,
       approvedAt,
-      reason: '合同流程审批通过',
+      reason,
     });
-    this.ops.recordVersion(flow.contract_type, flow.contract_id, 'AUDIT_STATUS', { reason: '合同流程审批通过' });
-    writeFlowLog(this.db, flow.id, 'APPROVED', { payload: { round_no: flow.round_no } });
+    this.ops.recordVersion(flow.contract_type, flow.contract_id, 'AUDIT_STATUS', { reason });
+    writeFlowLog(this.db, flow.id, 'APPROVED', { payload: { round_no: flow.round_no }, ...(opts.silent ? { comment: reason } : {}) });
+    if (opts.silent) return;
     const info = this.contractInfo(flow.contract_type, flow.contract_id);
     this.emit(flow, 'APPROVED', [flow.submitter_id, info.owner_id ?? 0]);
   }
@@ -975,6 +977,57 @@ export class FlowEngine {
       this.arriveFrom(flow, targetIndex);
     })();
     this.checkDeadlock(this.getFlowById(flow.id));
+  }
+
+  // ==========================================================
+  // 期初导入（WP3）
+  // ==========================================================
+  /**
+   * 期初导入的合同直接为已审核：建流程，审批环节与“当前执行点”之前的办理环节记为通过（备注“期初导入”，不发待办），
+   * 当前已满足条件的自动环节照常完成；从第一个条件未满足的自动环节起照常到达，之后由 recheckAuto 继续判断。
+   * 须在调用方事务内调用；合同须为草稿且尚无流程。
+   */
+  importApproved(type: ContractKindCode, id: number, reason = '期初导入') {
+    const me = this.me();
+    const info = this.contractInfo(type, id);
+    if (info.audit_status !== 'DRAFT') throw new FlowError(409, '只有草稿合同可以按期初导入审核');
+    if (this.getFlow(type, id)) throw new FlowError(409, '合同已有流程');
+    const config = this.configSteps(type).filter((s) => s.enabled);
+    this.tx(() => {
+      const newId = Number(this.db.prepare(`
+        INSERT INTO contract_flows (contract_type, contract_id, round_no, steps_snapshot_json, status, phase, key_hash, urgent, submitter_id, submitted_at)
+        VALUES (?, ?, 1, ?, 'RUNNING', 'APPROVAL', ?, 0, ?, ?)
+      `).run(type, id, JSON.stringify(config), this.keyHash(type, id), me.id, nowIso()).lastInsertRowid);
+      const flow = this.getFlowById(newId)!;
+      this.db.prepare(`UPDATE ${contractTableOf(type)} SET flow_id = ? WHERE id = ?`).run(flow.id, id);
+      writeFlowLog(this.db, flow.id, 'SUBMIT', { comment: reason, payload: { round_no: 1, mode: 'IMPORT' } });
+      const steps = this.stepsOf(flow);
+      const facts = this.ops.facts(type, id);
+      let stop = steps.findIndex((s) => s.kind === 'AUTO' && !evaluateAutoCondition(s.auto_condition, s.auto_condition_param, facts));
+      if (stop < 0) stop = steps.length;
+      const ins = this.db.prepare(`
+        INSERT INTO contract_flow_tasks (
+          flow_id, contract_type, contract_id, round_no, step_seq, step_name, step_kind, task_type, batch, change_request_id,
+          handler_id, principal_id, status, arrived_at, done_at, done_by, comment, evidence_doc_no, reopen_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'NORMAL', 1, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, 0)
+      `);
+      for (let i = 0; i < stop; i++) {
+        const step = steps[i];
+        if (flow.phase === 'APPROVAL' && step.kind !== 'APPROVE') this.enterExecution(flow, { reason, silent: true });
+        const at = nowIso();
+        const auto = step.kind === 'AUTO';
+        const evidence = auto ? this.ops.evidenceDocNo(type, id, step.auto_condition || '') : null;
+        const status: TaskStatus = auto ? 'DONE' : step.kind === 'APPROVE' ? 'AUTO_PASSED' : 'NOT_REQUIRED';
+        const comment = auto ? `条件已满足（${reason}）` : reason;
+        const taskId = Number(ins.run(flow.id, type, id, flow.round_no, step.seq, step.name, step.kind, me.id, status, at, at, me.id, comment, evidence).lastInsertRowid);
+        writeFlowLog(this.db, flow.id, auto ? 'AUTO_COMPLETE' : 'AUTO_PASS', { taskId, comment, payload: { step_name: step.name, evidence_doc_no: evidence } });
+        flow.current_seq = step.seq;
+        this.saveFlow(flow);
+      }
+      if (flow.phase === 'APPROVAL') this.enterExecution(flow, { reason, silent: true });
+      if (stop < steps.length) this.arriveFrom(flow, stop);
+      else this.maybeComplete(flow);
+    })();
   }
 
   // ==========================================================

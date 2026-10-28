@@ -67,17 +67,21 @@
 - 必须校验：
   - 若已被采购合同 / 销售合同引用，禁止删除
   - 若后续仍会被维修 / 退货 / 借出 / 优化建议等业务引用，也应禁止删除
+  - 医院（`TERMINAL_CUSTOMER`）还要检查所有带 `terminal_customer_id` 的表（出借合同、现场运维各表、现场备件仓、出入库记录等）和用户数据范围
 - 权限：`partner.edit`（编辑合作伙伴）
 - 操作人：取自登录会话写 `operator` / `operator_id`，忽略请求体 `operator`
 - 当前状态：`已落地`
-  - 当前已拦截采购合同、销售合同、维修工单、退货单、借出单、优化建议、出借合同等引用
+  - 当前已拦截采购合同、销售合同、维修工单、退货单、借出单、优化建议、出借合同等引用；医院另按 `backend/terminalCustomers.ts` 的引用统计拦截
 
 ### `POST/PUT/DELETE /api/companies/:id/terminal-customers...`
+- 数据：医院只在 `companies`（`type_code='TERMINAL_CUSTOMER'`）+ `terminal_customer_links`，不读写旧表 `terminal_customers`
 - 必填：
-  - `name` 必填
+  - `name` 必填（POST / PUT）
 - 关系：
-  - 上级公司必须存在且类型为 `CUSTOMER`
-  - 删除前必须检查是否已被销售合同 / 维修 / 退货 / 借出 / 优化建议引用
+  - 上级公司必须存在且类型为 `CUSTOMER`（POST / PUT）
+  - POST：新建医院（联系人、电话、地址、备注）并关联本客户，作为该医院的主关联
+  - PUT / DELETE：医院必须是终端客户类型且已关联本客户，否则 404；PUT 改的是医院本身（所有关联客户看到的都变）
+  - DELETE：医院还关联其他客户时只解除与本客户的关联（主关联转给剩下的客户，返回 `deleted: false`）；只关联本客户时，没有任何引用（所有带 `terminal_customer_id` 的表、用户数据范围）才连医院一起删除（`deleted: true`），有引用返回 409 并列出引用（医院至少保留一个关联客户）
 - 权限：
   - POST `/api/companies/:id/terminal-customers`：`partner.edit`（编辑合作伙伴）
   - PUT `/api/companies/:id/terminal-customers/:terminalId`：`partner.edit`（编辑合作伙伴）
@@ -245,7 +249,7 @@
   - 合同、合同明细、产品型号都必须存在
 - 数值 / 执行关系：
   - SN 列表内部不能重复
-  - SN 不得与已有设备重复
+  - SN 不得与已有设备重复（SN 全局唯一，不分物料）；重复时 409 说明每个 SN 已被哪个物料、什么状态、在哪占用（WP4 / E4：“以下 SN 已存在，无法重复入库：SN（高值智能柜，在库，主仓 / A-01）”，`duplicateSerialMessage`）
   - 本次入库数量不能超过明细剩余计划数量
 - 状态关系：
   - 来源采购合同若为 `REJECTED / VOID`，禁止继续执行
@@ -253,12 +257,23 @@
   - 经库存账建立单据、单据行、SN 明细、库存设备（已冲红、已退供应商的档案沿用）或数量余额、库存流水
   - 到货需验收开启时（S5）进入待检区并生成待检记录
   - `delivered_quantity += 本次入库数量`
+- 实现：逐行校验与写库存在 `backend/stock/contractExec.ts`（与整单入库共用）
 - 权限：`stock.inbound`（入库）
 - 操作人：取自登录会话写 `operator` / `operator_id`，忽略请求体 `operator`
 - 当前状态：`部分落地`
   - 当前已覆盖合同、明细、SN、数量约束
   - 当前已覆盖 `REJECTED / VOID` 门禁
   - 当前未强制“仅审核通过合同才能执行”
+
+### `POST /api/purchase-contracts/:id/inbound-batch`（WP4 整单入库）
+- 入参：`lines: [{ contract_line_id, serial_numbers? | quantity?, warehouse_id, bin_id? }]`、`remarks?`（≤ 500 字）；没填序列号、数量不大于 0 的行跳过，全部为空 400“请至少填写一行的序列号或数量”
+- 规则：每行与单行入库（`/inbound`）同样校验（合同已审核、明细属于本合同、SN 不重复且不与已有设备重复、序列号 / 数量物料、仓库为启用的总仓或现场备件仓、库位属于该仓库、不超过明细剩余）；同一明细行只能出现一次（400）；同一 SN 不能填在多行（400“以下 SN 在多行中重复填写”）
+- 整单：全部行校验通过才写；任一行不通过整单不写，返回第一个错误的状态码，错误按行汇总（“第 n 行 物料：原因”，`details` 为各行错误）
+- 派生：一个短事务内写一张多行入库单（`PURCHASE_IN`，一行明细一行或多行单据行）；到货需验收开启时各行进待检区并逐行生成待检记录；各行 `delivered_quantity` 增加；提交成功后重判一次自动环节（`INBOUND_ALL`）
+- 返回：`count`、`doc_no`、`doc_id`、`inspection`、各行数量与 SN（前端提示打印本批标签）
+- 权限：`stock.inbound`
+- 测试：`tests/serial-entry.api.test.ts`
+- 当前状态：`已落地`
 
 ### `POST /api/purchase-contracts/:id/payments`
 - 必填 / 类型：
@@ -407,12 +422,22 @@
   - 经库存账建立出库单据、流水（跨仓库 / 库位分行）
   - `shipped_quantity += 本次出库数量`
   - 设备状态变更为 `SOLD`；本合同预留记为已出库，出了未预留的库存时释放等量预留（S5）
+- 实现：逐行校验与写库存在 `backend/stock/contractExec.ts`（与整单出库共用）
 - 权限：`stock.outbound`（出库）
 - 操作人：取自登录会话写 `operator` / `operator_id`，忽略请求体 `operator`
 - 当前状态：`部分落地`
   - 当前已覆盖合同、明细、SN、库存状态、数量约束
   - 当前已覆盖 `REJECTED / VOID` 门禁
   - 当前未强制“仅审核通过合同才能执行”
+
+### `POST /api/sales-contracts/:id/outbound-batch`（WP4 整单出库）
+- 入参：`lines: [{ contract_line_id, serial_numbers? | quantity?, warehouse_id?, bin_id? }]`、`remarks?`；没填的行跳过，全部为空 400
+- 规则：每行与单行出库（`/outbound`）同样校验（合同已审核；序列号存在、在库、型号与明细一致、所在仓库计入可用、未预留给其他合同；数量物料仓库计入可用且数量 ≤ 该仓库余额 − 其他合同预留，同一物料同一仓库的多行合并计算；不超过明细剩余）；同一明细行只能出现一次；同一 SN 不能填在多行
+- 整单：全部行校验通过才写；任一行不通过整单不写，错误按行汇总（“第 n 行 物料：原因”）
+- 派生：一个短事务内写一张多行出库单（`SALES_OUT`，序列号按所在仓库 / 库位分行）；设备 `SOLD` 并记销售合同；有终端客户的进入“待安装”（S6）；逐行先记 `shipped_quantity` 再处理预留（本合同预留的记为已出库，出了未预留的库存时释放等量预留）；提交成功后重判一次自动环节（`OUTBOUND_ALL` / `RESERVED_ALL`）
+- 权限：`stock.outbound`
+- 测试：`tests/serial-entry.api.test.ts`
+- 当前状态：`已落地`
 
 ### `POST /api/sales-contracts/:id/receipts`
 - 必填 / 类型：
@@ -477,11 +502,11 @@
 
 ### `POST /api/repairs`
 - 必填：`deviceSn`、`issue`
-- 缺省：`ticket_no` 不填时生成 `BX-YYYYMMDD-NNN`（当天顺序号）；`customerId`、`terminalCustomerId` 不填时取设备销售合同的客户与终端客户
+- 缺省：`ticket_no` 不填时生成 `BX-YYYYMMDD-NNN`（当天顺序号；电脑端、手机端都不再自带编号，WP5）；`customerId`、`terminalCustomerId` 不填时取设备销售合同的客户与终端客户（电脑端报修扫 / 输 SN 后经 `POST /api/devices/lookup` 带出物料、客户、医院、销售合同，可改；设备有销售合同时客户、医院可不选）
 - 来源：`source` 为 `PC`（默认，手机会话默认 `MOBILE`）/ `MOBILE` / `PUBLIC_SCAN` / `PROXY`（代录，可填报修人与手机号）
 - 问题分类：电脑端创建时必填；手机、扫码、代录可暂不填，完成前必填；填写时必须在允许枚举内
 - 关系：设备 SN 必须存在；客户必须存在；终端客户必须属于该客户（扫码报修设备未售出时允许为空）
-- 派生：报修时间 `reported_at`；维修方式 `repair_mode`（S6）：扫码、手机报修或设备在医院（待安装 / 试运行 / 在用 / 停用）→ 现场维修，不改设备库存状态、不记流水；设备在本公司库存或其余情况 → 返厂维修（设备状态 `REPAIR`、维修出库流水）；按类别与现象定级，一级推送必达；事件 `REPAIR_CREATED` 通知该医院默认工程师（S6 运维档案），没有则数据范围含该终端客户（或其客户）的运维工程师，再没有通知运维负责人
+- 派生：报修时间 `reported_at`；维修方式 `repair_mode`（S6）：传入 `ONSITE` / `DEPOT` 时按所选（电脑端报修默认现场维修，设备在本公司库存时默认返厂，WP5）；不传时：扫码、手机报修或设备在医院（待安装 / 试运行 / 在用 / 停用）→ 现场维修，不改设备库存状态、不记流水；设备在本公司库存或其余情况 → 返厂维修（设备状态 `REPAIR`、维修出库流水，记下原状态以便送回，取回日 `depot_pickup_at` 记为当天）；按类别与现象定级，一级推送必达；事件 `REPAIR_CREATED` 通知该医院默认工程师（S6 运维档案），没有则数据范围含该终端客户（或其客户）的运维工程师，再没有通知运维负责人
 - 权限：`repair.edit`；操作人取自登录会话
 - 当前状态：`已落地`
 
@@ -489,7 +514,8 @@
 - 状态只在 `待处理 → 维修中 → 已完成`、`已完成 → 维修中`（重新打开）之间变化；不能退回待处理（409）
 - 接单：仅 `PENDING`（否则 409）；处理人记为本人（`technician_id`），记录 `accepted_at`
 - 记录：问题分类、故障原因、处理方案、更换配件、费用（不能为负）、结果说明；已完成的工单不能再改（409，先重新打开）
-- 完成：仅 `PROCESSING`；问题分类与结果说明必填（400“请先选择问题分类”“请填写结果说明”，先校验后保存）；记录 `completed_at`、`closed_at`（直接完成记 `close_mode = DIRECT`）；返厂维修且设备在维修中时回库并生成维修归还流水，现场维修不改库存；现场改返厂后（设备已经库存账进维修区）须用 `depot-complete` 选去向（409）（S6 现场维修经院方确认关闭，见第 18 节）
+- 完成：仅 `PROCESSING`；问题分类与结果说明必填（400“请先选择问题分类”“请填写结果说明”，先校验后保存）；记录 `completed_at`、`closed_at`（直接完成记 `close_mode = DIRECT`）；现场维修不改库存；**返厂维修（`repair_mode = 'DEPOT'`，创建时选的、中途改的、重新打开的都算）一律 409“返厂维修请用“返厂完成”登记去向（送回原医院 / 入库 / 报废），不能直接完成”**，只能经 `depot-complete` 关闭（WP5，三个入口 `POST .../complete`、`PUT .../status`、`PUT /api/repairs/:id` 同样拦截）；只有没有 `repair_mode` 的历史工单仍按旧规则“完成即回库”（列默认值已把旧工单补为 `DEPOT`，实际不存在）（S6 现场维修经院方确认关闭，见第 18 节）
+- 界面：电脑端工单详情不再有“维修完成”按钮——现场维修在“现场运维”登记“已恢复”后院方确认关闭，返厂维修用“返厂完成”；手机端返厂工单不显示“完成”，现场维修保留“直接完成”（有确认提示）
 - 重新打开：仅 `COMPLETED`；原因必填（400“请填写重新打开的原因”）；`reopen_count + 1`；清空关闭时间与方式；返厂维修且设备在库时回到维修状态并生成维修出库流水（现场维修不改）；设备时间线记“维修重新打开”；事件 `REPAIR_REOPENED`
 - 每一步写操作日志，手机端操作注明“（手机）”
 - 权限：`repair.edit`
@@ -590,7 +616,7 @@
   - `customer_id`、`terminal_customer_id`、`start_date`、`end_date`
 - 关系：
   - 客户存在
-  - 终端客户属于该客户
+  - 终端客户是 `companies` 中的医院且关联该客户（`loan_contracts.terminal_customer_id` 外键指向 `companies(id)`；旧库启动时重建表改外键）
 - 数值 / 日期：
   - `end_date >= start_date`
   - `deposit_amount >= 0`
@@ -694,6 +720,18 @@
   - POST `/api/custom-fields`：`system.config.manage`（管理枚举、自定义字段、系统设置）
   - PUT `/api/custom-fields/:id`：`system.config.manage`（管理枚举、自定义字段、系统设置）
 - 操作人：取自登录会话写 `operator` / `operator_id`，忽略请求体 `operator`
+- 当前状态：`已落地`
+
+### `GET /api/devices`（WP4 设备选择筛选）、`POST /api/devices/lookup`（WP4 序列号查询）
+- `GET /api/devices`：在原有 `q`、`status`、`product_model_id` 之外可加 `warehouse_id`、`bin_id`（0 = 不分库位）、`available=1`（所在仓库计入可用）、`unreserved=1`（未被预留，`for_contract_id` 合同自己的预留不算）、`order=fifo`（按入库先后）；每行带 `warehouse_name`、`warehouse_type`、`warehouse_counts_available`、`bin_code`、`reserved_for`、`reserved_contract_no`；数据范围照旧；借出、领用、出库的设备选择默认只列可用的（C6）
+- `POST /api/devices/lookup`（只读）：入参 `serial_numbers`（≤ 1000，去重）、`context: { mode: in | out | stock | returned | any, product_id?, warehouse_id?, contract_id?, allow_reserved? }`；逐个返回是否存在、物料、状态、仓库 / 库位、预留、`usable`（`assertDeviceUsable`）、销售合同与客户 / 医院（数据范围外的设备不返回合同、客户、医院），以及场景判断 `verdict: { ok, reason, note }`（`shared/domain/serialEntry.ts` 的 `serialVerdict`）：
+  - `in` 入库：没有的可用（新设备）；已冲红、已退供应商的沿用；其余“已存在：物料，状态，位置”
+  - `out` 出库 / 借出 / 领用 / 预留：在库、所在仓库计入可用、未预留给其他合同（`contract_id` 的预留可用），可限定物料、仓库
+  - `stock` 调拨 / 报废 / 移库：在库、在所选仓库、物料相符，不要求计入可用；已预留的不可用（`allow_reserved` 时可用）
+  - `returned` 退货：须为已售出；`any`：有即可（可限定物料）
+- 权限：`device.view`、`stock.*`（查看、入库、出库、调拨、领用、报废）、`loan.edit`、`return.edit`、`return.process`、`repair.edit` 任一
+- 前端：`components/SerialInput.tsx`（扫码枪 / 粘贴 / 设备二维码网址取 SN、实时标红）、`components/DevicePickerDialog.tsx`（从库存中选）
+- 测试：`tests/serial-entry.property.test.ts`、`tests/serial-entry.api.test.ts`
 - 当前状态：`已落地`
 
 ### `PUT /api/devices/:id`
@@ -916,7 +954,7 @@
 - 权限：检查 `stock.view`；冲红 `stock.reverse`
 - 规则：只冲采购入库单、销售出库单；原因必填；序列号属于原单且未被冲过（409）；入库冲红时设备须在库且无后续出库、维修、退货、借出；出库冲红时设备为已售且属原合同、出库后无维修 / 退货 / 借出、未签收，否则 409 并提示走退货流程
 - 派生：反向单据（`PIR-` / `SOR-`，`reversal_of_doc_id`）与库存流水（入库冲红负数、出库冲红正数）；合同明细已入库 / 已出库数量回退；设备：入库冲红为 `REVERSED`（已冲红）并解除采购合同，出库冲红回 `STOCK` 并解除销售合同；原单标记已冲红；设备时间线显示冲红；自动环节重开；事件 `STOCK_IN_REVERSED` / `STOCK_OUT_REVERSED`
-- S5 追加：入库冲红时设备有有效预留、让步接收确认中、或之后有验收以外的库存单据的视为有后续单据；待检记录同步作废。数量物料的入库 / 出库单，以及领用（`ISSUE_OUT`）、盘盈 / 盘亏（`STOCKTAKE_GAIN` / `STOCKTAKE_LOSS`）、位置调整（`LOCATION_ADJUST`）单走通用冲红：`quantities: { 单据行: 数量 }` 部分冲红，不超过未冲数量；序列号须仍是该单据最后改动的且状态位置未变、未预留；按原单据的变动记录把设备与数量恢复到原单据之前（原单据新建的档案置为已冲红）；采购 / 销售数量单据同时回退合同执行数量；领用冲红部分视为已退回（Property 7）
+- S5 追加：入库冲红时设备有有效预留、让步接收确认中、或之后有验收以外的库存单据的视为有后续单据；待检记录同步作废。数量物料的入库 / 出库单，以及领用（`ISSUE_OUT`）、盘盈 / 盘亏（`STOCKTAKE_GAIN` / `STOCKTAKE_LOSS`）、位置调整（`LOCATION_ADJUST`）、移库（`BIN_MOVE`，WP4）单走通用冲红：`quantities: { 单据行: 数量 }` 部分冲红，不超过未冲数量；序列号须仍是该单据最后改动的且状态位置未变、未预留；按原单据的变动记录把设备与数量恢复到原单据之前（原单据新建的档案置为已冲红）；采购 / 销售数量单据同时回退合同执行数量；领用冲红部分视为已退回（Property 7）
 - 当前状态：`已落地`
 
 ### 采购入库（第 3 节追加）
@@ -985,12 +1023,20 @@
 ### 手机出入库：`GET /api/mobile/stock-tasks`、`GET /api/mobile/stock-check`
 - 权限：入库 `stock.inbound`，出库 `stock.outbound`
 - 待办：已审核、流程未终止 / 取消、明细未完成的合同与剩余数量
-- 扫码校验：入库时序列号不得已存在（已冲红的可复用）；出库时设备须在库且型号与明细一致；确认时调用现有入库 / 出库接口并触发 S2 自动环节
+- 扫码校验：入库时序列号不得已存在（已冲红、已退供应商的可复用，与采购入库一致；已存在时说明物料、状态、位置）；出库时设备须在库且型号与明细一致、可用（传 `contract_id` 时本合同预留的可用）；确认时调用现有入库 / 出库接口并触发 S2 自动环节
+- 手机入库（WP4 / C5）：按 id 选真实仓库与库位（`GET /api/warehouses`，只列启用的总仓、现场备件仓），不再按旧枚举名称传 `warehouse`、对不上时也不会静默进主仓；数量物料填数量（入库，以及选仓库出库）
 - 当前状态：`已落地`
 
 ### `GET /api/mobile/home`、`GET /api/mobile/task-ref/:id`、`GET /api/mobile/contracts/:type/:id/summary`
 - 首页：待办（S2 环节、维修工单、待确认收款、跟进到期）按已超时 / 今天 / 其他分组；卡住的合同数；7 天内到期款项；维保与借出到期；未读数；快捷入口按权限
+- 待办与电脑端「我的待办」同一来源（WP6，`backend/todos.ts`）：原有字段（`kind`、`id`、`title`、`sub`、`due_at`、`sla`、`link_path`、`urgent`）不变；巡查计划（按医院汇总，带 `count`）、待院方确认的巡查记录、异常、安装验收、SPD 核查也作为待办列出
 - 合同摘要：经办过该合同的人或数据范围内可见；审批人按 S1 规则可见金额
+- 当前状态：`已落地`
+
+### `GET /api/my-todos`（WP6 我的待办）
+- 权限：登录即可；各类待办按权限点与数据范围过滤，规则与手机首页一致：合同审批 / 办理（分配给我的环节）；确认环节（我是处理人）；调拨待签收（我能签收）；盘点（我是盘点人或复核人）；到货验收（`stock.inbound`）；旧件交回（我领用的）；巡查计划（`site.inspect`，派给我、已到计划日、未完成，按医院汇总）；待院方确认的巡查记录（`site.inspect`，我执行的，按医院汇总）；异常（`site.view` / `site.inspect` / `site.manage`，我是责任人、未关闭）；安装验收（`site.acceptance`，我是实施负责人、未出结论）；维修工单（数据范围内：我处理中的，有 `repair.edit` 时加上待接单的）；SPD 核查（`site.view`，我驻场的医院、未提交）；待确认收款（`finance.confirm`，数据范围内的销售合同）；跟进到期（我负责、今天及之前）
+- 返回：`items`（每项 `type`、`id`、`title`、`subtitle`、`due_at`、`overdue`、`sla`、`urgent`、可选 `count`、电脑端跳转 `target: { tab, id?, params? }`、手机端 `mobile_path`），已超时在前、再按截止时间；`total`、`overdue`、`by_type` 计数
+- 只读，不写库；某一类来源读取失败时记录日志并跳过，不影响其他待办
 - 当前状态：`已落地`
 
 ### `POST /api/device-labels`
@@ -1006,7 +1052,7 @@
 ## 17. 仓储作业（见 `.kiro/specs/warehouse-operations`，代码在 `backend/warehouse/`、`backend/stocktake/`、`backend/confirm/`，规则在 `shared/domain/{inventory,stocktake,confirmFlow}.ts`）
 
 ### 全部库存写入通用（`backend/warehouse/ledger.ts` 的 `postStockDocument`）
-- 规则：采购入库、销售出库、借出与归还、到货验收、调拨、领用 / 退料 / 旧件、报废、盘点调整、通用冲红一律经库存账写入；数量余额不为负（表约束 + 写前检查，不足返回 409 “{产品}在{仓库}只剩 n”）；在库序列号只属于一个仓库；移出时设备须在库且在所述仓库；按序列号管理的必须给序列号，按数量管理的必须给数量
+- 规则：采购入库、销售出库、借出与归还、到货验收、调拨、移库、领用 / 退料 / 旧件、报废、盘点调整、通用冲红一律经库存账写入；数量余额不为负（表约束 + 写前检查，不足返回 409 “{产品}在{仓库}只剩 n”）；在库序列号只属于一个仓库；移出时设备须在库且在所述仓库；按序列号管理的必须给序列号，按数量管理的必须给数量
 - 出库、借出、领用、调拨发出、报废、预留：设备须在库、所在仓库计入可用（待检、不合格、维修、在途不可用），且未预留给其他合同（409 “设备在{仓库}，暂不可用” / “设备已预留给合同 {编号}”）
 - 派生：单据、单据行、序列号明细、库存流水（带 `warehouse_id`、`bin_id`；仓库之间移动标 `internal`，不计入月度出入库统计）、设备仓库 / 库位 / 位置文本 / 状态；设备与数量余额的每次变化由触发器写入 `stock_serial_moves` / `stock_qty_moves`（盘点据此还原任意时刻账面）
 - 兼容：旧接口按名称传 `warehouse` 时匹配仓库名称或编码，对不上的归入默认总仓
@@ -1041,7 +1087,16 @@
 ### 调拨 `POST /api/transfers`、`/:id/send`、`/:id/cancel`、`/:id/receive`、`/:id/reassign-receiver`、`/:id/reverse`
 - 规则：源、目标仓库不同，目标启用，均不能是在途仓；调拨原因必填；发出时序列号须在源仓库、未预留，数量不超过源仓库可用；撤销仅限草稿且原因必填；签收人为转交后的签收人，否则目标仓库负责人（没有负责人时为有调拨权限的人）；每行签收 + 拒收 ≤ 发出；拒收原因必填；超过 7 天未签收时库管负责人（`warehouse.manage`）可代签，原因必填；反向调拨仅限已签收
 - 派生：发出 `TRANSFER_OUT` 源 → 在途；签收 `TRANSFER_IN` 在途 → 目标；拒收 `TRANSFER_REJECT` 在途 → 源；状态 在途 / 部分签收 / 已签收 / 已拒收；事件：待签收、拒收或代签结果
+- 发出即签收（WP4）：发出人本人是目标仓库负责人（`transferAutoReceives`）时，发出的同一事务内再记一张 `TRANSFER_IN`（在途 → 目标仓库不分库位，备注“发出即签收”），全部明细记为已签收，状态 `RECEIVED`、`auto_received = 1`，不发待签收提醒；其余情况照常在途等签收
 - 属性测试：Property 5（调拨守恒）
+- 测试：`tests/warehouse.api.test.ts`（移库与发出即签收）
+- 当前状态：`已落地`
+
+### 移库 `POST /api/stock/bin-moves`（WP4）
+- 用途：同一仓库内换库位，一步完成，不经在途、不需要签收
+- 规则（`validateBinMoveInput`）：仓库必填（不能是在途仓、须启用）；至少一个序列号或数量行；目标库位须属于该仓库且启用（不填 = 不分库位）；序列号须在库且在该仓库、不在目标库位；数量行须选按数量管理的物料、数量 > 0、原库位 ≠ 目标库位、不超过原库位余额（库存账校验）；已预留的设备可以换库位（预留不变）
+- 派生：经 `postStockDocument` 记一张 `BIN_MOVE` 单（前缀 YK，方向 MOVE，流水标 `internal`）；设备库位 / 位置文本、数量余额随之变化；可按通用冲红恢复原库位
+- 权限：`stock.transfer`
 - 当前状态：`已落地`
 
 ### 领用 `POST /api/material-issues`、`/:id/return`、`/:id/old-parts`
@@ -1050,20 +1105,25 @@
 - 当前状态：`已落地`
 
 ### 报废 `POST /api/scrap-orders`、`PUT /:id`、`/:id/submit | withdraw | cancel | execute | disposal`、`GET /:id/export`
-- 规则：原因在枚举内、鉴定意见必填；序列号须在库、未预留；数量不超过所在仓库库位余额；仅草稿 / 被退回 / 已撤回可修改与提交（提交时重新校验物料仍在库）；撤回仅确认中；撤销仅限审批通过未出库或未提交，原因必填；报废出库仅限审批通过；处置登记仅限已出库
-- 派生：确认环节；出库 `SCRAP_OUT`（设备“已报废”）；《报废情况说明》附表 CSV
+- 规则：原因在枚举内、鉴定意见必填；序列号须在库、未预留；数量不超过所在仓库库位余额；仅草稿 / 被退回 / 已撤回可修改与提交（提交时重新校验物料仍在库）；撤回仅确认中；撤销仅限未提交、被退回、已撤回，或旧数据“已批准未出库”，原因必填；处置登记仅限已出库（可选，可稍后补登）
+- 派生：确认环节；最后一个环节通过（或确认环节全部关闭、提交即生效）时在同一短事务内自动报废出库 `SCRAP_OUT`（设备“已报废”），状态直接为“已报废出库”；出库失败（如确认期间设备已调走 / 出库）整个确认回滚，返回 409“报废出库失败：…；请退回申请人修改报废单”；《报废情况说明》附表 CSV
+- `POST /:id/execute`（补做报废出库）只用于改版前留下的“已批准未出库”单据；已出库返回 409“已报废出库”
 - 当前状态：`已落地`
 
 ### 确认环节 `GET/PUT /api/confirm-configs/:bizType`、`GET /api/confirm-tasks`、`POST /api/confirm-tasks/:id/approve | return | reject | transfer | intervene`
-- 配置：报废、让步接收、盘点差异各一条环节清单；每环节只配名称、处理人（指定人员 / 发起人上级 / 仓库负责人 / 运维负责人）、时限、超时（提醒 / 转交）、金额门槛；指定人员须在职；至少一个启用环节
+- 配置：报废、让步接收、盘点差异各一条环节清单；每环节只配名称、处理人（指定人员 / 发起人上级 / 仓库负责人 / 运维负责人）、时限、超时（提醒 / 转交）、金额门槛；启用的“指定人员”环节须选人且在职；允许一个环节都不启用或清空（WP4，小仓库常用）
+- 全部关闭时（`confirmStepsOff`）：发起时照样建确认记录，日志记 `SUBMIT`、`DIRECT`（“未配置确认环节，直接生效”）、`APPROVED`，业务在同一事务内直接生效——报废直接报废出库、让步接收直接移入目标仓库、盘点差异直接生成调整单
 - 规则：只有当前处理人能处理；退回、不同意、转交原因必填；处理人仅为发起人、或与上一环节同一人时自动通过；找不到处理人交系统管理员并提醒；代理期内转给代理人；超时提醒、超时转交（截止时间从转交时刻重算）；管理员（`flow.intervene`）可换人、跳过；发起人可撤回；业务金额低于门槛的环节跳过；停用交接时待办一并转给接手人
 - 派生：日志 `confirm_logs`；事件 到达 / 快到期 / 超时 / 转交 / 结果 / 找不到处理人
 - 当前状态：`已落地`
 
-### 盘点 `POST /api/stocktakes`、`/:id/start | void | scans | submit | recount | review-confirm | withdraw-confirm`、`PUT /:id/diffs/:diffId`、`PUT /:id/scans/:scanId`、`GET /:id/progress | diffs | report`、`/api/stocktake-schedules`
-- 规则：类型、仓库、计划日期、复核人、至少一名盘点人必填，复核人不能是盘点人；开始仅盘点人或盘点管理员；扫码仅盘点中、仅盘点人，位置须在范围内，按 `client_scan_id` 去重（离线重传不重复计数），同一序列号再扫记“已盘过”不计数；数量物料重录覆盖上一条；提交时有未盘项须确认，库管负责人可代提交；差异处理仅复核人、仅待复核；处理方式按差异类型限定，账面已售出 / 借出的“状态不符”须补录单据；复核确认前每条差异须有原因与处理方式，“补录单据”须已自动消除，未知序列号须选型号；作废仅限确认前，原因必填
+### 盘点 `POST /api/stocktakes`、`/:id/start | void | scans | submit | recount | review-confirm | withdraw-confirm`、`PUT /:id/diffs/:diffId`、`POST /:id/diffs/apply-suggestions`、`PUT /:id/scans/:scanId`、`GET /:id/progress | diffs | report`、`/api/stocktake-schedules`
+- 规则：类型、仓库、计划日期、至少一名盘点人必填，盘点人不重复；复核人可不填（`defaultReviewerId`：由创建人复核，计划生成时由计划里的复核人，计划也没填时为建计划的人），复核人可以是盘点人（一人盘点，WP4）；开始仅盘点人或盘点管理员；扫码仅盘点中、仅盘点人，位置须在范围内，按 `client_scan_id` 去重（离线重传不重复计数），同一序列号再扫记“已盘过”不计数；数量物料重录覆盖上一条；提交时有未盘项须确认，库管负责人可代提交；差异处理仅复核人、仅待复核；处理方式按差异类型限定，账面已售出 / 借出的“状态不符”须补录单据；复核确认前每条差异须有原因与处理方式，“补录单据”须已自动消除，未知序列号须选型号；作废仅限确认前，原因必填
 - 派生：开始时账存快照（不冻结业务）；差异按“扫码 / 录入时刻账面”计算，盘点期间业务移出范围的不算差异，扫码后补录单据使账实一致的自动消除；退回重盘作废指定库位 / 物料的扫码并让相关盘点人重新提交；有调整库存或报损时经确认环节，否则复核确认即完成；确认后生成盘盈（建设备档案，来源“盘盈”）、盘亏（设备“盘亏”）、位置 / 状态调整单、报废单；调整单可冲红，盘点单不回退、报告标注“调整已部分冲红”；报告 CSV（金额按权限）；周期规则每月 / 每季 / 每年指定日生成，同一周期只生成一次
-- 属性测试：Property 1～3（无假差异、真实差异被识别、扫码幂等）`tests/warehouse.property.test.ts`；Property 7（调整可撤回）`tests/warehouse-ledger.property.test.ts`
+- 电脑端录入（WP4）：盘点单详情里盘点人（或盘点管理员）选仓库 / 库位，用扫码枪或粘贴录序列号（系统设备二维码网址自动取出序列号），数量物料按表填实盘数，调用同一个 `POST /:id/scans`（按 `client_scan_id` 去重）；进度的未盘清单带 `warehouse_id`、`bin_id`
+- 全部按建议处理 `POST /:id/diffs/apply-suggestions`（WP4）：仅复核人、仅待复核；未自动消除、未退回重盘、原因或处理方式为空的差异按 `suggestDiffHandling` 补上（已填的不覆盖，备注为空时写入）——盘亏 → 调整库存（永久性），盘盈 → 调整库存（录入错误），数量差异 → 调整库存（少了永久性、多了录入错误），备注“按实盘调整”；位置不符 → 更正位置；状态不符账面可恢复（已报废 / 已冲红 / 盘亏 / 已退回）→ 更正为在库，否则 → 补录单据（暂时性）；返回差异表与 `applied` 条数；之后照常复核确认（未知序列号仍须选型号、补录单据仍须先补录）
+- 属性测试：Property 1～3（无假差异、真实差异被识别、扫码幂等）`tests/warehouse.property.test.ts`；Property 7（调整可撤回）`tests/warehouse-ledger.property.test.ts`；WP4 建议处理一定在允许的处理方式内、复核人默认值 `tests/warehouse.property.test.ts`
+- 测试：一人盘点（不填复核人、电脑端录入含设备码网址、全部按建议处理、确认环节关闭直接生效）`tests/stocktake.api.test.ts`
 - 当前状态：`已落地`
 
 ### 年度核对 `GET /api/asset-checks`、`POST /api/asset-checks/:id/result`
@@ -1087,7 +1147,7 @@
 - 当前状态：`已落地`
 
 ### 运维档案 `GET/PUT /api/site-profiles/:terminalCustomerId`、`GET /:tid/open-work`；位置 `GET/POST/PUT /api/site-locations`
-- 规则：终端客户须存在；默认工程师、调度、驻场人员须为在职用户；院内责任人手机 11 位；年销售额档次、管理范围在枚举内；科室名称、科室类型必填；还有设备的位置不能停用（409）
+- 规则：终端客户须存在（`companies` 中 `type_code='TERMINAL_CUSTOMER'` 的医院，档案列表列出全部医院；新建安装位置时同样校验，不存在 404）；默认工程师、调度、驻场人员须为在职用户；院内责任人手机 11 位；年销售额档次、管理范围在枚举内；科室名称、科室类型必填；还有设备的位置不能停用（409）
 - 派生：每个字段变更写操作日志；改默认工程师可选 `transfer_open_work` 把未完成计划、工单（负责人一并改）、异常转给新工程师；更换自查表附件时记录年度
 - 权限：查看 `site.view`；维护 `site.manage`
 - 当前状态：`已落地`
@@ -1114,7 +1174,9 @@
 
 ### 计划 `GET /api/maintenance-plans`、`POST /generate | special`、`POST /:id/reassign | adjust`
 - 规则：每天 0:30 生成；只为生成日前已试运行 / 在用的设备生成；同一设备、检查类别、周期唯一（Property 1）；停机后在截止前补生成；改派、调整须原因，仅本人或运维负责人；专项检查原因必填
-- 派生：编号 `JH-YYYYMM-NNNN`；工程师取运维档案默认工程师，缺失时运维负责人并提醒档案不完整；到期前 5 天、逾期提醒
+- 返厂维修期间（WP5，规则在 `shared/domain/siteOps.ts`：`depotWindowOf`、`atFactoryNow`、`planEligibility`、`overduePlanStatus`）：返厂期间 = 返厂方式、未取消的维修工单从取回日（创建即返厂为报修日）到关闭日；设备库存状态“维修中”也算在返厂。生成时设备在返厂 → 本周期记一条状态 `EXEMPT`（“返厂免检”，原因“返厂维修期间免检”）的计划，不派给工程师、不提醒；已生成的待执行计划截止日落在返厂期间 → 到期改为 `EXEMPT` 而不是逾期（不发逾期提醒，专项检查除外）；返厂中的设备不发即将到期提醒；送回后当期不补派，下一周期照常生成。`GET /api/maintenance-plans` 返回 `device_status_id`，列表标出“返厂维修中”；`status=EXEMPT` 可筛出免检计划
+- 派生：编号 `JH-YYYYMM-NNNN`；工程师取运维档案默认工程师，缺失时运维负责人并提醒档案不完整；到期前 5 天、逾期提醒；生成结果 `{ created, exempted }`
+- 当前状态（WP5 部分）：`已落地`（`tests/repair-flow.api.test.ts`）
 - 当前状态：`已落地`
 
 ### 巡查养护记录 `POST /api/inspection-records/start | not-found`、`PUT /:id`、`POST /:id/submit | correct | void`、`GET /:id/print`
@@ -1124,8 +1186,28 @@
 
 ### 院方确认 `GET/POST /api/site-confirmations`、`POST /:id/resend | close-unconfirmed`；`GET/POST /api/public/confirm/:token`（免登录）
 - 规则：巡查养护记录、维修工单、安装验收共用；只有业务处理人可发起 / 重发 / 关闭；同一业务同时只有一条进行中的短信确认（409；可重发，或院方到场时改为现场签名，未用的短信链接作废）；现场签名须有签字人与签名附件；短信发到运维档案院内责任人（可指定 11 位手机号）；链接 32 字节随机、库内只存哈希、7 天有效、只能使用一次（410“链接已失效，请联系工程师”，Property 4）；只显示设备、日期、结果摘要；有异议须填写意见；未确认关闭须发起满 5 个工作日且说明联系情况
-- 派生：确认 → 业务回调（记录“院方已确认 / 院方未确认关闭”；工单关闭 `close_mode`；验收结论生效）；有异议 → 记录保持待确认，通知工程师与运维负责人，可重新发起；1 个工作日未确认自动重发（旧链接失效），3 个工作日提醒工程师与驻场
+- 派生：确认 → 业务回调（记录“院方已确认 / 院方未确认关闭”；工单关闭 `close_mode`；验收结论生效）；有异议 → 记录保持待确认，通知工程师与运维负责人，可重新发起；1 个工作日未确认自动重发（旧链接失效），3 个工作日提醒工程师与驻场（WP2 起按批处理：同一条短信确认的一批记录，重发、提醒、未确认关闭、异议都按整批，见下方“按批院方确认”）
 - 当前状态：`已落地`
+
+### 一键批量完成 `POST /api/inspection-records/batch-complete`（WP2，`site.inspect`）
+- 入参：`{ plan_ids: number[], note?: string }`（去重，1～200 条）
+- 规则：逐条按开始一条记录的规则判断——计划存在且未完成 / 取消；操作人是计划执行人或运维负责人；设备试运行 / 在用（专项检查允许停用）；该类别配置了检查项。以下跳过并返回原因（`skipped: [{plan_id, plan_no, device, kind, terminal_customer_id, reason}]`），需逐台扫码执行：有数值项（须现场填写）、传感器比对（参考仪器与证书）、该设备该类别已有执行中的记录；设备返厂维修中（WP5，“设备返厂维修中，送回后再执行”）；其余计划照常完成
+- 派生：每条计划生成一条记录（执行人为操作人，`entry_mode = 'BATCH'`，检查项全部写“正常”，`outcome = ALL_OK`），按设置进入待院方确认或直接院方已确认；计划完成；全部写入在一个事务内。批量完成没有扫码，不更新设备 `last_seen_at`（“当年已见”）。记录视图、列表、打印版显示“一键批量完成”
+- 返回：`{ completed: [{plan_id, record_id, record_no, terminal_customer_id, ...}], skipped: [...], confirm_mode }`
+- 当前状态：`已落地`（`tests/site-batch.api.test.ts`）
+
+### 计划批量改派 / 调整 `POST /api/maintenance-plans/batch-reassign`、`POST /api/maintenance-plans/batch-adjust`（WP2，`site.inspect` 或 `site.manage`）
+- 入参：`{ plan_ids, to_user_id, reason }`；`{ plan_ids, due_date, reason }`
+- 规则：原因必填（400）；新执行人须为在职用户（400）；截止日格式 `YYYY-MM-DD`（400）；逐条沿用单条改派 / 调整规则（本人或运维负责人、未完成），不能处理的列在 `skipped` 并说明原因，其余照常处理（同一事务）
+- 派生：改派写 `adjust_reason = 改派：原因`，新执行人只收到一条汇总提醒（`PLAN_ASSIGNED`，“JH-… 等 N 项”）；调整时计划日晚于新截止日的一并提前到截止日
+- 当前状态：`已落地`
+
+### 按批院方确认 `POST /api/site-confirmations/batch`（WP2，`site.inspect`）；巡查养护是否需要院方确认 `GET/PUT /api/system-settings/inspection-confirm-mode`（PUT 需 `site.manage`）
+- 入参：`{ biz_type: 'INSPECTION', biz_ids: number[], mode: 'SIGNATURE' | 'SMS', signer_name?, signature_attachment_id?, phone? }`；只支持巡查养护记录（其他类型 400）
+- 规则：记录须都在待院方确认（409）、属于同一家医院（400“一次确认的记录须属于同一家医院”）；每条都须是执行人或运维负责人（403）；其中有短信等待中的只能改为现场签名（409），签名后这些记录未用的短信链接作废（同批其余记录的链接仍有效）；签名规则同单条
+- 派生：每条记录一行确认，同批共用批号 `batch_no`（`QR-YYYYMMDD-NNN`）；签名：一次签名（附件挂第一条记录）同时确认整批，逐条回调；短信：整批一条短信、一个链接（token 哈希只存在批内一行），确认页列出每条记录（设备、日期、结果），确认 / 有异议作用于整批（异议只发一条通知）；重发、未确认关闭、调度的 1 个工作日重发和 3 个工作日提醒都按批（一批一条）；作废其中一条时链接转给批内其余记录。单条确认是只有一条记录的批
+- 设置 `inspection_confirm_mode`：`BATCH`（默认）/ `NONE`；`NONE` 时记录提交即“院方已确认”，写一行 `mode = 'NONE'`、说明“按设置无需院方确认”；考核看板第 36 项、月报第 3 项按已确认计；只影响之后提交的记录；维修、验收的院方确认不受影响
+- 当前状态：`已落地`（`tests/site-batch.api.test.ts`）
 
 ### 异常跟踪 `GET /api/site-issues`、`POST /api/site-issues`、`/:id/close | to-repair | transfer | adjust-due`
 - 规则：说明必填；严重程度高 / 中 / 低，期限缺省 3 / 7 / 30 天；只有责任人或运维负责人可处理；关闭须验证结果；转维修须设备有销售合同；转交、调整期限原因必填
@@ -1133,7 +1215,7 @@
 - 当前状态：`已落地`
 
 ### 维修时限与现场 / 返厂（第 5 节扩展）`GET /api/repairs/:id/site`、`POST /api/repairs/:id/respond | onsite | hold | resume | recover | set-level | set-mode | reassign | cancel | depot-complete`；`GET/PUT /api/system-settings/repair-sla`、`/api/repair-level-rules`
-- 规则：仅处理工程师、运维负责人、调度（未指派时有 `repair.edit` 的人）可操作；有效响应须初步判断、临时措施、是否到场；到场须扫到工单设备（400“请扫描故障设备的二维码”）；挂起原因在枚举内，已恢复不能挂起；已恢复须原因分类、措施、复测照片，返厂维修不走“已恢复”；调级、改模式、改派、取消原因必填；返厂完成须选去向与维修结果；时限设置为正数
+- 规则：仅处理工程师、运维负责人、调度（未指派时有 `repair.edit` 的人）可操作；有效响应须初步判断、临时措施、是否到场；到场须扫到工单设备（400“请扫描故障设备的二维码”）；挂起原因在枚举内，已恢复不能挂起；已恢复须原因分类、措施、复测照片，返厂维修不走“已恢复”；调级、改模式、改派、取消原因必填；已登记恢复的不能再改维修方式（409，WP5）；返厂完成须选去向与维修结果，是返厂维修唯一的关闭方式（直接完成 409，见第 5 节）；时限设置为正数
 - 派生：报修时按类别 + 现象定级（冒烟、异味、进水恒为一级；未命中为二级，Property 3）；一级立即推送工程师、运维负责人、驻场（必达）；免登录扫码报修的负责人为该医院默认工程师；数据范围上处理工程师（`technician_id`）与负责人同样可见，改派时负责人随之变更；时限按自然时长：响应 2 小时、到场 48 小时（报修起算），恢复用时扣除挂起（Property 2）；到期前 30 分钟 / 12 小时提醒；响应超时升级运维负责人，再过 2 小时升级部门负责人；挂起超过 3 个工作日提醒；已恢复后发起院方确认，确认后工单关闭；改返厂：设备经库存账移到维修区（状态维修中），改回现场恢复原状态；返厂去向：送回原医院（恢复原状态与位置）、入库（`REPAIR_STOCK_IN` 进总仓，解除销售合同，设备撤出运维）、报废（进维修区并生成报废单，走报废确认）；取消：返厂中的设备恢复原状态，短信通知报修人；全部写 `repair_logs`
 - 属性测试：Property 5（现场维修不改库存状态、仓库，不产生库存流水）
 - 当前状态：`已落地`
@@ -1160,12 +1242,49 @@
 
 ### 考核看板 `GET /api/assessment/board`、证据包 `GET /api/assessment/evidence`
 - 规则：期间缺省为截至上月的 12 个月，最长 36 个月；只取系统中真实记录
-- 派生：第 29～38 项按设计文档判定“齐全 / 有缺口 / 不达标 / 未开展”与缺什么（补充证据不倒退，Property 6）；证据包 ZIP 按评分项分文件夹：看板结果、记录打印版、签名与照片、附件、HW-TZ 台账 CSV、缺口说明
+- 派生：第 29～38 项按设计文档判定“齐全 / 有缺口 / 不达标 / 未开展”与缺什么（补充证据不倒退，Property 6）；第 33、36 项：当月月度巡查计划为“返厂免检”且没做的设备不算未巡查、不计入应巡查台数（`coverageOf`，缺口文字注明“另有 N 台返厂免检不计”，WP5）；证据包 ZIP 按评分项分文件夹：看板结果、记录打印版、签名与照片、附件、HW-TZ 台账 CSV、缺口说明
 - 权限：`report.view`
 - 当前状态：`已落地`
 
 ### 运维月报 `GET /api/monthly-reports`、`GET/PUT /:month`、`POST /:month/regenerate | finalize | reopen`、`GET /:month/print`；台账 `GET /api/ledgers/hw-tz-01 | hw-tz-02 | hw-tz-03`
 - 规则：编辑仅运维负责人或部门负责人；定稿仅部门负责人，未达标指标须填原因；定稿后只读（409），撤回定稿须原因并留痕；人工补充条目须有内容
-- 派生：每月 1 日生成上月草稿；13 项指标按 HW-TZ-04 口径计算，分母为 0 显示“—”（Property 7）；本月完成工作取工单、验收、培训、巡查养护，下月计划取未完成计划、年度计划、补考；重新计算保留人工条目与原因；台账按 HW-TZ-01～03 列导出（CSV 打包 ZIP，手机号脱敏）
+- 派生：每月 1 日生成上月草稿；13 项指标按 HW-TZ-04 口径计算，分母为 0 显示“—”（Property 7）；第 1、2、8 项分母不含当月 / 当季计划为“返厂免检”且没做的设备（WP5）；台账计划状态含“返厂免检”，备注列写原因；本月完成工作取工单、验收、培训、巡查养护，下月计划取未完成计划、年度计划、补考；重新计算保留人工条目与原因；台账按 HW-TZ-01～03 列导出（CSV 打包 ZIP，手机号脱敏）
 - 权限：`report.view`
 - 当前状态：`已落地`
+
+---
+
+## 19. 期初数据导入（WP3，代码在 `backend/import/`，规则在 `shared/domain/openingImport.ts`）
+
+### 通用：`GET /api/import/kinds`、`GET /api/import/:kind/template`、`POST /api/import/:kind/parse`、`POST /api/import/:kind/preview`、`POST /api/import/:kind/commit`、`GET /api/import/batches`
+- 权限：`system.data.import`（期初数据导入；`system.` 前缀，内置角色中只有系统管理员具备）；含单价、已收付金额的行受金额权限约束（无 `contract.amount.view` 时提交被拒、读取被脱敏）
+- 类别（推荐顺序）：物料 → 合作伙伴与医院 → 在库设备（序列号）→ 数量库存 → 未执行完的合同 → 医院在用设备（在用设备可引用销售合同，所以合同在前）
+- 模板：`.xlsx`，表头一行（必填列带 *），SN / 编码 / 电话列为文本格式，枚举列下拉；第二个工作表“说明”列各列说明与示例；数据表不放示例行
+- 读取（`parse`，不写库）：`multipart/form-data` 字段 `file`，`.xlsx` 或 `.csv`（UTF-8，乱码时按 GB18030），≤ 10MB、≤ 5000 行；按表头文字对列（不要求顺序，忽略空格、`*`、结尾括号说明，认别名），认不出表头时按模板列顺序；空行忽略；返回原表行号。电脑端粘贴（Excel 复制为 TSV）在浏览器内用同一个 `rowsFromMatrix` 解析
+- 预览（`preview`，不写库）：逐行 `{row_no, action: CREATE|UPDATE|SKIP, key, errors[], warnings[], info}` 与汇总；格式（必填、数字、日期、枚举）由 `normalizeImportRow` 校验，引用与冲突查库
+- 导入（`commit`）：在一个事务内重新预览，任一行有错误 → 400（`details.results` 为逐行结果），一行都不写；无误时整批写入（整批成功或整批不写），写 `import_batches`（类别、文件名、行数、新增 / 更新 / 跳过 / 提示数、库存单据号、操作人、时间）；事务提交后合同重新判断自动环节、在用设备生成巡查计划
+- 操作人：取自登录会话（`actorName()` / `actorId()`）
+- 测试：`tests/opening-import.api.test.ts`
+- 当前状态：`已落地`
+
+### 物料 `products`
+- 规则：物料名称、型号编码必填；型号编码文件内不重复；新建按 `validateProductPayload`；成品只能按序列号管理；已存在的型号编码按编码更新填写了的列（全部相同为“跳过”），改管理方式按 `validateTrackModeChange`（已有库存或单据不能改）
+- 派生：改名同步设备档案的型号名称
+
+### 合作伙伴与医院 `partners`
+- 规则：名称、类型（COMPANY_TYPE 字典标签，“医院”= 终端客户）必填；名称 + 类型文件内不重复；库里已有多条同名同类型时报错；新建医院须填所属客户，所属客户须为库里或本文件中的“客户”且不重名；责任人手机 11 位；默认工程师为在职用户（手机号或姓名，重名须填手机号）；运维档案列只对医院有效（其他类型提示忽略）
+- 派生：先写客户，再写其他，最后写医院；医院关联写 `terminal_customer_links`（已有关联只追加不删除，第一个为主客户）；责任人、默认工程师经 `ProfileService.saveProfile` 写运维档案（留操作日志）
+
+### 在库设备 `stock_serial`、数量库存 `stock_qty`
+- 规则：物料须存在且管理方式相符（在库设备 = 序列号，数量库存 = 数量）；仓库按名称或编码，须启用，在途、待检区不能直接放（不计入可用的仓库给提示）；库位须属于该仓库且启用；SN 文件内不重复、库内已存在（任何状态）报错并说明现有物料与状态；数量 > 0，同一物料同一位置文件内不重复，已有余额给提示；入库日期不晚于今天
+- 派生：经 `postStockDocument` 生成一张“期初入库”单（`business_type = 'OPENING'`，`ref_type = 'IMPORT_BATCH'`）；序列号新建设备档案（`source = 'OPENING'`），按入库日期写库龄（`inbound_at`）；备注写设备操作日志
+
+### 未执行完的合同 `contracts`
+- 规则：每行一条明细，按合同编号分组；同一合同的表头列（类型、签约对象、医院、项目、日期、负责人、已收付、已开票、备注）可只填第一行，填写的须一致（`groupContractRows`）；类型、签约对象、签订日期必填，销售另须医院、项目名称、质保起止（`contractGroupErrors`）；签约对象为供应商 / 客户且不重名；医院须属于该客户；合同负责人为在职且具有合同发起人或部门负责人角色（`validateContractOwner`）；合同编号在该类合同中不存在；物料存在，序列号物料数量与已执行数量为整数；已执行数量 ≤ 数量；合同金额 = Σ 数量 × 单价 > 0；已付款 / 已收款、已到票 / 已开票 ≤ 合同金额；入参再过一遍 `purchaseContractCreateSchema` / `salesContractCreateSchema`
+- 派生：经新建合同接口同一套逻辑（`createPurchaseContract` / `createSalesContract`）建草稿；明细已执行数量写 `delivered_quantity` / `shipped_quantity`，同时记 `opening_delivered_quantity` / `opening_shipped_quantity`（入库 / 出库冲红不会把执行数量冲到期初值以下）；已收付款、发票各写一条 `record_kind = 'OPENING'` 的记录（收款直接为已确认，发票号“期初-合同编号”），合同聚合值由记录重算；经流程引擎 `importApproved` 变为已审核：审批环节与当前执行点之前的办理环节记为通过（备注“期初导入”、不发待办），已满足条件的自动环节完成，从第一个条件未满足的自动环节起照常到达，提交后 `recheckAuto`；之后入库 / 出库、收付款按正常规则，剩余数量以合同明细为准
+- 说明：已执行数量只计入合同执行，不生成库存；对应的在库设备、医院在用设备另行导入
+
+### 医院在用设备 `installed`
+- 规则：SN、型号编码、医院、科室 / 安装位置、启用日期必填；SN 文件内不重复、库内不存在；物料按序列号管理；医院为终端客户且不重名；所属销售合同号可不填，填写时须存在、未作废、医院一致（合同没有该物料的明细时提示）；启用日期不晚于今天；运行状态为在用（默认）/ 试运行 / 停用；保修截止不填时按销售合同质保期推算（`deviceWarrantyEnd`），都没有时提示
+- 派生：经 `postStockDocument` 先“期初入库”到默认总仓，再按医院 + 合同“期初在用”出库（`OPENING_OUT`，设备“已售出”，与销售出库一致）；关联销售合同、当前客户（合同签约方或医院主客户）、按科室名称找或建安装位置（`saveLocation`）；运行状态经 `applyOperation` 走 待安装 → 试运行 → 在用（→ 停用），写投用日期、试运行开始、保修截止，与安装验收通过后一致，提交后 `generatePlans` 生成巡查计划
+- 数据范围：没有销售合同的在用设备按安装位置所在医院判定（按终端客户 / 客户授权的用户可见，`RequestScope.deviceSql`）

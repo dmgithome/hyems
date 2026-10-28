@@ -2,9 +2,9 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { Can } from './Can';
 import { api, generateCode } from '../services/api';
-import { ReturnOrder, Company, Device, EnumItem, SortState, EntityType, TerminalCustomer, SalesContract, SalesContractLine, calculateSuggestedDeduction } from '../types';
+import { ReturnOrder, Company, EnumItem, SortState, EntityType, TerminalCustomer, SalesContract, SalesContractLine, calculateSuggestedDeduction } from '../types';
 import { getColorMap } from './colorUtils';
-import { Search, Plus, RotateCcw, CheckSquare, ArrowRightLeft, FileCheck, Lock, Filter, FileText, Package } from 'lucide-react';
+import { Search, Plus, RotateCcw, CheckSquare, ArrowRightLeft, Lock, Filter, FileText, Package, ListChecks } from 'lucide-react';
 import { toast } from 'sonner';
 import { Modal } from './Modal';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
@@ -13,6 +13,9 @@ import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRende
 import { DynamicFilterPanel } from './DynamicFilterPanel';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
 import { useStore } from '../store/useStore';
+import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from './SerialInput';
+import { DevicePickerDialog } from './DevicePickerDialog';
+import type { SerialLookupRow } from '../shared/domain/serialEntry';
 import {
   validateOptionalNonNegativeAmount,
   validateReturnQuantityAgainstShipped,
@@ -67,7 +70,13 @@ export const ReturnList: React.FC = () => {
   const [customers, setCustomers] = useState<Company[]>([]);
   const [terminalCustomers, setTerminalCustomers] = useState<TerminalCustomer[]>([]);
   const [terminalCustomersLoading, setTerminalCustomersLoading] = useState(false);
-  const [availableDevices, setAvailableDevices] = useState<Device[]>([]);
+  // 退回设备（WP4）：扫码或输入 SN，查到后带出客户、医院、销售合同与物料（仍可修改）
+  const [returnedState, setReturnedState] = useState<SerialEntryState | null>(null);
+  const [returnedDevice, setReturnedDevice] = useState<SerialLookupRow | null>(null);
+  // 换货设备：同一物料、可用的在库设备（扫码或从库存中选）
+  const [returnedProduct, setReturnedProduct] = useState<{ id: number; name: string } | null>(null);
+  const [replacementState, setReplacementState] = useState<SerialEntryState | null>(null);
+  const [pickingReplacement, setPickingReplacement] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   // Enum dictionaries for return type & status
@@ -155,19 +164,42 @@ export const ReturnList: React.FC = () => {
       });
   }, []);
 
-  // Fetch available replacement devices when processing a replacement
+  // 换货：查退回设备的物料，换货设备只能选同一物料
   useEffect(() => {
-    if (processModalOpen && selectedReturn?.type === 'REPLACEMENT') {
-         // In real app, we would filter by the SAME product model. 
-         // Here we fetch all and let user pick, or we could fetch by ID if we had it handy in the object.
-         // Let's approximate:
-         api.getDevices().then(res => {
-            // Filter: In Stock and Matches Model Name (Loose check for mock)
-            // Fix: 使用 status_id 而不是 status_name 进行过滤，确保枚举一致性
-            setAvailableDevices(res.data.filter(d => d.status_id === 'STOCK' && d.model_name === selectedReturn.product_model_name));
-         });
+    if (!processModalOpen || selectedReturn?.type !== 'REPLACEMENT') {
+      setReturnedProduct(null);
+      return;
     }
+    let cancelled = false;
+    api.lookupDevices([selectedReturn.device_sn], { mode: 'any' })
+      .then(({ results }) => {
+        const r = results[0];
+        if (!cancelled) setReturnedProduct(r?.found && r.product_id ? { id: r.product_id, name: r.product_name ?? selectedReturn.product_model_name ?? '' } : null);
+      })
+      .catch(() => { if (!cancelled) setReturnedProduct(null); });
+    return () => { cancelled = true; };
   }, [processModalOpen, selectedReturn]);
+
+  /** 退回设备查到后：带出客户、终端客户、销售合同（用户仍可修改） */
+  const applyReturnedDevice = (row: SerialLookupRow | null) => {
+    setReturnedDevice(row);
+    if (!row || !row.found) return;
+    setCreateForm((prev) => ({
+      ...prev,
+      customerId: row.customer_id ?? prev.customerId,
+      terminalCustomerId: row.terminal_customer_id ?? (row.customer_id && row.customer_id !== prev.customerId ? 0 : prev.terminalCustomerId),
+      sales_contract_id: row.sales_contract_id ?? prev.sales_contract_id,
+      contract_line_id: row.sales_contract_id && row.sales_contract_id !== prev.sales_contract_id ? 0 : prev.contract_line_id,
+    }));
+  };
+
+  // 合同明细加载后：按退回设备的物料自动选中明细行
+  useEffect(() => {
+    if (!returnedDevice?.product_id || createForm.contract_line_id || createForm.sales_contract_id !== returnedDevice.sales_contract_id) return;
+    const line = contractLines.find((l) => l.product_model_id === returnedDevice.product_id);
+    if (line) setCreateForm((prev) => ({ ...prev, contract_line_id: line.id, return_quantity: 1 }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contractLines, returnedDevice]);
 
   const openCreate = () => {
       setCreateForm({
@@ -177,6 +209,8 @@ export const ReturnList: React.FC = () => {
       });
       setCustomerSalesContracts([]);
       setContractLines([]);
+      setReturnedDevice(null);
+      setReturnedState(null);
       setCreateModalOpen(true);
   }
 
@@ -233,6 +267,8 @@ export const ReturnList: React.FC = () => {
 	      try {
 	          if (!createForm.customerId) return toast.error('请选择客户');
 	          if (!createForm.terminalCustomerId) return toast.error('请选择终端客户');
+            const snBlock = serialEntryBlockMessage(returnedState, '设备 SN');
+            if (snBlock) return toast.error(snBlock);
             if (!createForm.deviceSn.trim()) return toast.error('请输入设备 SN');
             if (createForm.sales_contract_id && createForm.contract_line_id) {
               const selectedLine = contractLines.find((line) => line.id === createForm.contract_line_id);
@@ -278,6 +314,11 @@ export const ReturnList: React.FC = () => {
 
 	  const handleProcess = async () => {
 	      if (!selectedReturn) return;
+	      const replacementBlock = selectedReturn.type === 'REPLACEMENT' ? serialEntryBlockMessage(replacementState, '换货设备 SN') : null;
+	      if (replacementBlock) {
+	          toast.error(replacementBlock);
+	          return;
+	      }
 	      if (selectedReturn.type === 'REPLACEMENT' && !processForm.replacementSn) {
 	          toast.error('请选择换货发出的新设备');
 	          return;
@@ -567,6 +608,19 @@ export const ReturnList: React.FC = () => {
                 </div>
             </div>
             <div>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">退回设备 SN</label>
+                <SerialInput
+                    single
+                    value={createForm.deviceSn ? [createForm.deviceSn] : []}
+                    onChange={(sns) => setCreateForm((prev) => ({ ...prev, deviceSn: sns[0] ?? '' }))}
+                    onValidityChange={setReturnedState}
+                    onResolved={applyReturnedDevice}
+                    context={{ mode: 'returned' }}
+                    placeholder="扫码或输入客户退回的 SN，自动带出客户、医院与销售合同"
+                    autoFocus
+                />
+            </div>
+            <div>
                 <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">客户</label>
                 <select 
                     required className="ew-input"
@@ -591,13 +645,6 @@ export const ReturnList: React.FC = () => {
                     </option>
                     {terminalCustomers.map(tc => <option key={tc.id} value={tc.id}>{tc.name}</option>)}
                 </select>
-            </div>
-            <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">退回设备 SN</label>
-                <input 
-                    required type="text" className="ew-input" placeholder="输入客户退回的 SN"
-                    value={createForm.deviceSn} onChange={e => setCreateForm({...createForm, deviceSn: e.target.value})}
-                />
             </div>
             <div>
                 <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">申请原因</label>
@@ -836,23 +883,35 @@ export const ReturnList: React.FC = () => {
                              <div className="pt-4 border-t border-[var(--ew-outline-soft)]">
                                 <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2">2. 选择换货发出的新设备 (Outbound)</label>
                                 <p className="text-xs text-[var(--ew-text-muted)] mb-2">
-                                    仅显示同型号（{selectedReturn.product_model_name}）且在库的设备
+                                    只能选同一物料（{returnedProduct?.name || selectedReturn.product_model_name}）、可用的在库设备
                                 </p>
-                                {availableDevices.length > 0 ? (
-                                    <select 
-                                        className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)]"
-                                        value={processForm.replacementSn}
-                                        onChange={(e) => setProcessForm({...processForm, replacementSn: e.target.value})}
-                                    >
-                                        <option value="">请选择库存设备...</option>
-                                        {availableDevices.map(d => (
-                                            <option key={d.id} value={d.serial_number}>{d.serial_number} (Location: {d.location})</option>
-                                        ))}
-                                    </select>
-                                ) : (
-                                    <div className="text-[var(--ew-error)] text-sm flex items-center gap-2">
-                                        <FileCheck size={16}/> 警告: 库存中没有同型号的可用设备!
-                                    </div>
+                                <SerialInput
+                                    single
+                                    value={processForm.replacementSn ? [processForm.replacementSn] : []}
+                                    onChange={(sns) => setProcessForm((prev) => ({ ...prev, replacementSn: sns[0] ?? '' }))}
+                                    onValidityChange={setReplacementState}
+                                    context={{ mode: 'out', product_id: returnedProduct?.id ?? null, product_name: returnedProduct?.name ?? null }}
+                                    placeholder="扫码或输入换货设备 SN"
+                                />
+                                <div className="mt-2">
+                                    <button type="button" className="ew-btn-outline ew-btn-sm" disabled={!returnedProduct} onClick={() => setPickingReplacement(true)}>
+                                        <ListChecks size={13} />从库存中选
+                                    </button>
+                                </div>
+                                {pickingReplacement && returnedProduct && (
+                                    <DevicePickerDialog
+                                        open
+                                        onClose={() => setPickingReplacement(false)}
+                                        title={`选择换货设备 · ${returnedProduct.name}`}
+                                        mode="out"
+                                        productId={returnedProduct.id}
+                                        productName={returnedProduct.name}
+                                        lockProduct
+                                        max={1}
+                                        initialSelected={processForm.replacementSn ? [processForm.replacementSn] : []}
+                                        excludeSerials={[selectedReturn.device_sn]}
+                                        onConfirm={(devices) => setProcessForm((prev) => ({ ...prev, replacementSn: devices[0]?.serial_number ?? '' }))}
+                                    />
                                 )}
                              </div>
                          )}

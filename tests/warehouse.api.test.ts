@@ -389,9 +389,9 @@ describe('仓储作业（S5）', () => {
     expect((await U.E.client.call(`/material-issues/${issue.id}/return`, { method: 'POST', body: { lines: [{ id: partLine.id }] } })).status).toBe(400);
   });
 
-  it('报废：确认环节（鉴定 → 审批）；退回修改重提；审批通过后出库；通过后未出库可撤销；超时转交；导出附表', async () => {
+  it('报废：确认环节（鉴定 → 审批）；退回修改重提；最后审批通过即自动报废出库；旧数据已批准未出库可补做出库或撤销；超时转交；导出附表', async () => {
     await admin.ok('/notify-settings', { method: 'PUT', body: { ops_lead_user_id: U.E.id } });
-    const serials = await stockSerials(3);
+    const serials = await stockSerials(5);
     // 报废确认：鉴定（运维负责人）→ 审批（发起人上级，超时 1 工作小时转交给 F）
     await admin.ok('/confirm-configs/SCRAP', {
       method: 'PUT',
@@ -427,17 +427,31 @@ describe('仓储作业（S5）', () => {
     expect(t3).toBeTruthy();
     expect(events('CONFIRM_FORWARDED').length).toBeGreaterThan(0);
     await U.F.client.ok(`/confirm-tasks/${t3.id}/approve`, { method: 'POST', body: {} });
-    expect((await U.W.client.ok<any>(`/scrap-orders/${order.id}`)).status).toBe('APPROVED');
-    expect(device(serials[0]).status_id).toBe('STOCK');
-    await U.W.client.ok(`/scrap-orders/${order.id}/execute`, { method: 'POST', body: {} });
+    // 最后一个环节通过：同一事务内自动报废出库，不用再点“报废出库”
+    const approved = await U.W.client.ok<any>(`/scrap-orders/${order.id}`);
+    expect(approved.status).toBe('DONE');
+    expect(approved.out_doc_no).toBeTruthy();
+    expect(approved.approved_at).toBeTruthy();
     expect(device(serials[0]).status_id).toBe('SCRAP');
+    expect((await U.W.client.call(`/scrap-orders/${order.id}/execute`, { method: 'POST', body: {} })).data.error).toBe('已报废出库');
+    // 处置登记仍可选，稍后补登
     await U.W.client.ok(`/scrap-orders/${order.id}/disposal`, { method: 'POST', body: { disposal_mode: '交回收公司拆解' } });
     const csv = await fetch(`${baseUrl}/scrap-orders/${order.id}/export`, { headers: { cookie: U.W.client.cookie } });
     const text = await csv.text();
     expect(text).toContain(order.scrap_no);
     expect(text).toContain(serials[0]);
 
-    // 审批通过、未出库前撤销（原因必填）
+    // 旧数据：改版前“审批通过、尚未出库”的报废单——可补做报废出库，或撤销（原因必填）
+    const legacy = await U.W.client.ok<any>('/scrap-orders', { method: 'POST', body: { reason_code: 'DISCONTINUED', opinion: '旧单补出库', lines: [{ serial_number: serials[3] }] } });
+    const legacy2 = await U.W.client.ok<any>('/scrap-orders', { method: 'POST', body: { reason_code: 'DISCONTINUED', opinion: '旧单撤销', lines: [{ serial_number: serials[4] }] } });
+    rawDb.prepare(`UPDATE scrap_orders SET status = 'APPROVED' WHERE id IN (?, ?)`).run(legacy.id, legacy2.id);
+    expect((await U.W.client.ok<any>(`/scrap-orders/${legacy.id}/execute`, { method: 'POST', body: {} })).status).toBe('DONE');
+    expect(device(serials[3]).status_id).toBe('SCRAP');
+    expect((await U.W.client.call(`/scrap-orders/${legacy2.id}/cancel`, { method: 'POST', body: {} })).status).toBe(400);
+    expect((await U.W.client.ok<any>(`/scrap-orders/${legacy2.id}/cancel`, { method: 'POST', body: { reason: '找到替代用途' } })).status).toBe('CANCELLED');
+    expect(device(serials[4]).status_id).toBe('STOCK');
+
+    // 撤回再提交；审批通过即出库，已出库不能撤销
     await admin.ok('/confirm-configs/SCRAP', { method: 'PUT', body: { steps: [{ name: '审批', handler_type: 'SUBMITTER_MANAGER', handler_user_ids: [], overdue_action: 'REMIND', enabled: true }] } });
     const o2 = await U.W.client.ok<any>('/scrap-orders', { method: 'POST', body: { reason_code: 'DISCONTINUED', opinion: '停产', lines: [{ serial_number: serials[1] }], submit: true } });
     // 发起人撤回、再提交
@@ -446,9 +460,8 @@ describe('仓储作业（S5）', () => {
     await U.W.client.ok(`/scrap-orders/${o2.id}/submit`, { method: 'POST', body: {} });
     const t4 = (await U.H.client.ok<any[]>('/confirm-tasks')).find((t) => t.biz_type === 'SCRAP' && t.biz_id === o2.id);
     await U.H.client.ok(`/confirm-tasks/${t4.id}/approve`, { method: 'POST', body: {} });
-    expect((await U.W.client.call(`/scrap-orders/${o2.id}/cancel`, { method: 'POST', body: {} })).status).toBe(400);
-    expect((await U.W.client.ok<any>(`/scrap-orders/${o2.id}/cancel`, { method: 'POST', body: { reason: '找到替代用途' } })).status).toBe('CANCELLED');
-    expect(device(serials[1]).status_id).toBe('STOCK');
+    expect(device(serials[1]).status_id).toBe('SCRAP');
+    expect((await U.W.client.call(`/scrap-orders/${o2.id}/cancel`, { method: 'POST', body: { reason: '找到替代用途' } })).data.error).toBe('已报废出库，不能撤销');
 
     // 管理员干预换人；发起人本人即处理人时自动通过
     await admin.ok('/confirm-configs/SCRAP', { method: 'PUT', body: { steps: [{ name: '审批', handler_type: 'USERS', handler_user_ids: [U.H.id], overdue_action: 'REMIND', enabled: true }] } });
@@ -460,8 +473,111 @@ describe('仓储作业（S5）', () => {
     await U.E.client.ok(`/confirm-tasks/${t6.id}/reject`, { method: 'POST', body: { comment: '还能修' } });
     expect((await U.W.client.ok<any>(`/scrap-orders/${o3.id}`)).status).toBe('REJECTED');
     const o4 = await U.H.client.ok<any>('/scrap-orders', { method: 'POST', body: { reason_code: 'OTHER', opinion: '本人审批', lines: [{ serial_number: serials[2] }], submit: true } });
-    expect(o4.status).toBe('APPROVED');
+    expect(o4.status).toBe('DONE');
     expect(o4.confirm.tasks[0].status).toBe('AUTO_PASSED');
+    expect(device(serials[2]).status_id).toBe('SCRAP');
+  });
+
+  it('确认环节可全部关闭：报废提交即报废出库、让步接收直接入库，确认记录写“未配置确认环节，直接生效”', async () => {
+    // 全部停用或清空都允许保存
+    const saved = await admin.ok<any[]>('/confirm-configs/SCRAP', { method: 'PUT', body: { steps: [{ name: '审批', handler_type: 'SUBMITTER_MANAGER', handler_user_ids: [], overdue_action: 'REMIND', enabled: false }] } });
+    expect(saved.every((s) => !s.enabled)).toBe(true);
+    await admin.ok('/confirm-configs/CONCESSION', { method: 'PUT', body: { steps: [] } });
+    expect(await admin.ok<any[]>('/confirm-configs/CONCESSION')).toEqual([]);
+    try {
+      const [s1] = await stockSerials(1);
+      const order = await U.W.client.ok<any>('/scrap-orders', { method: 'POST', body: { reason_code: 'DAMAGED', opinion: '进水报废', lines: [{ serial_number: s1 }], submit: true } });
+      expect(order.status).toBe('DONE');
+      expect(device(s1).status_id).toBe('SCRAP');
+      expect(order.confirm).toMatchObject({ status: 'APPROVED', steps: [] });
+      expect(order.confirm.logs.map((l: any) => l.action)).toEqual(['SUBMIT', 'DIRECT', 'APPROVED']);
+      expect(order.confirm.logs.find((l: any) => l.action === 'DIRECT').comment).toBe('未配置确认环节，直接生效');
+      expect((await U.H.client.ok<any[]>('/confirm-tasks')).some((t) => t.biz_type === 'SCRAP' && t.biz_id === order.id)).toBe(false);
+
+      // 让步接收：不合格品直接移入目标仓库
+      await U.W.client.ok('/system-settings/arrival-inspection', { method: 'PUT', body: { enabled: true } });
+      try {
+        const c = await purchase(serialProduct, 1);
+        const s2 = sn();
+        await inbound(c, { serial_numbers: [s2] });
+        const line = (await U.W.client.ok<any[]>('/inspections?status=PENDING')).find((i) => i.serial_number === s2);
+        await U.W.client.ok(`/inspections/${line.arrival_doc_id}/results`, { method: 'POST', body: { results: [{ line_id: line.id, result: 'FAIL', reason: '划痕' }] } });
+        const r = await U.W.client.ok<any>(`/inspections/${line.id}/concession`, { method: 'POST', body: { reason: '划痕不影响使用', target_warehouse_id: hq } });
+        expect(r.confirm.status).toBe('APPROVED');
+        expect(device(s2).warehouse_id).toBe(hq);
+      } finally {
+        await U.W.client.ok('/system-settings/arrival-inspection', { method: 'PUT', body: { enabled: false } });
+      }
+    } finally {
+      await admin.ok('/confirm-configs/CONCESSION', { method: 'PUT', body: { steps: [{ name: '让步接收审批', handler_type: 'SUBMITTER_MANAGER', handler_user_ids: [], overdue_action: 'REMIND', enabled: true }] } });
+      await admin.ok('/confirm-configs/SCRAP', { method: 'PUT', body: { steps: [{ name: '审批', handler_type: 'USERS', handler_user_ids: [U.H.id], overdue_action: 'REMIND', enabled: true }] } });
+    }
+  });
+
+  it('报废审批时设备已不在库：自动出库失败则整个确认回滚，提示退回修改', async () => {
+    const [s1] = await stockSerials(1);
+    const order = await U.W.client.ok<any>('/scrap-orders', { method: 'POST', body: { reason_code: 'DAMAGED', opinion: '待鉴定', lines: [{ serial_number: s1 }], submit: true } });
+    expect(order.status).toBe('CONFIRMING');
+    // 确认期间设备被调走
+    await U.W.client.ok('/transfers', { method: 'POST', body: { from_warehouse_id: hq, to_warehouse_id: site, reason: '急用', lines: [{ serial_number: s1 }], send: true } });
+    const task = (await U.H.client.ok<any[]>('/confirm-tasks')).find((t) => t.biz_type === 'SCRAP' && t.biz_id === order.id);
+    const res = await U.H.client.call(`/confirm-tasks/${task.id}/approve`, { method: 'POST', body: {} });
+    expect(res.status).toBe(409);
+    expect(res.data.error).toContain('报废出库失败');
+    const after = await U.W.client.ok<any>(`/scrap-orders/${order.id}`);
+    expect(after.status).toBe('CONFIRMING');
+    expect(after.confirm.tasks.find((t: any) => t.id === task.id).status).toBe('PENDING');
+    await U.H.client.ok(`/confirm-tasks/${task.id}/return`, { method: 'POST', body: { comment: '设备已调走' } });
+    expect((await U.W.client.ok<any>(`/scrap-orders/${order.id}`)).status).toBe('RETURNED');
+  });
+
+  it('移库：同一仓库内换库位一步完成（序列号与数量），经库存账可冲红；发出人是目标仓库负责人时调拨发出即签收', async () => {
+    const wh = await U.W.client.ok<any>(`/warehouses/${hq}/bins`, { method: 'POST', body: { code: 'MV-01' } });
+    const mvBin = wh.bins.find((b: any) => b.code === 'MV-01').id;
+    const serials = await stockSerials(2);
+    const c = await purchase(qtyProduct, 10, 5);
+    await inbound(c, { quantity: 10 });
+    const binQty = (bin: number) => Number((rawDb.prepare('SELECT COALESCE(SUM(quantity), 0) AS q FROM stock_balances WHERE product_id = ? AND warehouse_id = ? AND bin_id = ?').get(qtyProduct, hq, bin) as any).q);
+    const before0 = binQty(0);
+
+    expect((await U.E.client.call('/stock/bin-moves', { method: 'POST', body: { warehouse_id: hq, to_bin_id: mvBin, serial_numbers: [serials[0]] } })).status).toBe(403);
+    expect((await U.W.client.call('/stock/bin-moves', { method: 'POST', body: { warehouse_id: hq, to_bin_id: mvBin } })).data.error).toBe('请添加要移库的物料');
+    expect((await U.W.client.call('/stock/bin-moves', { method: 'POST', body: { warehouse_id: site, to_bin_id: null, serial_numbers: [serials[0]] } })).status).toBe(409);
+    const moved = await U.W.client.ok<any>('/stock/bin-moves', {
+      method: 'POST',
+      body: { warehouse_id: hq, to_bin_id: mvBin, serial_numbers: serials, lines: [{ product_id: qtyProduct, quantity: 4, from_bin_id: null }], remarks: '整理货架' },
+    });
+    expect(moved.count).toBe(6);
+    expect(device(serials[0])).toMatchObject({ warehouse_id: hq, bin_id: mvBin, status_id: 'STOCK' });
+    expect(binQty(mvBin)).toBe(4);
+    expect(binQty(0)).toBe(before0 - 4);
+    const doc = rawDb.prepare('SELECT * FROM stock_documents WHERE doc_no = ?').get(moved.doc_no) as any;
+    expect(doc).toMatchObject({ business_type: 'BIN_MOVE', direction: 'MOVE', ref_type: 'BIN_MOVE' });
+    expect(doc.remarks).toContain('整理货架');
+    expect(rawDb.prepare('SELECT DISTINCT internal FROM stock_movements WHERE related_document_no = ?').all(moved.doc_no)).toEqual([{ internal: 1 }]);
+    // 已在目标库位不能再移
+    expect((await U.W.client.call('/stock/bin-moves', { method: 'POST', body: { warehouse_id: hq, to_bin_id: mvBin, serial_numbers: [serials[0]] } })).data.error).toContain('已在目标库位');
+    // 移错了：冲红恢复原库位
+    await U.W.client.ok(`/stock-documents/${doc.id}/reverse`, { method: 'POST', body: { reason: '移错库位', serial_numbers: [serials[1]] } });
+    expect(device(serials[1]).bin_id).toBe(0);
+
+    // 调拨：W2 是现场备件仓负责人，从总仓发往现场备件仓 → 发出即签收
+    const eventsBefore = events('TRANSFER_TO_RECEIVE').length;
+    const t = await U.W2.client.ok<any>('/transfers', {
+      method: 'POST',
+      body: { from_warehouse_id: hq, to_warehouse_id: site, reason: '自己带去现场', lines: [{ serial_number: serials[0] }, { product_id: qtyProduct, quantity: 2, from_bin_id: mvBin }], send: true },
+    });
+    expect(t).toMatchObject({ status: 'RECEIVED', auto_received: true });
+    expect(t.finished_at).toBeTruthy();
+    expect(t.lines.every((l: any) => Number(l.received_quantity) === Number(l.quantity))).toBe(true);
+    expect(device(serials[0])).toMatchObject({ warehouse_id: site, status_id: 'STOCK' });
+    expect(balance(qtyProduct, whId('WH-TRANSIT'))).toBe(0);
+    expect(events('TRANSFER_TO_RECEIVE').length).toBe(eventsBefore);
+    const ti = rawDb.prepare(`SELECT * FROM stock_documents WHERE ref_type = 'TRANSFER' AND ref_id = ? AND business_type = 'TRANSFER_IN'`).get(t.id) as any;
+    expect(ti.remarks).toContain('发出即签收');
+    // 发出人不是目标仓库负责人：照常在途、等签收
+    const t2 = await U.W.client.ok<any>('/transfers', { method: 'POST', body: { from_warehouse_id: hq, to_warehouse_id: site, reason: '补货', lines: [{ serial_number: serials[1] }], send: true } });
+    expect(t2).toMatchObject({ status: 'IN_TRANSIT', auto_received: false });
   });
 
   it('提醒：低于安全库存、待检超时、调拨超期、旧件未交回（每日 8:00，同一天只发一次）', async () => {

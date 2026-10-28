@@ -1,8 +1,9 @@
-// 现场出入库：选合同与明细 → 连续扫序列号（实时校验，本机暂存，断网不丢）→ 确认后调用现有入库 / 出库接口
+// 现场出入库：选合同与明细 → 连续扫序列号（实时校验，本机暂存，断网不丢）或填数量（数量物料）→ 确认后调用现有入库 / 出库接口
+// 入库（及数量物料出库）按 id 选真实仓库与库位（WP4）
 import React, { useEffect, useMemo, useState } from 'react';
 import { ScanLine, Trash2 } from 'lucide-react';
 import { parseScanText } from '../../shared/domain/deviceCode';
-import { clearList, go, http, inWechat, loadList, saveList, useRequestId } from '../lib';
+import { clearList, go, http, inWechat, loadBins, loadInboundWarehouses, loadJson, loadList, loadProducts, saveJson, saveList, shouldRenewRequestId, useRequestId, type BinLite, type ProductLite, type WarehouseLite } from '../lib';
 import { Card, Empty, Field, Item, Page, useApp } from '../ui';
 import { CameraScanner, wechatScan } from './Scan';
 
@@ -35,10 +36,15 @@ export function StockScanPage({ direction, contractType, contractId }: { directi
   const { toast } = useApp();
   const lineId = Number(new URLSearchParams(window.location.hash.split('?')[1] || '').get('line'));
   const [contract, setContract] = useState<any>(null);
-  const [warehouses, setWarehouses] = useState<Array<{ id: string; label: string }>>([]);
-  const [warehouse, setWarehouse] = useState('');
+  const [products, setProducts] = useState<ProductLite[] | null>(null);
+  // WP4：仓库按 id 选真实仓库（不再按旧枚举名称、对不上时也不会静默进主仓）
+  const [warehouses, setWarehouses] = useState<WarehouseLite[] | null>(null);
+  const [warehouseId, setWarehouseId] = useState<number | null>(() => loadJson<number | null>('stock:last-warehouse', null));
+  const [bins, setBins] = useState<BinLite[]>([]);
+  const [binId, setBinId] = useState<number | null>(null);
   const key = `stock:${direction}:${contractType}:${contractId}:${lineId}`;
   const [list, setList] = useState<string[]>(() => loadList(key));
+  const [quantity, setQuantity] = useState('');
   const [manual, setManual] = useState('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -46,15 +52,30 @@ export function StockScanPage({ direction, contractType, contractId }: { directi
 
   useEffect(() => {
     http<any>(`/mobile/stock-tasks?direction=${direction}`).then((d) => setContract(d.contracts.find((c: any) => c.contract_id === contractId) ?? null)).catch((e) => toast(e.message));
-    if (direction === 'IN') {
-      http<any[]>('/enums').then((all) => {
-        const items = all.find((e) => e.code === 'WAREHOUSE')?.items ?? [];
-        setWarehouses(items);
-        setWarehouse((w) => w || items[0]?.label || '主仓库');
-      }).catch(() => setWarehouse('主仓库'));
-    }
+    loadProducts().then(setProducts).catch(() => setProducts([]));
   }, [direction, contractId]);
   const line = useMemo(() => contract?.lines.find((l: any) => l.id === lineId), [contract, lineId]);
+  const product = useMemo(() => (line ? (products ?? []).find((p) => p.id === line.product_model_id) ?? null : null), [products, line]);
+  const byQuantity = product?.track_mode === 'QUANTITY';
+  const unit = byQuantity ? product?.unit || '' : '台';
+  // 入库都要选仓库；数量物料出库也要选从哪个仓库出（序列号出库按设备所在位置）
+  const needWarehouse = direction === 'IN' || byQuantity;
+
+  useEffect(() => {
+    if (!needWarehouse || warehouses) return;
+    loadInboundWarehouses()
+      .then((list) => {
+        setWarehouses(list);
+        setWarehouseId((cur) => (cur && list.some((w) => w.id === cur) ? cur : (list.find((w) => w.code === 'WH-001') ?? list.find((w) => w.type === 'HQ') ?? list[0])?.id ?? null));
+      })
+      .catch((e) => { setWarehouses([]); toast(`加载仓库失败：${e.message}`); });
+  }, [needWarehouse, warehouses]);
+
+  useEffect(() => {
+    setBinId(null);
+    if (!warehouseId) return setBins([]);
+    loadBins(warehouseId).then(setBins).catch(() => setBins([]));
+  }, [warehouseId]);
 
   const update = (next: string[]) => {
     setList(next);
@@ -68,7 +89,7 @@ export function StockScanPage({ direction, contractType, contractId }: { directi
     if (list.includes(sn)) return setMessage({ ok: false, text: `${sn} 已在列表中` });
     if (line && list.length >= line.remaining) return setMessage({ ok: false, text: `已达剩余数量 ${line.remaining} 台` });
     try {
-      const r = await http<any>(`/mobile/stock-check?direction=${direction}&sn=${encodeURIComponent(sn)}${line ? `&product_model_id=${line.product_model_id}` : ''}`);
+      const r = await http<any>(`/mobile/stock-check?direction=${direction}&sn=${encodeURIComponent(sn)}${line ? `&product_model_id=${line.product_model_id}` : ''}${direction === 'OUT' ? `&contract_id=${contractId}` : ''}`);
       if (!r.ok) return setMessage({ ok: false, text: r.message });
       update([...list, sn]);
       setMessage({ ok: true, text: `已加入 ${sn}${r.reused ? '（沿用冲红前的设备档案）' : ''}` });
@@ -82,66 +103,100 @@ export function StockScanPage({ direction, contractType, contractId }: { directi
   };
 
   const confirm = async () => {
-    if (!line || list.length === 0) return;
-    if (direction === 'IN' && !warehouse) return toast('请选择仓库');
+    if (!line) return;
+    if (needWarehouse && !warehouseId) return toast('请选择仓库');
+    const qty = Number(quantity);
+    if (byQuantity) {
+      if (!(qty > 0)) return toast('请填写数量');
+      if (qty > line.remaining) return toast(`超过剩余数量 ${line.remaining}`);
+    } else if (list.length === 0) return;
     setBusy(true);
     try {
       const path = direction === 'IN' ? `/purchase-contracts/${contractId}/inbound` : `/sales-contracts/${contractId}/outbound`;
-      await http(path, { method: 'POST', requestId, body: direction === 'IN' ? { contract_line_id: line.id, warehouse, serial_numbers: list } : { contract_line_id: line.id, serial_numbers: list } });
+      const place = needWarehouse ? { warehouse_id: warehouseId, ...(binId ? { bin_id: binId } : {}) } : {};
+      const body = byQuantity ? { contract_line_id: line.id, ...place, quantity: qty } : { contract_line_id: line.id, ...place, serial_numbers: list };
+      const r = await http<any>(path, { method: 'POST', requestId, body });
+      if (warehouseId && direction === 'IN') saveJson('stock:last-warehouse', warehouseId);
       clearList(key);
       setList([]);
+      setQuantity('');
       reset();
-      toast(`${direction === 'IN' ? '入库' : '出库'}成功，共 ${list.length} 台`);
+      toast(`${direction === 'IN' ? '入库' : '出库'}成功，共 ${byQuantity ? `${qty}${unit}` : `${list.length} 台`}${r?.inspection ? '，已进入待检区' : ''}`);
       go(`#/stock/${direction}`);
     } catch (e: any) {
-      toast(`${e.message}（已扫列表已保留）`);
+      if (shouldRenewRequestId(e)) reset();
+      toast(`${e.message}${byQuantity ? '' : '（已扫列表已保留）'}`);
     } finally {
       setBusy(false);
     }
   };
 
-  if (!contract) return <Page title="扫码"><Empty>加载中…</Empty></Page>;
+  // 物料清单加载完才知道按序列号还是按数量（避免先打开摄像头）
+  if (!contract || products === null) return <Page title="扫码"><Empty>加载中…</Empty></Page>;
   if (!line) return <Page title="扫码"><div className="m-banner bad">该明细已完成或不存在</div></Page>;
 
+  const count = byQuantity ? Number(quantity) || 0 : list.length;
   return (
     <Page
       title={`${direction === 'IN' ? '入库' : '出库'} · ${contract.contract_no}`}
-      actions={<button className="m-btn primary block" disabled={busy || list.length === 0} onClick={() => void confirm()}>{busy ? '提交中…' : `确认${direction === 'IN' ? '入库' : '出库'} ${list.length} 台`}</button>}
+      actions={<button className="m-btn primary block" disabled={busy || count <= 0} onClick={() => void confirm()}>{busy ? '提交中…' : `确认${direction === 'IN' ? '入库' : '出库'} ${byQuantity ? `${count}${unit}` : `${count} 台`}`}</button>}
     >
       <Card>
         <div className="m-strong">{line.product_name}</div>
-        <div className="m-muted">剩余 {line.remaining} 台 · 已扫 {list.length} 台</div>
-        {direction === 'IN' && (
-          <Field label="仓库">
-            <select className="m-input" value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
-              {warehouses.length === 0 && <option value={warehouse}>{warehouse}</option>}
-              {warehouses.map((w) => <option key={w.id} value={w.label}>{w.label}</option>)}
-            </select>
+        <div className="m-muted">剩余 {line.remaining} {unit}{byQuantity ? ' · 按数量管理' : ` · 已扫 ${list.length} 台`}</div>
+        {needWarehouse && (
+          <>
+            <Field label={direction === 'IN' ? '入库仓库' : '出库仓库'}>
+              <select className="m-input" value={warehouseId ?? ''} onChange={(e) => setWarehouseId(e.target.value ? Number(e.target.value) : null)}>
+                <option value="">{warehouses === null ? '加载中…' : warehouses.length === 0 ? '没有可用的仓库' : '请选择仓库'}</option>
+                {(warehouses ?? []).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+              </select>
+            </Field>
+            {bins.length > 0 && (
+              <Field label="库位（可选）">
+                <select className="m-input" value={binId ?? ''} onChange={(e) => setBinId(e.target.value ? Number(e.target.value) : null)}>
+                  <option value="">不分库位</option>
+                  {bins.map((b) => <option key={b.id} value={b.id}>{b.code}{b.remark ? ` · ${b.remark}` : ''}</option>)}
+                </select>
+              </Field>
+            )}
+          </>
+        )}
+        {byQuantity && (
+          <Field label={`${direction === 'IN' ? '入库' : '出库'}数量${unit ? `（${unit}）` : ''}`}>
+            <div className="m-row">
+              <input className="m-input m-grow" type="number" inputMode="decimal" min={0} step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder={`最多 ${line.remaining}`} />
+              <button className="m-btn" onClick={() => setQuantity(String(line.remaining))}>全部剩余</button>
+            </div>
           </Field>
         )}
       </Card>
-      {inWechat() ? (
-        <button className="m-btn block" onClick={() => void wechatScan().then((t) => t && add(t))}><ScanLine size={18} />扫一个</button>
-      ) : (
-        <CameraScanner onCode={(t) => void add(t)} paused={busy} />
-      )}
-      <form className="m-row" onSubmit={(e) => { e.preventDefault(); void add(manual); setManual(''); }}>
-        <input className="m-input m-grow" value={manual} onChange={(e) => setManual(e.target.value)} placeholder="手动输入或扫码枪录入序列号" autoCapitalize="characters" />
-        <button className="m-btn">添加</button>
-      </form>
-      {message && <div className={`m-banner ${message.ok ? 'ok' : 'bad'}`}>{message.text}</div>}
-      <Card title="已扫序列号" count={list.length}>
-        {list.length === 0 ? <Empty>还没有扫码</Empty> : (
-          <div className="m-list m-scan-list">
-            {list.map((sn) => (
-              <div className="m-item" key={sn}>
-                <span className="m-mono m-grow">{sn}</span>
-                <button className="m-icon-btn" aria-label="移除" onClick={() => update(list.filter((x) => x !== sn))}><Trash2 size={16} /></button>
+      {!byQuantity && (
+        <>
+          {inWechat() ? (
+            <button className="m-btn block" onClick={() => void wechatScan().then((t) => t && add(t))}><ScanLine size={18} />扫一个</button>
+          ) : (
+            <CameraScanner onCode={(t) => void add(t)} paused={busy} />
+          )}
+          <form className="m-row" onSubmit={(e) => { e.preventDefault(); void add(manual); setManual(''); }}>
+            <input className="m-input m-grow" value={manual} onChange={(e) => setManual(e.target.value)} placeholder="手动输入或扫码枪录入序列号" autoCapitalize="characters" />
+            <button className="m-btn">添加</button>
+          </form>
+          {message && <div className={`m-banner ${message.ok ? 'ok' : 'bad'}`}>{message.text}</div>}
+          <Card title="已扫序列号" count={list.length}>
+            {list.length === 0 ? <Empty>还没有扫码</Empty> : (
+              <div className="m-list m-scan-list">
+                {list.map((sn) => (
+                  <div className="m-item" key={sn}>
+                    <span className="m-mono m-grow">{sn}</span>
+                    <button className="m-icon-btn" aria-label="移除" onClick={() => update(list.filter((x) => x !== sn))}><Trash2 size={16} /></button>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        )}
-      </Card>
+            )}
+          </Card>
+        </>
+      )}
     </Page>
   );
 }

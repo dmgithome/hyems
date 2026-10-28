@@ -4,12 +4,14 @@
 // --------------------------------------------
 import type { RuleViolation } from './org';
 
-export type FinancialRecordKind = 'NORMAL' | 'REVERSAL' | 'RETURN_DEDUCTION';
+/** OPENING：期初数据导入写入的已收付款、发票（WP3），与正常记录一样计入合计、可冲销 */
+export type FinancialRecordKind = 'NORMAL' | 'REVERSAL' | 'RETURN_DEDUCTION' | 'OPENING';
 
 export const RECORD_KIND_LABELS: Record<FinancialRecordKind, string> = {
   NORMAL: '正常',
   REVERSAL: '冲销',
   RETURN_DEDUCTION: '退货抵扣',
+  OPENING: '期初',
 };
 
 export interface FinanceReversalViolation extends RuleViolation {

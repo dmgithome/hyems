@@ -4,9 +4,9 @@
 // --------------------------------------------
 import fs from 'node:fs';
 import path from 'node:path';
-import { ASSESSMENT_ITEMS, CELL_STATUS_LABELS, assessCustomer, monthlyMetrics, type AssessmentFacts, type Metric, type MonthlyInput } from '../../shared/domain/assessment';
+import { ASSESSMENT_ITEMS, CELL_STATUS_LABELS, assessCustomer, coverageOf, monthlyMetrics, type AssessmentFacts, type Metric, type MonthlyInput } from '../../shared/domain/assessment';
 import { CAUSE_LABELS, REPAIR_LEVEL_LABELS } from '../../shared/domain/repairSla';
-import { CHECK_KIND_LABELS, DEVICE_CATEGORY_LABELS, OPERATION_STATUS_LABELS, SEVERITY_LABELS, ruleGeneratesOn, type CheckKind, type DeviceCategory, type DeptType, type ManagedScope } from '../../shared/domain/siteOps';
+import { CHECK_KIND_LABELS, DEVICE_CATEGORY_LABELS, OPERATION_STATUS_LABELS, PLAN_STATUS_LABELS, SEVERITY_LABELS, ruleGeneratesOn, type CheckKind, type DeviceCategory, type DeptType, type ManagedScope } from '../../shared/domain/siteOps';
 import { localDate } from '../../shared/domain/workCalendar';
 import { addDays } from '../../shared/domain/paymentTerms';
 import { UPLOAD_DIR } from '../flow/attachments';
@@ -21,7 +21,7 @@ import { buildZip, toCsv, type ZipEntry } from './zip';
 const EFFECTIVE = `('PENDING_CONFIRM', 'CONFIRMED', 'UNCONFIRMED_CLOSED')`;
 const ISSUE_STATUS: Record<string, string> = { OPEN: '处理中', DONE: '已关闭', TO_REPAIR: '已转维修', CANCELLED: '已取消' };
 const RECORD_STATUS: Record<string, string> = { PENDING_CONFIRM: '待院方确认', CONFIRMED: '院方已确认', UNCONFIRMED_CLOSED: '院方未确认关闭', CLOSED: '现场找不到设备', VOID: '已作废', CORRECTION: '更正记录', DRAFT: '草稿' };
-const PLAN_STATUS: Record<string, string> = { PENDING: '待执行', OVERDUE: '逾期', DONE: '已完成', CANCELLED: '已取消' };
+const PLAN_STATUS: Record<string, string> = PLAN_STATUS_LABELS;
 /** 月度巡查记录按 HW-TZ-01“巡查记录”列归类 */
 const PATROL_COLUMNS: Array<{ label: string; match: RegExp }> = [
   { label: '外观结构', match: /外观|结构|柜体|货架|摆放|紧固|清洁/ },
@@ -105,6 +105,12 @@ export class ReportService extends SiteCore {
     `).all(end, `${end}T23:59:59`, ...w.params) as any[];
   }
 
+  /** 返厂维修期间免检的计划（WP5）：计划日期在期间内的设备与检查类别；覆盖率不把这些设备算作漏检（coverageOf） */
+  private exemptPlans(kinds: CheckKind[], fromDay: string, toDay: string): Array<{ device_id: number; kind: string }> {
+    return this.db.prepare(`SELECT DISTINCT device_id, kind FROM maintenance_plans WHERE status = 'EXEMPT' AND kind IN (${kinds.map(() => '?').join(',')}) AND plan_date BETWEEN ? AND ?`)
+      .all(...kinds, fromDay, toDay) as Array<{ device_id: number; kind: string }>;
+  }
+
   private categoryOfProduct(productId: number | null): DeviceCategory {
     return (((this.db.prepare('SELECT device_category FROM products WHERE id = ?').get(productId) as any)?.device_category) || 'OTHER') as DeviceCategory;
   }
@@ -166,7 +172,10 @@ export class ReportService extends SiteCore {
         const opItems = new Set(r.items.filter((it: any) => it.code === 'OP_CARD').map((it: any) => it.id));
         if (r.results.some((x: any) => opItems.has(x.check_item_id) && x.result === 'NG')) ng.add(r.device_id);
       }
-      latest_monthly = { month: latestMonth, inspected_ids: Array.from(new Set(recs.map((r) => r.device_id))), op_card_ng_ids: Array.from(ng) };
+      latest_monthly = {
+        month: latestMonth, inspected_ids: Array.from(new Set(recs.map((r) => r.device_id))), op_card_ng_ids: Array.from(ng),
+        exempt_ids: this.exemptPlans(['MONTHLY'], `${latestMonth}-01`, this.monthEnd(latestMonth)).map((x) => x.device_id),
+      };
     }
 
     const spd = (this.db.prepare(`SELECT * FROM spd_checks WHERE terminal_customer_id = ? AND month BETWEEN ? AND ? AND status = 'SUBMITTED'`).all(tid, p.from, p.to) as any[]).map((s) => ({
@@ -176,10 +185,12 @@ export class ReportService extends SiteCore {
       expiry: Boolean(s.push_expiry), low_stock: Boolean(s.push_low_stock), offline: Boolean(s.push_offline),
     }));
 
+    // 返厂免检（WP5）且没做的设备不计入应巡查
     const coverage = months.map((m) => {
       const inUse = new Set(this.inUseAt(tid, m).map((d) => d.id));
       const recs = monthly.filter((r) => r.month === m && inUse.has(r.device_id));
-      return { month: m, in_use: inUse.size, inspected: new Set(recs.map((r) => r.device_id)).size, all_confirmed: recs.every((r) => r.status === 'CONFIRMED') };
+      const c = coverageOf(inUse, recs.map((r) => r.device_id), this.exemptPlans(['MONTHLY'], `${m}-01`, this.monthEnd(m)).map((x) => x.device_id));
+      return { month: m, in_use: c.required, inspected: c.done, all_confirmed: recs.every((r) => r.status === 'CONFIRMED'), exempt: c.exempted };
     });
 
     // 37：期间内报修、至今未关闭且已超时的工单
@@ -348,6 +359,7 @@ export class ReportService extends SiteCore {
       const records = this.effectiveRecords({ tid, from: p.from, to: p.to });
       const confirmText = (r: any) => {
         const c = this.db.prepare(`SELECT * FROM site_confirmations WHERE biz_type = 'INSPECTION' AND biz_id = ? AND status = 'CONFIRMED' ORDER BY id DESC LIMIT 1`).get(r.id) as any;
+        if (c?.mode === 'NONE') return c.closed_note || '按设置无需院方确认';
         return c ? `${c.signer_name ?? '院方'} ${c.mode === 'SMS' ? '短信确认' : '签字'} ${fmtTime(c.confirmed_at)}` : RECORD_STATUS[r.status] ?? r.status;
       };
       const evidence = (r: any) => `${r.record_no}.html${this.ngResults(r).some((x) => parseJson<number[]>(x.photo_ids, []).length) ? ` / ${r.record_no}_照片` : ''}`;
@@ -506,6 +518,11 @@ export class ReportService extends SiteCore {
         daily_total: c.status === 'SUBMITTED' ? c.daily_diff_total : null, daily_same_day: c.status === 'SUBMITTED' ? c.daily_diff_same_day : null,
         monthly_reconciled: c.status === 'SUBMITTED' && Boolean(c.monthly_reconciled), push_all: c.status === 'SUBMITTED' && Boolean(c.push_expiry && c.push_low_stock && c.push_offline),
       })),
+      // 返厂免检（WP5）：当月月度巡查、当季季度养护与传感器比对
+      exempt: [
+        ...this.exemptPlans(['MONTHLY'], `${month}-01`, end),
+        ...this.exemptPlans(['QUARTERLY', 'SENSOR'], `${y}-${String(Math.ceil(m / 3) * 3 - 2).padStart(2, '0')}-01`, end),
+      ],
     };
   }
 

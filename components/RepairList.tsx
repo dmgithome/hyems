@@ -1,10 +1,15 @@
 
 import React, { useEffect, useState, useMemo } from 'react';
 import { Can } from './Can';
-import { api, generateCode } from '../services/api';
+import { api } from '../services/api';
+import { useFocusTarget } from '../store/navFocus';
 import { RepairTicketExtended, Company, EnumItem, RepairCategory, SortState, TerminalCustomer } from '../types';
-import { Search, PenTool, Wrench, Clock, CheckCircle, AlertCircle, PlayCircle, FileCheck, Lock, Filter, HardDrive, Code, UserX, HelpCircle } from 'lucide-react';
+import { Search, PenTool, Wrench, Clock, CheckCircle, AlertCircle, Filter, HardDrive, Code, UserX, HelpCircle } from 'lucide-react';
 import { Modal } from './Modal';
+import { EnumSelect } from './EnumSelect';
+import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from './SerialInput';
+import type { SerialLookupRow } from '../shared/domain/serialEntry';
+import { REPAIR_MODE_LABELS, type RepairMode } from '../shared/domain/repairSla';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
 import { DynamicFilterPanel } from './DynamicFilterPanel';
@@ -44,21 +49,29 @@ export const RepairList: React.FC = () => {
   
   // Modals
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [processModalOpen, setProcessModalOpen] = useState(false);
   const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [logsModalOpen, setLogsModalOpen] = useState(false);
   const [selectedTicket, setSelectedTicket] = useState<RepairTicketExtended | null>(null);
 
-  // New Ticket Form
-  const [newTicket, setNewTicket] = useState({
-      ticket_no: '',
+  // 新建工单（WP5）：扫码 / 输入 SN 后由设备带出物料、客户、医院、销售合同（可改）；工单号由后端生成（BX-日期-序号）；
+  // 问题分类取 REPAIR_CATEGORY 枚举；现场 / 返厂维修与手机端共用 POST /api/repairs
+  const emptyTicket = () => ({
       deviceSn: '',
       customerId: 0,
       terminalCustomerId: 0,
       issue: '',
       problem_category: '' as RepairCategory | '',
+      repair_mode: 'ONSITE' as RepairMode,
       custom_fields: {} as Record<string, any>
   });
+  const [newTicket, setNewTicket] = useState(emptyTicket);
+  /** 查到的设备（带出客户、医院、销售合同） */
+  const [device, setDevice] = useState<SerialLookupRow | null>(null);
+  const [snState, setSnState] = useState<SerialEntryState | null>(null);
+  /** 用户手动选过维修方式后，换设备不再按设备位置改默认 */
+  const [modeTouched, setModeTouched] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const snValue = useMemo(() => (newTicket.deviceSn ? [newTicket.deviceSn] : []), [newTicket.deviceSn]);
 
   const loadData = () => {
     setIsLoading(true);
@@ -144,12 +157,31 @@ export const RepairList: React.FC = () => {
   }, []);
 
   const openCreate = () => {
-      setNewTicket({
-          ticket_no: generateCode('WX'),
-          deviceSn: '', customerId: 0, terminalCustomerId: 0, issue: '', problem_category: '', custom_fields: {}
-      });
+      setNewTicket(emptyTicket());
+      setDevice(null);
+      setSnState(null);
+      setModeTouched(false);
       setCreateModalOpen(true);
   };
+
+  /** 查到设备：带出客户、医院（仍可改）；设备在本公司库存时默认返厂维修，否则现场维修 */
+  const onDeviceResolved = (row: SerialLookupRow | null) => {
+      const found = row && row.found ? row : null;
+      setDevice(found);
+      if (!found) return;
+      setNewTicket(prev => ({
+          ...prev,
+          customerId: found.customer_id ?? prev.customerId,
+          terminalCustomerId: found.customer_id ? found.terminal_customer_id ?? 0 : prev.terminalCustomerId,
+          repair_mode: modeTouched ? prev.repair_mode : found.status_id === 'STOCK' ? 'DEPOT' : 'ONSITE',
+      }));
+  };
+
+  /** 客户、医院可以不选：设备有销售合同时由后端带出（选了别的客户则须选该客户的医院） */
+  const derivedCustomer = device?.customer_id ?? null;
+  const derivedTerminal = device?.terminal_customer_id ?? null;
+  const customerRequired = !derivedCustomer;
+  const terminalRequired = !(derivedTerminal && (!newTicket.customerId || newTicket.customerId === derivedCustomer));
 
   useEffect(() => {
     if (!createModalOpen) return;
@@ -166,56 +198,66 @@ export const RepairList: React.FC = () => {
 
   const handleCreateTicket = async (e: React.FormEvent) => {
       e.preventDefault();
-
+      if (!newTicket.deviceSn) {
+          toast.error(serialEntryBlockMessage(snState, '序列号') ?? '请扫描或输入设备序列号');
+          return;
+      }
+      const blocked = serialEntryBlockMessage(snState, '序列号');
+      if (blocked) {
+          toast.error(blocked);
+          return;
+      }
       if (!newTicket.problem_category) {
           toast.error('请选择问题分类');
           return;
       }
+      if (!newTicket.issue.trim()) {
+          toast.error('请填写故障描述');
+          return;
+      }
+      if (customerRequired && !newTicket.customerId) {
+          toast.error('设备没有销售合同，请选择客户');
+          return;
+      }
+      if (terminalRequired && !newTicket.terminalCustomerId) {
+          toast.error('请选择终端客户');
+          return;
+      }
 
+      setCreating(true);
       try {
-          if (!newTicket.customerId) {
-              toast.error('请选择客户');
-              return;
-          }
-          if (!newTicket.terminalCustomerId) {
-              toast.error('请选择终端客户');
-              return;
-          }
-          await api.createRepair(newTicket);
+          const created = await api.createRepair({
+              deviceSn: newTicket.deviceSn,
+              issue: newTicket.issue.trim(),
+              problem_category: newTicket.problem_category,
+              repair_mode: newTicket.repair_mode,
+              customerId: newTicket.customerId || undefined,
+              terminalCustomerId: newTicket.terminalCustomerId || undefined,
+              custom_fields: newTicket.custom_fields,
+          }) as { id: number; ticket_no: string };
           setCreateModalOpen(false);
           loadData();
-          toast.success('创建成功');
+          toast.success(`已创建工单 ${created?.ticket_no ?? ''}`.trim());
       } catch (e: any) {
           toast.error(e?.message || '创建失败');
+      } finally {
+          setCreating(false);
       }
-  };
-
-  const handleStatusUpdate = async (status: string) => {
-      if (!selectedTicket) return;
-      try {
-          // 已完成的工单问题复现：重新打开，原因必填
-          let reason: string | undefined;
-          if (status === '维修中' && selectedTicket.status_name === '已完成') {
-              reason = window.prompt('请填写重新打开的原因（如：问题复现）')?.trim() || undefined;
-              if (!reason) return;
-          }
-          await api.updateRepairStatus(selectedTicket.id, status, status === '维修中' ? 'CurrentUser' : undefined, reason);
-          setProcessModalOpen(false);
-          loadData();
-      } catch (e: any) {
-          toast.error(e?.message || '状态更新失败');
-      }
-  };
-
-  const openProcessModal = (ticket: RepairTicketExtended) => {
-      setSelectedTicket(ticket);
-      setProcessModalOpen(true);
   };
 
   const openDetailModal = (ticket: RepairTicketExtended) => {
       setSelectedTicket(ticket);
       setDetailModalOpen(true);
   };
+
+  // 从「我的待办」跳来：工单列表加载后打开对应工单
+  const [focusId, setFocusId] = useState<number | null>(null);
+  useFocusTarget('repairs', (t) => { if (t.id) setFocusId(t.id); });
+  useEffect(() => {
+    if (!focusId) return;
+    const t = tickets.find((x) => x.id === focusId);
+    if (t) { openDetailModal(t); setFocusId(null); }
+  }, [focusId, tickets]);
 
   const openLogsModal = (ticket: RepairTicketExtended) => {
       setSelectedTicket(ticket);
@@ -289,10 +331,9 @@ export const RepairList: React.FC = () => {
                     className="w-full ew-input pl-10 appearance-none cursor-pointer min-w-[140px]"
                 >
                     <option value="">全部分类</option>
-                    <option value="HARDWARE">硬件故障</option>
-                    <option value="SOFTWARE">软件问题</option>
-                    <option value="HUMAN_DAMAGE">人为损坏</option>
-                    <option value="OTHER">其他</option>
+                    {(allEnums.REPAIR_CATEGORY ?? Object.entries(PROBLEM_CATEGORY_MAP).map(([id, c]) => ({ id, label: c.label }) as EnumItem)).map(item => (
+                        <option key={item.id} value={item.id}>{item.label}</option>
+                    ))}
                 </select>
             </div>
             {/* 动态筛选按钮 - Requirements: 4.2 */}
@@ -437,78 +478,105 @@ export const RepairList: React.FC = () => {
       </div>
 
        {/* Create Ticket Modal */}
-       <Modal isOpen={createModalOpen} onClose={() => setCreateModalOpen(false)} title="新建维修工单">
+       <Modal isOpen={createModalOpen} onClose={() => !creating && setCreateModalOpen(false)} title="新建维修工单">
         <form id="ticketForm" onSubmit={handleCreateTicket} className="space-y-4">
-             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">工单编号 (Auto)</label>
-                <div className="relative">
-                    <input 
-                        type="text" 
-                        value={newTicket.ticket_no}
-                        readOnly
-                        className="w-full ew-input font-mono bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
-                    />
-                     <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>
-                </div>
-            </div>
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">设备序列号 (SN)</label>
-                <input 
-                    required
-                    type="text" 
-                    value={newTicket.deviceSn}
-                    onChange={e => setNewTicket({...newTicket, deviceSn: e.target.value})}
-                    className="ew-input"
-                    placeholder="扫描或输入 SN..."
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                  <span className="text-[var(--ew-error)]">*</span> 设备序列号 (SN)
+                </label>
+                <SerialInput
+                    single
+                    autoFocus
+                    value={snValue}
+                    onChange={(serials) => setNewTicket(prev => ({ ...prev, deviceSn: serials[0] ?? '' }))}
+                    context={{ mode: 'any' }}
+                    onValidityChange={setSnState}
+                    onResolved={onDeviceResolved}
+                    placeholder="扫码枪扫设备二维码，或输入序列号"
                 />
+                <div className="mt-1 text-xs text-[var(--ew-text-muted)]">工单编号保存后自动生成（BX-日期-序号）</div>
             </div>
+
+            {device && (
+                <div className="rounded-lg border px-3 py-2 space-y-1 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
+                    <div className="flex justify-between gap-3"><span className="text-[var(--ew-text-muted)]">销售合同</span><span className="font-mono">{device.sales_contract_no ?? '无（设备未售出，请选择客户与终端客户）'}</span></div>
+                    {(device.customer_name || device.terminal_customer_name) && (
+                        <div className="flex justify-between gap-3"><span className="text-[var(--ew-text-muted)]">客户 / 医院</span><span>{device.customer_name ?? '—'} / {device.terminal_customer_name ?? '—'}（由设备带出，可修改）</span></div>
+                    )}
+                </div>
+            )}
+
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">报修客户</label>
-                <select 
-                    required
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                  {customerRequired && <span className="text-[var(--ew-error)]">* </span>}报修客户
+                </label>
+                <select
                     value={newTicket.customerId}
                     onChange={e => setNewTicket({...newTicket, customerId: Number(e.target.value), terminalCustomerId: 0})}
                     className="ew-input"
                 >
-                    <option value={0} disabled>选择客户...</option>
+                    <option value={0}>{derivedCustomer ? '按设备销售合同带出' : '选择客户...'}</option>
                     {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
             </div>
 
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                  {terminalRequired && <span className="text-[var(--ew-error)]">* </span>}终端客户
+                </label>
                 <select
-                    required
                     value={newTicket.terminalCustomerId}
                     disabled={!newTicket.customerId || terminalCustomersLoading}
                     onChange={e => setNewTicket({ ...newTicket, terminalCustomerId: Number(e.target.value) })}
                     className="ew-input"
                 >
-                    <option value={0} disabled>
-                        {terminalCustomersLoading ? '加载中...' : (newTicket.customerId ? '选择终端客户...' : '请先选择客户')}
+                    <option value={0}>
+                        {terminalCustomersLoading ? '加载中...' : !terminalRequired ? '按设备销售合同带出' : newTicket.customerId ? '选择终端客户...' : '请先选择客户'}
                     </option>
                     {terminalCustomers.map(tc => <option key={tc.id} value={tc.id}>{tc.name}</option>)}
                 </select>
             </div>
+
+            <div>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                  <span className="text-[var(--ew-error)]">*</span> 维修方式
+                </label>
+                <div className="flex flex-wrap gap-4 text-sm">
+                    {(['ONSITE', 'DEPOT'] as RepairMode[]).map(m => (
+                        <label key={m} className="inline-flex items-center gap-1.5">
+                            <input
+                                type="radio"
+                                name="repair_mode"
+                                checked={newTicket.repair_mode === m}
+                                onChange={() => { setModeTouched(true); setNewTicket(prev => ({ ...prev, repair_mode: m })); }}
+                            />
+                            {REPAIR_MODE_LABELS[m]}
+                        </label>
+                    ))}
+                </div>
+                <div className="mt-1 text-xs text-[var(--ew-text-muted)]">
+                    {newTicket.repair_mode === 'ONSITE'
+                        ? '在医院现场处理，不改库存；修好后登记“已恢复”并请院方确认，确认后关闭。'
+                        : '设备取回公司或送厂维修：库存状态改为“维修中”，期间巡查计划暂停（返厂免检）；修好后用“返厂完成”登记去向后关闭。'}
+                </div>
+            </div>
+
             <div>
                 <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
                   <span className="text-[var(--ew-error)]">*</span> 问题分类
                 </label>
-                <select
+                <EnumSelect
+                    typeCode="REPAIR_CATEGORY"
                     required
                     value={newTicket.problem_category}
-                    onChange={e => setNewTicket({ ...newTicket, problem_category: e.target.value as RepairCategory })}
-                    className="ew-input"
-                >
-                    <option value="" disabled>选择问题分类...</option>
-                    <option value="HARDWARE">硬件故障</option>
-                    <option value="SOFTWARE">软件问题</option>
-                    <option value="HUMAN_DAMAGE">人为损坏</option>
-                    <option value="OTHER">其他</option>
-                </select>
+                    onChange={v => setNewTicket(prev => ({ ...prev, problem_category: v as RepairCategory }))}
+                    placeholder="选择问题分类..."
+                />
             </div>
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">故障描述</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                  <span className="text-[var(--ew-error)]">*</span> 故障描述
+                </label>
                 <textarea 
                     required
                     value={newTicket.issue}
@@ -532,6 +600,7 @@ export const RepairList: React.FC = () => {
              <button 
                 type="button" 
                 onClick={() => setCreateModalOpen(false)}
+                disabled={creating}
                 className="ew-btn-outline"
              >
                 取消
@@ -539,59 +608,12 @@ export const RepairList: React.FC = () => {
              <button 
                 type="submit" 
                 form="ticketForm"
+                disabled={creating}
                 className="ew-btn-primary"
              >
-                创建工单
+                {creating ? '提交中...' : '创建工单'}
              </button>
         </div>
-      </Modal>
-
-      {/* Process Ticket Modal (Legacy - kept for backward compatibility) */}
-      <Modal isOpen={processModalOpen} onClose={() => setProcessModalOpen(false)} title="工单详情与处理">
-        {selectedTicket && (
-            <div className="space-y-6">
-                <div className="bg-[var(--ew-surface-low)] p-4 rounded-lg space-y-2 text-sm border border-[var(--ew-outline-soft)]">
-                    <div className="flex justify-between"><span className="text-[var(--ew-text-muted)]">工单号:</span> <span className="font-mono">{selectedTicket.ticket_no}</span></div>
-                    <div className="flex justify-between"><span className="text-[var(--ew-text-muted)]">设备:</span> <span>{selectedTicket.product_name} ({selectedTicket.device_sn})</span></div>
-                    <div className="flex justify-between"><span className="text-[var(--ew-text-muted)]">故障:</span> <span>{selectedTicket.issue_description}</span></div>
-                </div>
-
-                {/* Read-only fields view */}
-                <DynamicFieldRenderer 
-                    entityType="REPAIR"
-                    values={selectedTicket.custom_fields || {}}
-                    onChange={() => {}}
-                    readOnly
-                    record={selectedTicket}
-                    location="DETAIL_BASIC"
-                />
-
-                <div className="grid grid-cols-2 gap-4 pt-4 border-t border-[var(--ew-outline-soft)]">
-                    <button 
-                        onClick={() => handleStatusUpdate('维修中')}
-                        disabled={selectedTicket.status_name === '维修中'}
-                        className={`flex flex-col items-center justify-center p-6 border-2 rounded-xl transition-all
-                            ${selectedTicket.status_name === '维修中' 
-                                ? 'border-[var(--ew-outline-soft)] bg-[var(--ew-tertiary-tint)] text-[var(--ew-tertiary)] cursor-default ring-2 ring-amber-200' 
-                                : 'border-[var(--ew-outline-soft)] hover:border-amber-400 hover:bg-[var(--ew-tertiary-tint)] text-[var(--ew-text-secondary)] hover:text-[var(--ew-tertiary)]'}`}
-                    >
-                        <Wrench size={32} className="mb-2" />
-                        <span className="font-bold">开始维修</span>
-                        <span className="text-xs mt-1 text-center opacity-80">标记为维修中</span>
-                    </button>
-
-                    <button 
-                        onClick={() => handleStatusUpdate('已完成')}
-                        disabled={selectedTicket.status_name === '已完成'}
-                         className="flex flex-col items-center justify-center p-6 border-2 border-[var(--ew-outline-soft)] rounded-xl hover:border-emerald-400 hover:bg-[var(--ew-primary-tint)] text-[var(--ew-text-secondary)] hover:text-[var(--ew-primary)] transition-all"
-                    >
-                        <FileCheck size={32} className="mb-2" />
-                        <span className="font-bold">维修完成</span>
-                        <span className="text-xs mt-1 text-center opacity-80">结束工单并入库</span>
-                    </button>
-                </div>
-            </div>
-        )}
       </Modal>
 
       {/* Repair Detail Modal - 完整维修信息表单 */}

@@ -15,6 +15,8 @@ export const PERMISSIONS: PermissionDef[] = [
   { code: 'system.role.manage', label: '管理角色与权限', group: '系统' },
   { code: 'system.config.manage', label: '管理枚举、自定义字段、系统设置', group: '系统' },
   { code: 'system.log.view', label: '查看操作日志', group: '系统' },
+  // 期初数据导入（WP3）：system. 前缀，内置角色中只有系统管理员具备
+  { code: 'system.data.import', label: '期初数据导入', group: '系统' },
   // 合同流程（S2）
   { code: 'flow.config.manage', label: '配置合同流程与工作日历', group: '合同流程' },
   { code: 'flow.intervene', label: '干预在途合同（换人、跳过、退回）', group: '合同流程' },

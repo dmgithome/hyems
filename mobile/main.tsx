@@ -25,7 +25,7 @@ import { IssueListPage, IssueNewPage, IssuePage } from './pages/Issue';
 import { InspectionPage } from './pages/Inspection';
 import { ConfirmListPage, ConfirmTaskPage } from './pages/Confirm';
 import { InspectPage, PlansPage } from './pages/Plans';
-import { ConfirmSignPage, PublicConfirmPage, type SiteBiz } from './pages/SiteConfirm';
+import { ConfirmBatchPage, ConfirmSignPage, PublicConfirmPage, type SiteBiz } from './pages/SiteConfirm';
 import { AcceptanceListPage, AcceptancePage } from './pages/Acceptance';
 import { PublicSigninPage, TrainingListPage, TrainingPage } from './pages/Training';
 import { SiteIssuesPage } from './pages/SiteIssues';
@@ -78,6 +78,10 @@ function Routes({ route }: { route: Route }) {
     case 'plans': return <PlansPage />;
     case 'inspect': return <React.Fragment key={b}><InspectPage id={Number(b)} /></React.Fragment>;
     case 'confirm-sign': return <React.Fragment key={`${b}-${c}`}><ConfirmSignPage biz={String(b).toUpperCase() as SiteBiz} bizId={Number(c)} /></React.Fragment>;
+    case 'confirm-batch': {
+      const ids = (route.query.get('ids') || '').split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0);
+      return <React.Fragment key={ids.join(',')}><ConfirmBatchPage ids={ids} /></React.Fragment>;
+    }
     case 'acceptances': return <AcceptanceListPage />;
     case 'acceptance': return b ? <React.Fragment key={b}><AcceptancePage id={Number(b)} /></React.Fragment> : <AcceptanceListPage />;
     case 'trainings': return <TrainingListPage />;

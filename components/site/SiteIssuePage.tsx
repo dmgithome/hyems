@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { Plus, Search } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan } from '../../store/useStore';
+import { useFocusTarget } from '../../store/navFocus';
 import { Modal } from '../Modal';
 import { UserPicker } from '../UserPicker';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -33,6 +34,8 @@ export const SiteIssuePage: React.FC = () => {
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const canEdit = useCan(['site.inspect', 'site.manage']);
+  // 从「我的待办」进入：打开该异常（WP6）
+  useFocusTarget('site-issues', (t) => { if (t.id) setOpenId(t.id); });
   const terminals = useTerminals();
   const version = useSiteVersion();
 

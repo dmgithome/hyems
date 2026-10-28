@@ -55,6 +55,8 @@ export function registerSiteRoutes(app: Express, s: SiteServices, afterCommit: (
   app.post('/api/devices/:id/withdraw', (req, res) => handle(res, () => s.profiles.withdraw(id(req.params.id), req.body || {})));
   app.get('/api/system-settings/emergency-plan', (_req, res) => handle(res, () => s.settings.emergencyPlan()));
   app.put('/api/system-settings/emergency-plan', (req, res) => handle(res, () => s.settings.saveEmergencyPlan(num(req.body?.attachment_id))));
+  app.get('/api/system-settings/inspection-confirm-mode', (_req, res) => handle(res, () => s.maintenance.confirmModeSetting()));
+  app.put('/api/system-settings/inspection-confirm-mode', (req, res) => handle(res, () => s.maintenance.saveConfirmModeSetting(req.body?.value)));
 
   // ---------------- 安装验收 ----------------
   app.get('/api/acceptances', (req, res) => handle(res, () => s.acceptance.list({ sales_contract_id: num(req.query.sales_contract_id), terminal_customer_id: num(req.query.terminal_customer_id), status: (req.query.status as string) || null, mine: flag(req.query.mine) })));
@@ -86,12 +88,15 @@ export function registerSiteRoutes(app: Express, s: SiteServices, afterCommit: (
   app.get('/api/maintenance-plans', (req, res) => handle(res, () => s.maintenance.listPlans({ engineer_id: num(req.query.engineer_id), status: (req.query.status as string) || null, terminal_customer_id: num(req.query.terminal_customer_id), kind: (req.query.kind as string) || null, mine: flag(req.query.mine) })));
   app.post('/api/maintenance-plans/generate', (_req, res) => handle(res, () => s.maintenance.generatePlans()));
   app.post('/api/maintenance-plans/special', (req, res) => handle(res, () => s.maintenance.createSpecialPlan(Number(req.body?.device_id), req.body || {})));
+  app.post('/api/maintenance-plans/batch-reassign', (req, res) => handle(res, () => s.maintenance.batchReassign(req.body || {})));
+  app.post('/api/maintenance-plans/batch-adjust', (req, res) => handle(res, () => s.maintenance.batchAdjust(req.body || {})));
   app.post('/api/maintenance-plans/:id/reassign', (req, res) => handle(res, () => s.maintenance.reassignPlan(id(req.params.id), Number(req.body?.to_user_id), req.body?.reason)));
   app.post('/api/maintenance-plans/:id/adjust', (req, res) => handle(res, () => s.maintenance.adjustPlan(id(req.params.id), req.body || {})));
 
   // ---------------- 巡查养护记录 ----------------
   app.get('/api/inspection-records', (req, res) => handle(res, () => s.maintenance.listRecords({ device_id: num(req.query.device_id), terminal_customer_id: num(req.query.terminal_customer_id), kind: (req.query.kind as string) || null, status: (req.query.status as string) || null, mine: flag(req.query.mine), month: (req.query.month as string) || null })));
   app.post('/api/inspection-records/start', (req, res) => handle(res, () => s.maintenance.startRecord(req.body || {})));
+  app.post('/api/inspection-records/batch-complete', (req, res) => handle(res, () => s.maintenance.batchComplete(req.body || {})));
   app.post('/api/inspection-records/not-found', (req, res) => handle(res, () => s.maintenance.notFound(req.body || {})));
   app.get('/api/inspection-records/:id', (req, res) => handle(res, () => s.maintenance.recordView(id(req.params.id))));
   app.get('/api/inspection-records/:id/print', (req, res) => html(res, `巡查养护记录-${req.params.id}`, () => s.maintenance.printRecord(id(req.params.id))));
@@ -103,12 +108,17 @@ export function registerSiteRoutes(app: Express, s: SiteServices, afterCommit: (
   // ---------------- 院方确认 ----------------
   app.get('/api/site-confirmations', (req, res) => handle(res, () => s.confirm.list(String(req.query.biz_type || ''), Number(req.query.biz_id))));
   app.post('/api/site-confirmations', (req, res) => handle(res, () => s.confirm.request(req.body || {})));
+  // 按批确认（WP2）：同一医院的一批巡查养护记录一次签名或一条短信
+  app.post('/api/site-confirmations/batch', (req, res) => handle(res, () => {
+    if (String(req.body?.biz_type ?? 'INSPECTION') !== 'INSPECTION') throw new FlowError(400, '批量确认只支持巡查养护记录');
+    return s.confirm.requestBatch({ ...(req.body || {}), biz_type: 'INSPECTION' });
+  }));
   app.post('/api/site-confirmations/:id/resend', (req, res) => handle(res, () => {
-    s.settings.assertCanHandleConfirmation(id(req.params.id));
+    s.settings.assertCanHandleConfirmation(s.confirm.batchMembers(id(req.params.id)));
     return s.confirm.resend(id(req.params.id));
   }));
   app.post('/api/site-confirmations/:id/close-unconfirmed', (req, res) => handle(res, () => {
-    s.settings.assertCanHandleConfirmation(id(req.params.id));
+    s.settings.assertCanHandleConfirmation(s.confirm.batchMembers(id(req.params.id)));
     return s.confirm.closeUnconfirmed(id(req.params.id), req.body?.note);
   }));
   app.get('/api/public/confirm/:token', (req, res) => handle(res, () => s.confirm.publicView(req.params.token)));

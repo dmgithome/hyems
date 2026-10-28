@@ -6,13 +6,14 @@ import { useCan } from '../../store/useStore';
 import { UserPicker } from '../UserPicker';
 import { TIME_UNIT_LABELS } from '../../shared/domain/contractFlow';
 import { ARRIVAL_CHECK_ITEMS } from '../../shared/domain/inventory';
-import { CONFIRM_BIZ_LABELS, CONFIRM_HANDLER_LABELS, type ConfirmBizType, type ConfirmHandlerType, type ConfirmStepConfig } from '../../shared/domain/confirmFlow';
+import { CONFIRM_BIZ_LABELS, CONFIRM_HANDLER_LABELS, DIRECT_EFFECT_TEXT, confirmStepsOff, type ConfirmBizType, type ConfirmHandlerType, type ConfirmStepConfig } from '../../shared/domain/confirmFlow';
 import type { UserSummary } from '../../types';
 import { PageHeader, UserMultiPicker, errMsg } from './common';
 
 // --------------------------------------------
 // 仓储设置（S5）：到货需验收开关；报废、让步接收、盘点差异的确认环节
 // 每个环节只配：叫什么、谁确认、多久、超时怎么办；另可设“金额达到多少才需要本环节”
+// 可以一个环节都不启用（小公司常用）：单据提交后直接生效，确认记录写“未配置确认环节，直接生效”
 // --------------------------------------------
 
 const BIZ_TYPES: ConfirmBizType[] = ['SCRAP', 'CONCESSION', 'STOCKTAKE'];
@@ -21,6 +22,13 @@ const DEFAULT_HINTS: Record<ConfirmBizType, string> = {
   SCRAP: '默认示例：运维负责人鉴定 → 申请人的直属上级（部门负责人）审批。',
   CONCESSION: '默认示例：发起人的直属上级（部门负责人）审批。',
   STOCKTAKE: '默认示例：复核人的直属上级（部门负责人）审批；差异金额达到 1 万元时加“财务确认”（选好财务人员后启用）。只有选了“调整库存”或“报损”的差异才需要确认。',
+};
+
+/** 全部关闭时提交后的效果 */
+const DIRECT_EFFECT_HINTS: Record<ConfirmBizType, string> = {
+  SCRAP: '报废申请提交后直接报废出库（设备改为“已报废”，数量物料扣减）。',
+  CONCESSION: '让步接收申请提交后，不合格品直接移入所选仓库。',
+  STOCKTAKE: '复核确认后直接生成盘盈 / 盘亏 / 位置调整单，盘点完成（调错了可对调整单冲红）。',
 };
 
 const newStep = (): ConfirmStepConfig => ({
@@ -163,7 +171,13 @@ export const WarehouseSettingsPage: React.FC = () => {
           <div className="text-sm" style={{ color: 'var(--ew-text-muted)' }}>加载中…</div>
         ) : (
           <fieldset disabled={!canEdit} className="space-y-3">
-            {steps.length === 0 && <div className="ew-empty p-6 text-sm">还没有环节，请添加至少一个启用的确认环节</div>}
+            {confirmStepsOff(steps) && (
+              <div className="ew-banner ew-banner-warning text-sm">
+                当前没有启用的确认环节：{DIRECT_EFFECT_HINTS[bizType]}系统照样留下确认记录（“{DIRECT_EFFECT_TEXT}”）和库存单据。
+                适合 1～3 人的小仓库；需要把关时再添加或启用环节。
+              </div>
+            )}
+            {steps.length === 0 && <div className="ew-empty p-6 text-sm">没有确认环节（提交后直接生效）</div>}
             {steps.map((s, i) => (
               <div key={i} className="rounded-xl border p-4 space-y-3" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface)', opacity: s.enabled ? 1 : 0.6 }}>
                 <div className="flex flex-wrap items-center gap-2">
@@ -263,7 +277,14 @@ export const WarehouseSettingsPage: React.FC = () => {
 
         {canEdit ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button className="ew-btn-outline" onClick={() => { setSteps((prev) => [...prev, newStep()]); setDirty(true); }}><Plus size={14} />添加确认环节</button>
+            <div className="flex flex-wrap gap-2">
+              <button className="ew-btn-outline" onClick={() => { setSteps((prev) => [...prev, newStep()]); setDirty(true); }}><Plus size={14} />添加确认环节</button>
+              {!confirmStepsOff(steps) && (
+                <button className="ew-btn-outline" title="停用全部环节，提交后直接生效" onClick={() => { setSteps((prev) => prev.map((s) => ({ ...s, enabled: false }))); setDirty(true); }}>
+                  全部停用（直接生效）
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-3">
               {dirty && <span className="text-xs" style={{ color: 'var(--ew-tertiary)' }}>有未保存的修改</span>}
               <button className="ew-btn-primary" disabled={saving || !configs} onClick={() => void save()}><Save size={15} />{saving ? '保存中…' : '保存确认环节'}</button>

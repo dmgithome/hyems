@@ -390,6 +390,8 @@ export const CompanyList: React.FC = () => {
       setTerminalEditId(null);
       setTerminalForm({ name: '', contact_name: '', contact_phone: '', address: '', notes: '' });
       await loadTerminalCustomers(selectedCompany.id);
+      // 终端客户就是“终端客户”页里的医院，刷新合作伙伴列表
+      loadData();
     } catch (err: any) {
       toast.error(err?.message || '保存终端客户失败');
     }
@@ -403,9 +405,10 @@ export const CompanyList: React.FC = () => {
   const confirmDeleteTerminalCustomer = async () => {
     if (!selectedCompany || !confirmDeleteTerminal) return;
     try {
-      await api.deleteTerminalCustomer(selectedCompany.id, confirmDeleteTerminal.id);
-      toast.success('删除成功');
+      const result = await api.deleteTerminalCustomer(selectedCompany.id, confirmDeleteTerminal.id);
+      toast.success(result?.deleted === false ? '已解除与本客户的关联（该终端客户仍关联其他客户）' : '删除成功');
       await loadTerminalCustomers(selectedCompany.id);
+      loadData();
     } catch (e: any) {
       toast.error(e?.message || '删除失败');
       throw e;
@@ -1198,7 +1201,7 @@ export const CompanyList: React.FC = () => {
         onClose={() => setConfirmDeleteTerminal(null)}
         onConfirm={confirmDeleteTerminalCustomer}
         title="删除终端客户"
-        message={confirmDeleteTerminal ? `确定删除终端客户“${confirmDeleteTerminal.name}”吗？` : '确定删除该终端客户吗？'}
+        message={confirmDeleteTerminal ? `确定从本客户移除终端客户“${confirmDeleteTerminal.name}”吗？若它还关联其他客户，只解除与本客户的关联；否则删除该终端客户。` : '确定删除该终端客户吗？'}
         confirmText="确认删除"
         isDestructive
       />

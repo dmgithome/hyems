@@ -186,6 +186,20 @@ export const salesOutboundSchema = z.object({
   bin_id: z.coerce.number().min(0).optional(),
 }).refine((v) => (v.serial_numbers?.length ?? 0) > 0 || v.quantity != null, { message: '请提供序列号或数量', path: ['serial_numbers'] });
 
+/** 整单入库 / 出库（WP4）：一次提交合同的多行；没有填写序列号或数量的行跳过 */
+export const stockExecBatchLineSchema = z.object({
+  contract_line_id: z.coerce.number().min(1),
+  serial_numbers: z.array(z.string()).optional(),
+  quantity: z.coerce.number().min(0).optional().nullable(),
+  warehouse_id: z.coerce.number().min(1).optional().nullable(),
+  bin_id: z.coerce.number().min(0).optional().nullable(),
+});
+
+export const stockExecBatchSchema = z.object({
+  lines: z.array(stockExecBatchLineSchema).min(1, '请至少填写一行'),
+  remarks: z.string().max(500).optional().nullable(),
+});
+
 export const stockOperationResultSchema = z.object({
   success: z.boolean(),
   count: z.number().optional(),
@@ -318,6 +332,8 @@ export type ContractLineDraftInput = z.infer<typeof contractLineDraftSchema>;
 export type PurchaseInboundInput = z.infer<typeof purchaseInboundSchema>;
 export type SalesOutboundInput = z.infer<typeof salesOutboundSchema>;
 export type StockOperationResult = z.infer<typeof stockOperationResultSchema>;
+export type StockExecBatchLineInput = z.infer<typeof stockExecBatchLineSchema>;
+export type StockExecBatchInput = z.infer<typeof stockExecBatchSchema>;
 
 export type PaymentCreateInput = z.infer<typeof paymentCreateSchema>;
 export type ReceiptCreateInput = z.infer<typeof receiptCreateSchema>;

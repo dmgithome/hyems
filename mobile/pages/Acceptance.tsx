@@ -166,6 +166,9 @@ export function AcceptancePage({ id }: { id: number }) {
         ))}
         {editableTests && (
           <div className="m-actions" style={{ marginTop: 8 }}>
+            {tests.some((t) => t.result !== 'PASS' && t.result !== 'NA') && (
+              <button className="m-btn" disabled={busy} onClick={() => setTests((prev) => prev.map((t) => (t.result === 'NA' ? t : { ...t, result: 'PASS' })))}>测试项全部通过</button>
+            )}
             {dirty && <button className="m-btn" disabled={busy} onClick={() => void act('测试结果已保存', saveTests)}>保存测试结果</button>}
             {['INSTALLING', 'FAILED'].includes(a.status) && (
               <button className="m-btn primary" disabled={busy} onClick={trial}>{a.status === 'FAILED' ? '整改完成，重新进入试运行' : '全部通过，进入试运行'}</button>

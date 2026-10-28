@@ -231,6 +231,8 @@ export class RepairOps extends SiteCore {
     if (input.mode !== 'DEPOT' && input.mode !== 'ONSITE') throw new FlowError(400, '维修方式只能是现场或返厂');
     if (input.mode === (t.repair_mode || 'DEPOT')) throw new FlowError(400, '维修方式未变化');
     if (!input.reason || !String(input.reason).trim()) throw new FlowError(400, '请填写原因');
+    // 已登记恢复的等院方确认关闭；改成返厂后就只能经“返厂完成”关闭，两条路不能混用（WP5）
+    if (t.recovered_at) throw new FlowError(409, '已登记恢复，等待院方确认，不能再改维修方式');
     const d = this.device(t.device_sn);
     this.tx(() => {
       if (input.mode === 'DEPOT') {
@@ -288,7 +290,7 @@ export class RepairOps extends SiteCore {
       }
       this.db.prepare('UPDATE repair_tickets SET depot_destination = ?, recovered_at = COALESCE(recovered_at, ?) WHERE id = ?').run(dest, this.now(), id);
       // 设备已按去向处理，完成时不再“回库”
-      this.deps.repairs.complete(id, { result_notes: notes, problem_category: input.problem_category || t.problem_category || 'HARDWARE' });
+      this.deps.repairs.complete(id, { result_notes: notes, problem_category: input.problem_category || t.problem_category || 'HARDWARE' }, { depot: true });
       this.log(id, 'DEPOT_COMPLETE', `去向：${DEPOT_DESTINATION_LABELS[dest]}；${notes}`);
     });
     return this.view(id);

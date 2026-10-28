@@ -124,6 +124,7 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'GET', path: '/api/stock/summary', permission: ['stock.view', 'sales_contract.view'] },
   { method: 'GET', path: '/api/stock/serials', permission: 'stock.view' },
   { method: 'PUT', path: '/api/products/:id/stock-settings', permission: 'product.edit' },
+  { method: 'POST', path: '/api/stock/bin-moves', permission: 'stock.transfer' },
   { method: 'GET', path: '/api/system-settings/arrival-inspection', permission: 'LOGIN' },
   { method: 'PUT', path: '/api/system-settings/arrival-inspection', permission: 'warehouse.manage' },
   { method: 'GET', path: '/api/inspections', permission: 'stock.inbound' },
@@ -182,6 +183,7 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'POST', path: '/api/stocktakes/:id/submit', permission: 'LOGIN' },
   { method: 'GET', path: '/api/stocktakes/:id/diffs', permission: 'LOGIN' },
   { method: 'PUT', path: '/api/stocktakes/:id/diffs/:diffId', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/stocktakes/:id/diffs/apply-suggestions', permission: 'LOGIN' },
   { method: 'POST', path: '/api/stocktakes/:id/recount', permission: 'LOGIN' },
   { method: 'POST', path: '/api/stocktakes/:id/review-confirm', permission: 'LOGIN' },
   { method: 'POST', path: '/api/stocktakes/:id/withdraw-confirm', permission: 'LOGIN' },
@@ -206,6 +208,8 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'GET', path: '/api/wechat/jssdk-config', permission: 'LOGIN' },
   // 手机端（数据范围在接口内判断）
   { method: 'GET', path: '/api/mobile/home', permission: 'LOGIN' },
+  // 我的待办（WP6）：登录即可；各类待办按权限点与数据范围在 backend/todos.ts 里过滤（与手机首页一致）
+  { method: 'GET', path: '/api/my-todos', permission: 'LOGIN' },
   { method: 'GET', path: '/api/mobile/task-ref/:id', permission: 'LOGIN' },
   { method: 'GET', path: '/api/mobile/contracts/:type/:id/summary', permission: 'LOGIN' },
   { method: 'GET', path: '/api/mobile/stock-tasks', permission: (req) => (String(req.query.direction || '').toUpperCase() === 'OUT' ? 'stock.outbound' : 'stock.inbound') },
@@ -239,6 +243,8 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'POST', path: '/api/devices/:id/withdraw', permission: 'site.manage' },
   { method: 'GET', path: '/api/system-settings/emergency-plan', permission: 'LOGIN' },
   { method: 'PUT', path: '/api/system-settings/emergency-plan', permission: 'site.manage' },
+  { method: 'GET', path: '/api/system-settings/inspection-confirm-mode', permission: 'LOGIN' },
+  { method: 'PUT', path: '/api/system-settings/inspection-confirm-mode', permission: 'site.manage' },
   { method: 'GET', path: '/api/acceptances', permission: 'site.view' },
   { method: 'GET', path: '/api/acceptances/contracts', permission: 'site.acceptance' },
   { method: 'GET', path: '/api/acceptance-tests', permission: 'site.view' },
@@ -260,10 +266,13 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'GET', path: '/api/maintenance-plans', permission: 'site.view' },
   { method: 'POST', path: '/api/maintenance-plans/generate', permission: 'site.manage' },
   { method: 'POST', path: '/api/maintenance-plans/special', permission: ['site.inspect', 'site.manage'] },
+  { method: 'POST', path: '/api/maintenance-plans/batch-reassign', permission: ['site.inspect', 'site.manage'] },
+  { method: 'POST', path: '/api/maintenance-plans/batch-adjust', permission: ['site.inspect', 'site.manage'] },
   { method: 'POST', path: '/api/maintenance-plans/:id/reassign', permission: ['site.inspect', 'site.manage'] },
   { method: 'POST', path: '/api/maintenance-plans/:id/adjust', permission: ['site.inspect', 'site.manage'] },
   { method: 'GET', path: '/api/inspection-records', permission: 'site.view' },
   { method: 'POST', path: '/api/inspection-records/start', permission: 'site.inspect' },
+  { method: 'POST', path: '/api/inspection-records/batch-complete', permission: 'site.inspect' },
   { method: 'POST', path: '/api/inspection-records/not-found', permission: 'site.inspect' },
   { method: 'GET', path: '/api/inspection-records/:id', permission: 'site.view' },
   { method: 'GET', path: '/api/inspection-records/:id/print', permission: 'site.view' },
@@ -273,6 +282,7 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'POST', path: '/api/inspection-records/:id/void', permission: ['site.manage', 'site.inspect'] },
   { method: 'GET', path: '/api/site-confirmations', permission: ['site.view', 'repair.view'] },
   { method: 'POST', path: '/api/site-confirmations', permission: ['site.inspect', 'site.acceptance', 'repair.edit'] },
+  { method: 'POST', path: '/api/site-confirmations/batch', permission: 'site.inspect' },
   { method: 'POST', path: '/api/site-confirmations/:id/resend', permission: ['site.inspect', 'site.acceptance', 'repair.edit'] },
   { method: 'POST', path: '/api/site-confirmations/:id/close-unconfirmed', permission: ['site.inspect', 'site.acceptance', 'repair.edit'] },
   { method: 'GET', path: '/api/public/confirm/:token', permission: 'PUBLIC' },
@@ -367,6 +377,7 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'PUT', path: '/api/purchase-contracts/:id/lines/:lineId', permission: 'purchase_contract.edit' },
   { method: 'DELETE', path: '/api/purchase-contracts/:id/lines/:lineId', permission: 'purchase_contract.edit' },
   { method: 'POST', path: '/api/purchase-contracts/:id/inbound', permission: 'stock.inbound' },
+  { method: 'POST', path: '/api/purchase-contracts/:id/inbound-batch', permission: 'stock.inbound' },
   { method: 'GET', path: '/api/purchase-contracts/:id/payments', permission: 'purchase_contract.view' },
   { method: 'POST', path: '/api/purchase-contracts/:id/payments', permission: 'finance.payment.register' },
 
@@ -382,6 +393,7 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'PUT', path: '/api/sales-contracts/:id/lines/:lineId', permission: 'sales_contract.edit' },
   { method: 'DELETE', path: '/api/sales-contracts/:id/lines/:lineId', permission: 'sales_contract.edit' },
   { method: 'POST', path: '/api/sales-contracts/:id/outbound', permission: 'stock.outbound' },
+  { method: 'POST', path: '/api/sales-contracts/:id/outbound-batch', permission: 'stock.outbound' },
   { method: 'GET', path: '/api/sales-contracts/:id/receipts', permission: 'sales_contract.view' },
   { method: 'POST', path: '/api/sales-contracts/:id/receipts', permission: 'finance.receipt.register' },
 
@@ -397,6 +409,11 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'GET', path: '/api/stock-documents', permission: 'stock.view' },
   { method: 'GET', path: '/api/stock-documents/:id', permission: 'stock.view' },
   { method: 'GET', path: '/api/devices', permission: 'device.view' },
+  // 序列号查询（WP4，只读）：入库、出库、调拨、报废、领用、借出、退货、预留（合同负责人有 device.view）、报修的录入框都会用到
+  {
+    method: 'POST', path: '/api/devices/lookup',
+    permission: ['device.view', 'stock.view', 'stock.inbound', 'stock.outbound', 'stock.transfer', 'stock.issue', 'stock.scrap', 'loan.edit', 'return.edit', 'return.process', 'repair.edit'],
+  },
   { method: 'PUT', path: '/api/devices/:id', permission: 'device.edit' },
   { method: 'GET', path: '/api/device-history/:sn', permission: 'device.view' },
   { method: 'GET', path: '/api/inventory', permission: 'stock.view' },
@@ -445,6 +462,14 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'POST', path: '/api/onetime', permission: 'onetime.edit' },
   { method: 'GET', path: '/api/improvements', permission: 'improvement.view' },
   { method: 'POST', path: '/api/improvements', permission: 'improvement.edit' },
+
+  // 期初数据导入（WP3）
+  { method: 'GET', path: '/api/import/kinds', permission: 'system.data.import' },
+  { method: 'GET', path: '/api/import/batches', permission: 'system.data.import' },
+  { method: 'GET', path: '/api/import/:kind/template', permission: 'system.data.import' },
+  { method: 'POST', path: '/api/import/:kind/parse', permission: 'system.data.import' },
+  { method: 'POST', path: '/api/import/:kind/preview', permission: 'system.data.import' },
+  { method: 'POST', path: '/api/import/:kind/commit', permission: 'system.data.import' },
 
   // 报表与日志
   { method: 'GET', path: '/api/stats', permission: 'report.view' },

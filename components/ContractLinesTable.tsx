@@ -5,9 +5,7 @@ import { Modal } from './Modal';
 import { Plus, Edit, Trash2, Package, Search, ArrowDownToLine, ArrowUpFromLine, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ConfirmDialog } from './ConfirmDialog';
-import { openLabelWindow } from './deviceLabels';
-import { parseSerials, useProducts } from './warehouse/common';
-import { InboundPlaceFields, OutboundDevicePicker, QuantityOutboundFields, useArrivalInspection } from './warehouse/StockExecFields';
+import { ContractExecModal } from './warehouse/ContractExecModal';
 
 interface ContractLinesTableProps {
   contractId: number;
@@ -42,28 +40,10 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
   const [lineSearch, setLineSearch] = useState('');
   const [lineExecFilter, setLineExecFilter] = useState<LineExecutionFilter>('ALL');
 
-  // 执行：采购入库（按明细行）；S5：仓库为主数据，数量物料录入数量
-  const [inboundModalOpen, setInboundModalOpen] = useState(false);
-  const [activeInboundLine, setActiveInboundLine] = useState<PurchaseContractLine | null>(null);
-  const [inboundWarehouseId, setInboundWarehouseId] = useState<number | null>(null);
-  const [inboundBinId, setInboundBinId] = useState<number | null>(null);
-  const [inboundSerialInput, setInboundSerialInput] = useState('');
-  const [inboundQuantity, setInboundQuantity] = useState('');
-  const inspectionOn = useArrivalInspection();
+  // 执行：整单入库 / 出库（WP4）——从某一行发起时预选本合同并突出该行，其余未完成的行可一并填写
+  const [execOpen, setExecOpen] = useState(false);
+  const [execLineId, setExecLineId] = useState<number | null>(null);
 
-  // 执行：销售出库（按明细行）
-  const [outboundModalOpen, setOutboundModalOpen] = useState(false);
-  const [activeOutboundLine, setActiveOutboundLine] = useState<SalesContractLine | null>(null);
-  const [selectedSerials, setSelectedSerials] = useState<string[]>([]);
-  const [outboundWarehouseId, setOutboundWarehouseId] = useState<number | null>(null);
-  const [outboundBinId, setOutboundBinId] = useState<number | null>(null);
-  const [outboundQuantity, setOutboundQuantity] = useState('');
-
-  // 物料管理方式（序列号 / 数量）
-  const productList = useProducts();
-  const productOf = (productId: number) => productList.find((p) => p.id === productId);
-  const isQuantityLine = (line: { product_model_id: number }) => productOf(line.product_model_id)?.track_mode === 'QUANTITY';
-  const unitOf = (line: { product_model_id: number }) => (isQuantityLine(line) ? productOf(line.product_model_id)?.unit || '' : '台');
   const isSourceEditFrozen = auditStatus === 'APPROVED' || auditStatus === 'VOID';
   const sourceEditHint = auditStatus === 'APPROVED'
     ? '当前合同已审核通过，请先点击“变更”后再维护合同原始明细。'
@@ -206,162 +186,13 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
     });
   }, [lines, lineSearch, lineExecFilter]);
 
-  // 采购入库：从合同明细行发起，只补 SN/仓位
-  const openInbound = (line: PurchaseContractLine) => {
-    setActiveInboundLine(line);
-    setInboundBinId(null);
-    setInboundSerialInput('');
-    setInboundQuantity(String(getRemainingQuantity(line)));
-    setInboundModalOpen(true);
+  // 采购入库 / 销售出库：打开整单弹窗并突出该行
+  const openExec = (lineId: number | null) => {
+    setExecLineId(lineId);
+    setExecOpen(true);
   };
-
-  const parseSerialInput = (raw: string): string[] => {
-    return raw
-      .split(/\r?\n/)
-      .flatMap(l => l.split(/[,\s]+/))
-      .map(sn => sn.trim())
-      .filter(Boolean);
-  };
-
-  const handleInboundSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeInboundLine) return;
-    if (!inboundWarehouseId) {
-      toast.error('请选择入库仓库');
-      return;
-    }
-    const remaining = getRemainingQuantity(activeInboundLine);
-    const byQuantity = isQuantityLine(activeInboundLine);
-    const place = { warehouse_id: inboundWarehouseId, ...(inboundBinId ? { bin_id: inboundBinId } : {}) };
-
-    let unique: string[] = [];
-    let qty = 0;
-    if (byQuantity) {
-      qty = Number(inboundQuantity);
-      if (!(qty > 0)) {
-        toast.error('请填写入库数量');
-        return;
-      }
-      if (qty > remaining) {
-        toast.error(`入库数量超过剩余数量（剩余 ${remaining}）`);
-        return;
-      }
-    } else {
-      const sns = parseSerialInput(inboundSerialInput);
-      if (sns.length === 0) {
-        toast.error('请至少输入一个设备 SN');
-        return;
-      }
-      unique = Array.from(new Set(sns));
-      if (unique.length !== sns.length) {
-        toast.error('SN 列表中存在重复值，请检查');
-        return;
-      }
-      if (unique.length > remaining) {
-        toast.error(`入库数量超过剩余数量（剩余 ${remaining} 台）`);
-        return;
-      }
-    }
-
-    try {
-      const res = await api.purchaseContractInbound(contractId, {
-        contract_line_id: activeInboundLine.id,
-        ...place,
-        ...(byQuantity ? { quantity: qty } : { serial_numbers: unique }),
-      });
-      const text = byQuantity ? `入库成功：${qty}${unitOf(activeInboundLine)}` : `入库成功：${unique.length} 台`;
-      const description = res?.inspection ? '已进入待检区，验收后才能出库' : undefined;
-      if (byQuantity) toast.success(text, { description });
-      else {
-        toast.success(text, {
-          description,
-          duration: 10000,
-          action: {
-            label: '打印本批标签',
-            onClick: () => {
-              api.printDeviceLabels({ serial_numbers: unique })
-                .then((r) => openLabelWindow(r.html))
-                .catch((e: any) => toast.error(e?.message || '生成标签失败'));
-            },
-          },
-        });
-      }
-      setInboundModalOpen(false);
-      setActiveInboundLine(null);
-      onRefresh();
-    } catch (err: any) {
-      toast.error(err?.message || '入库失败');
-    }
-  };
-
-  // 销售出库：从合同明细行发起，只选择 SN（按型号自动过滤）
-  const openOutbound = (line: SalesContractLine) => {
-    setActiveOutboundLine(line);
-    setSelectedSerials([]);
-    setOutboundWarehouseId(null);
-    setOutboundBinId(null);
-    setOutboundQuantity(String(getRemainingQuantity(line)));
-    setOutboundModalOpen(true);
-  };
-
-  const handleOutboundSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeOutboundLine) return;
-    const remaining = getRemainingQuantity(activeOutboundLine);
-
-    if (isQuantityLine(activeOutboundLine)) {
-      const qty = Number(outboundQuantity);
-      if (!outboundWarehouseId) {
-        toast.error('请选择出库仓库');
-        return;
-      }
-      if (!(qty > 0)) {
-        toast.error('请填写出库数量');
-        return;
-      }
-      if (qty > remaining) {
-        toast.error(`出库数量超过剩余数量（剩余 ${remaining}）`);
-        return;
-      }
-      try {
-        await api.salesContractOutbound(contractId, {
-          contract_line_id: activeOutboundLine.id,
-          quantity: qty,
-          warehouse_id: outboundWarehouseId,
-          ...(outboundBinId ? { bin_id: outboundBinId } : {}),
-        });
-        toast.success(`出库成功：${qty}${unitOf(activeOutboundLine)}`);
-        setOutboundModalOpen(false);
-        setActiveOutboundLine(null);
-        onRefresh();
-      } catch (err: any) {
-        toast.error(err?.message || '出库失败');
-      }
-      return;
-    }
-
-    if (selectedSerials.length === 0) {
-      toast.error('请至少选择一个要出库的设备');
-      return;
-    }
-    if (selectedSerials.length > remaining) {
-      toast.error(`出库数量超过剩余数量（剩余 ${remaining} 台）`);
-      return;
-    }
-
-    try {
-      await api.salesContractOutbound(contractId, {
-        contract_line_id: activeOutboundLine.id,
-        serial_numbers: selectedSerials,
-      });
-      toast.success(`出库成功：${selectedSerials.length} 台`);
-      setOutboundModalOpen(false);
-      setActiveOutboundLine(null);
-      onRefresh();
-    } catch (err: any) {
-      toast.error(err?.message || '出库失败');
-    }
-  };
+  const openInbound = (line: PurchaseContractLine) => openExec(line.id);
+  const openOutbound = (line: SalesContractLine) => openExec(line.id);
 
   // 计算总计
   const totalPlanned = filteredLines.reduce((sum, line) => sum + line.quantity, 0);
@@ -398,14 +229,22 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
             </select>
           </div>
         </div>
-        <button
-          onClick={openCreate}
-          disabled={isSourceEditFrozen}
-          className="flex items-center gap-2 px-3 py-1.5 text-sm bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--ew-surface-highest)]"
-        >
-          <Plus size={16} />
-          添加明细
-        </button>
+        <div className="flex items-center gap-2">
+          {auditStatus === 'APPROVED' && lines.some((l) => getRemainingQuantity(l) > 0) && (
+            <button type="button" onClick={() => openExec(null)} className="ew-btn-outline ew-btn-sm">
+              {type === 'purchase' ? <ArrowDownToLine size={14} /> : <ArrowUpFromLine size={14} />}
+              {type === 'purchase' ? '整单入库' : '整单出库'}
+            </button>
+          )}
+          <button
+            onClick={openCreate}
+            disabled={isSourceEditFrozen}
+            className="flex items-center gap-2 px-3 py-1.5 text-sm bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--ew-surface-highest)]"
+          >
+            <Plus size={16} />
+            添加明细
+          </button>
+        </div>
       </div>
 
       {isSourceEditFrozen && (
@@ -647,136 +486,15 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
         </form>
       </Modal>
 
-      {/* 采购入库（按明细行） */}
-      <Modal
-        isOpen={inboundModalOpen && type === 'purchase'}
-        onClose={() => { setInboundModalOpen(false); setActiveInboundLine(null); }}
-        title="采购入库"
-      >
-        {activeInboundLine && (
-          <>
-            <form id="inboundLineForm" onSubmit={handleInboundSubmit} className="space-y-4">
-              <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
-                <div>产品：<span className="font-medium">{activeInboundLine.product_name}</span>{isQuantityLine(activeInboundLine) && <span className="ew-pill ew-pill-neutral ml-2">按数量管理</span>}</div>
-                <div>
-                  计划 {activeInboundLine.quantity}{unitOf(activeInboundLine)} · 已入库 {(activeInboundLine.delivered_quantity || 0)}{unitOf(activeInboundLine)} · 剩余 {getRemainingQuantity(activeInboundLine)}{unitOf(activeInboundLine)}
-                </div>
-              </div>
-
-              <InboundPlaceFields
-                warehouseId={inboundWarehouseId}
-                binId={inboundBinId}
-                onWarehouseChange={setInboundWarehouseId}
-                onBinChange={setInboundBinId}
-                inspectionOn={inspectionOn}
-              />
-
-              {isQuantityLine(activeInboundLine) ? (
-                <label className="ew-field">
-                  <span>入库数量{unitOf(activeInboundLine) ? `（${unitOf(activeInboundLine)}）` : ''} <span className="text-[var(--ew-error)]">*</span></span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="any"
-                    max={getRemainingQuantity(activeInboundLine)}
-                    value={inboundQuantity}
-                    onChange={(e) => setInboundQuantity(e.target.value)}
-                    className="ew-input"
-                  />
-                </label>
-              ) : (
-                <div>
-                  <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">设备 SN 列表</label>
-                  <textarea
-                    rows={6}
-                    value={inboundSerialInput}
-                    onChange={(e) => setInboundSerialInput(e.target.value)}
-                    className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)] resize-y"
-                    placeholder="一行一个 SN，或用空格/逗号分隔。示例：&#10;SN-001&#10;SN-002&#10;SN-003"
-                  />
-                  <p className="mt-1 text-xs text-[var(--ew-text-muted)]">
-                    本次入库 {parseSerials(inboundSerialInput).length} 台；系统会校验不超过明细剩余数量。
-                  </p>
-                </div>
-              )}
-            </form>
-            <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => { setInboundModalOpen(false); setActiveInboundLine(null); }}
-                className="ew-btn-outline"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                form="inboundLineForm"
-                className="px-4 py-2 bg-[var(--ew-primary)] text-[var(--ew-on-primary)] rounded-lg text-sm hover:brightness-110"
-              >
-                确认入库
-              </button>
-            </div>
-          </>
-        )}
-      </Modal>
-
-      {/* 销售出库（按明细行） */}
-      <Modal
-        isOpen={outboundModalOpen && type === 'sales'}
-        onClose={() => { setOutboundModalOpen(false); setActiveOutboundLine(null); }}
-        title="销售出库"
-      >
-        {activeOutboundLine && (
-          <>
-            <form id="outboundLineForm" onSubmit={handleOutboundSubmit} className="space-y-4">
-              <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
-                <div>产品：<span className="font-medium">{activeOutboundLine.product_name}</span>{isQuantityLine(activeOutboundLine) && <span className="ew-pill ew-pill-neutral ml-2">按数量管理</span>}</div>
-                <div>
-                  计划 {activeOutboundLine.quantity}{unitOf(activeOutboundLine)} · 已出库 {(activeOutboundLine.shipped_quantity || 0)}{unitOf(activeOutboundLine)} · 剩余 {getRemainingQuantity(activeOutboundLine)}{unitOf(activeOutboundLine)}
-                </div>
-              </div>
-
-              {isQuantityLine(activeOutboundLine) ? (
-                <QuantityOutboundFields
-                  productId={activeOutboundLine.product_model_id}
-                  unit={productOf(activeOutboundLine.product_model_id)?.unit}
-                  remaining={getRemainingQuantity(activeOutboundLine)}
-                  warehouseId={outboundWarehouseId}
-                  binId={outboundBinId}
-                  quantity={outboundQuantity}
-                  onWarehouseChange={setOutboundWarehouseId}
-                  onBinChange={setOutboundBinId}
-                  onQuantityChange={setOutboundQuantity}
-                />
-              ) : (
-                <OutboundDevicePicker
-                  productId={activeOutboundLine.product_model_id}
-                  contractId={contractId}
-                  remaining={getRemainingQuantity(activeOutboundLine)}
-                  selected={selectedSerials}
-                  onChange={setSelectedSerials}
-                />
-              )}
-            </form>
-            <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => { setOutboundModalOpen(false); setActiveOutboundLine(null); }}
-                className="ew-btn-outline"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                form="outboundLineForm"
-                className="px-4 py-2 bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg text-sm hover:brightness-110"
-              >
-                确认出库
-              </button>
-            </div>
-          </>
-        )}
-      </Modal>
+      {/* 采购入库 / 销售出库（整单，突出发起的行） */}
+      <ContractExecModal
+        direction={type === 'purchase' ? 'IN' : 'OUT'}
+        open={execOpen}
+        onClose={() => setExecOpen(false)}
+        contractId={contractId}
+        focusLineId={execLineId}
+        onDone={onRefresh}
+      />
       <ConfirmDialog
         isOpen={confirmDeleteLineId !== null}
         onClose={() => setConfirmDeleteLineId(null)}

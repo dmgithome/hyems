@@ -5,7 +5,7 @@ import { api } from '../../services/api';
 import { useCan } from '../../store/useStore';
 import { CHECK_KIND_LABELS, DEVICE_CATEGORY_LABELS, type CheckKind, type DeviceCategory, type ExamItem, type ResultType } from '../../shared/domain/siteOps';
 import { DEFAULT_SLA, REPAIR_LEVEL_LABELS, type RepairLevel, type SlaConfig } from '../../shared/domain/repairSla';
-import type { AnnualPlanView, CheckItem, CheckItemInput, EmergencyPlanSetting, PlanRule, RepairLevelRule } from '../../types';
+import type { AnnualPlanView, CheckItem, CheckItemInput, EmergencyPlanSetting, InspectionConfirmModeSetting, PlanRule, RepairLevelRule } from '../../types';
 import {
   AttachmentLink, Dialog, EmptyRow, errMsg, Field, FilterChips, FREQUENCY_TEXT, fmtTime, PageHeader, Pill, UploadButton, useSiteVersion,
 } from './common';
@@ -39,7 +39,7 @@ export const SiteSettingsPage: React.FC = () => {
           onChange={setTab}
           options={[
             { value: 'ITEMS', label: '检查项' },
-            { value: 'RULES', label: '计划规则与年度计划' },
+            { value: 'RULES', label: '计划规则、院方确认与年度计划' },
             { value: 'ACCEPTANCE', label: '验收测试项' },
             { value: 'REPAIR', label: '维修时限与分级' },
             { value: 'EXAM', label: '考核评分项' },
@@ -239,6 +239,54 @@ const toInput = (it: CheckItem): CheckItemInput => ({
 // 计划规则 + 年度运维计划
 // --------------------------------------------
 
+/** 巡查养护是否需要院方确认（WP2）：需要时同一医院一批记录一次签名或一条短信；不需要时提交即完成。维修、验收的院方确认不受影响 */
+const InspectionConfirmModeCard: React.FC<{ canManage: boolean }> = ({ canManage }) => {
+  const [setting, setSetting] = useState<InspectionConfirmModeSetting | null>(null);
+  const [value, setValue] = useState<'BATCH' | 'NONE'>('BATCH');
+  const [busy, setBusy] = useState(false);
+  const version = useSiteVersion();
+  useEffect(() => {
+    let cancelled = false;
+    api.getInspectionConfirmMode()
+      .then((s) => { if (!cancelled) { setSetting(s); setValue(s.value); } })
+      .catch((e) => toast.error(errMsg(e, '加载院方确认设置失败')));
+    return () => { cancelled = true; };
+  }, [version]);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const s = await api.saveInspectionConfirmMode(value);
+      setSetting(s);
+      toast.success('已保存，之后提交的巡查养护记录按新设置处理');
+    } catch (e) {
+      toast.error(errMsg(e, '保存失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!setting) return null;
+  return (
+    <div className="ew-card space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="ew-section-title">巡查养护院方确认</h3>
+        {canManage && <button type="button" className="ew-btn-primary ew-btn-sm" disabled={busy || value === setting.value} onClick={() => void save()}><Save size={14} />保存</button>}
+      </div>
+      <div className="flex flex-col gap-2 text-sm">
+        {(Object.keys(setting.options) as Array<'BATCH' | 'NONE'>).map((k) => (
+          <label key={k} className="inline-flex items-center gap-2">
+            <input type="radio" disabled={!canManage} checked={value === k} onChange={() => setValue(k)} />{setting.options[k]}
+          </label>
+        ))}
+      </div>
+      <div className="ew-hint">
+        不需要院方确认时，记录提交即为“院方已确认”并注明“按设置无需院方确认”，考核看板第 36 项、月报“记录完整率”按已确认计。
+        只影响之后提交的记录；已在等待确认的记录照常确认。维修工单、安装验收的院方确认不受影响。
+        {setting.updated_at ? ` 最近修改：${setting.updated_by_name ?? ''} ${fmtTime(setting.updated_at)}` : ''}
+      </div>
+    </div>
+  );
+};
+
 const PlanRulesPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
   const [rules, setRules] = useState<PlanRule[]>([]);
   const [loading, setLoading] = useState(true);
@@ -309,6 +357,7 @@ const PlanRulesPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
 
   return (
     <div className="space-y-4">
+      <InspectionConfirmModeCard canManage={canManage} />
       <div className="ew-card space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="ew-section-title">计划规则</h3>

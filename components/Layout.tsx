@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BellRing, CalendarDays, ChevronsUpDown, LogOut, Moon, PanelLeft, Route, Settings, ShieldCheck, Smartphone, Sun, UserCog, Workflow } from 'lucide-react';
-import { ArrowLeftRight, ClipboardCheck, ClipboardList, ListChecks, PackageMinus, ScanSearch, Settings2, Trash2, Warehouse } from 'lucide-react';
+import { ArrowLeftRight, ClipboardCheck, ClipboardList, Inbox, ListChecks, PackageMinus, ScanSearch, Settings2, Trash2, Warehouse } from 'lucide-react';
 import { BadgeCheck, BarChart3, Building2, CalendarCheck, FileSearch, GraduationCap, LayoutGrid, Send, SlidersHorizontal, TriangleAlert } from 'lucide-react';
 import { api } from '../services/api';
 import { useStore } from '../store/useStore';
@@ -33,6 +33,7 @@ import {
   ShoppingBag,
   Lightbulb,
   Sliders,
+  FileSpreadsheet,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -50,6 +51,8 @@ interface NavItem {
   id: string;
   /** 具备其中任一权限点才显示菜单；空数组表示登录即可 */
   perm: string | string[];
+  /** 按系统设置显示：设置关闭时菜单里不显示（页面仍可从待办等入口进入） */
+  setting?: 'arrival_inspection';
 }
 
 interface NavSection {
@@ -57,50 +60,41 @@ interface NavSection {
   items: NavItem[];
 }
 
+// 菜单按业务顺序（WP6）：工作台 → 合同 → 库存 → 现场运维 → 报表 → 基础数据 → 系统设置。
+// id 与权限点不变；调整分组时只改这里。
 export const NAV_SECTIONS: NavSection[] = [
   {
-    title: '核心业务',
+    title: '工作台',
     items: [
+      { icon: Inbox, label: '我的待办', id: 'my-todos', perm: [] },
       { icon: LayoutDashboard, label: '仪表盘', id: 'dashboard', perm: 'report.view' },
-      { icon: Package, label: '库存总览', id: 'inventory', perm: 'stock.view' },
-      { icon: ArrowDownToLine, label: '采购入库', id: 'purchase-inbounds', perm: 'stock.view' },
-      { icon: ArrowUpFromLine, label: '销售出库', id: 'sales-outbounds', perm: 'stock.view' },
-      { icon: Monitor, label: '设备台账', id: 'devices', perm: 'device.view' },
-      { icon: Truck, label: '库存流水', id: 'movements', perm: 'stock.view' },
-    ],
-  },
-  {
-    title: '仓储作业',
-    items: [
-      { icon: Warehouse, label: '仓库与库位', id: 'warehouses', perm: ['warehouse.manage', 'stock.view'] },
-      { icon: ClipboardCheck, label: '到货验收', id: 'inspections', perm: 'stock.inbound' },
-      { icon: ArrowLeftRight, label: '调拨', id: 'transfers', perm: ['stock.transfer', 'stock.view'] },
-      { icon: PackageMinus, label: '领用', id: 'material-issues', perm: ['stock.issue', 'stock.view'] },
-      { icon: Trash2, label: '报废', id: 'scraps', perm: ['stock.scrap', 'stock.view'] },
-      { icon: ClipboardList, label: '盘点', id: 'stocktakes', perm: ['stock.stocktake.manage', 'stock.view'] },
-      { icon: ListChecks, label: '我的确认', id: 'my-confirms', perm: [] },
-      { icon: ScanSearch, label: '在用设备核对', id: 'asset-checks', perm: 'device.view' },
-      { icon: Settings2, label: '仓储设置', id: 'warehouse-settings', perm: ['warehouse.manage', 'flow.config.manage'] },
-    ],
-  },
-  {
-    title: '商务管理',
-    items: [
       { icon: Route, label: '合同跟踪', id: 'contract-tracking', perm: [] },
+    ],
+  },
+  {
+    title: '合同',
+    items: [
       { icon: FileText, label: '采购合同', id: 'purchase-contracts', perm: 'purchase_contract.view' },
       { icon: FileText, label: '销售合同', id: 'sales-contracts', perm: 'sales_contract.view' },
-      { icon: Users, label: '合作伙伴', id: 'partners', perm: 'partner.view' },
+      { icon: FileText, label: '出借合同', id: 'loan-contracts', perm: 'loan_contract.view' },
       { icon: ShoppingBag, label: '一次性采购', id: 'onetime', perm: 'onetime.view' },
     ],
   },
   {
-    title: '售后与服务',
+    title: '库存',
     items: [
-      { icon: Wrench, label: '维修工单', id: 'repairs', perm: 'repair.view' },
-      { icon: RefreshCcw, label: '退货管理 (RMA)', id: 'returns', perm: 'return.view' },
-      { icon: FileText, label: '出借合同', id: 'loan-contracts', perm: 'loan_contract.view' },
-      { icon: Briefcase, label: '借出管理 (Loan)', id: 'loans', perm: 'loan.view' },
-      { icon: Lightbulb, label: '产品优化建议', id: 'improvements', perm: 'improvement.view' },
+      { icon: Package, label: '库存总览', id: 'inventory', perm: 'stock.view' },
+      { icon: Monitor, label: '设备台账', id: 'devices', perm: 'device.view' },
+      { icon: ArrowDownToLine, label: '采购入库', id: 'purchase-inbounds', perm: 'stock.view' },
+      { icon: ArrowUpFromLine, label: '销售出库', id: 'sales-outbounds', perm: 'stock.view' },
+      { icon: Briefcase, label: '借出管理', id: 'loans', perm: 'loan.view' },
+      { icon: RefreshCcw, label: '退货管理', id: 'returns', perm: 'return.view' },
+      { icon: ClipboardCheck, label: '到货验收', id: 'inspections', perm: 'stock.inbound', setting: 'arrival_inspection' },
+      { icon: ArrowLeftRight, label: '调拨', id: 'transfers', perm: ['stock.transfer', 'stock.view'] },
+      { icon: PackageMinus, label: '领用', id: 'material-issues', perm: ['stock.issue', 'stock.view'] },
+      { icon: Trash2, label: '报废', id: 'scraps', perm: ['stock.scrap', 'stock.view'] },
+      { icon: ClipboardList, label: '盘点', id: 'stocktakes', perm: ['stock.stocktake.manage', 'stock.view'] },
+      { icon: Truck, label: '库存流水', id: 'movements', perm: 'stock.view' },
     ],
   },
   {
@@ -110,35 +104,51 @@ export const NAV_SECTIONS: NavSection[] = [
       { icon: Building2, label: '运维档案', id: 'site-profiles', perm: ['site.view', 'site.manage'] },
       { icon: BadgeCheck, label: '安装验收', id: 'acceptances', perm: ['site.view', 'site.acceptance'] },
       { icon: CalendarCheck, label: '巡查养护', id: 'maintenance', perm: ['site.view', 'site.inspect'] },
-      { icon: TriangleAlert, label: '异常跟踪', id: 'site-issues', perm: ['site.view', 'site.inspect'] },
+      { icon: Wrench, label: '维修工单', id: 'repairs', perm: 'repair.view' },
       { icon: Send, label: '送修单', id: 'repair-outs', perm: 'repair.view' },
+      { icon: TriangleAlert, label: '异常跟踪', id: 'site-issues', perm: ['site.view', 'site.inspect'] },
       { icon: GraduationCap, label: '培训考核', id: 'trainings', perm: ['site.view', 'site.training'] },
       { icon: FileSearch, label: 'SPD 核查', id: 'spd-checks', perm: 'site.view' },
+      { icon: ScanSearch, label: '在用设备核对', id: 'asset-checks', perm: 'device.view' },
+      { icon: Lightbulb, label: '产品优化建议', id: 'improvements', perm: 'improvement.view' },
+    ],
+  },
+  {
+    title: '报表',
+    items: [
       { icon: LayoutGrid, label: '考核看板', id: 'assessment', perm: 'report.view' },
       { icon: BarChart3, label: '运维月报', id: 'monthly-reports', perm: 'report.view' },
-      { icon: SlidersHorizontal, label: '检查项与计划规则', id: 'site-settings', perm: ['site.view', 'site.manage'] },
     ],
   },
   {
     title: '基础数据',
     items: [
       { icon: List, label: '物料字典', id: 'products', perm: 'product.view' },
+      { icon: Users, label: '合作伙伴', id: 'partners', perm: 'partner.view' },
+      { icon: Warehouse, label: '仓库与库位', id: 'warehouses', perm: ['warehouse.manage', 'stock.view'] },
+      { icon: FileSpreadsheet, label: '期初数据导入', id: 'opening-import', perm: 'system.data.import' },
       { icon: Database, label: '通用枚举字典', id: 'enums', perm: 'system.config.manage' },
     ],
   },
   {
-    title: '系统管理',
+    title: '系统设置',
     items: [
       { icon: UserCog, label: '用户与部门', id: 'users', perm: 'system.user.manage' },
       { icon: ShieldCheck, label: '角色与权限', id: 'roles', perm: 'system.role.manage' },
       { icon: Workflow, label: '合同流程配置', id: 'flow-config', perm: 'flow.config.manage' },
       { icon: CalendarDays, label: '工作日历', id: 'work-calendar', perm: ['system.config.manage', 'flow.config.manage'] },
       { icon: BellRing, label: '提醒规则', id: 'reminder-rules', perm: 'system.config.manage' },
+      { icon: SlidersHorizontal, label: '检查项与计划规则', id: 'site-settings', perm: ['site.view', 'site.manage'] },
+      { icon: Settings2, label: '仓储设置', id: 'warehouse-settings', perm: ['warehouse.manage', 'flow.config.manage'] },
+      { icon: Sliders, label: '业务字段配置', id: 'custom_fields', perm: 'system.config.manage' },
     ],
   },
 ];
 
-const CUSTOM_FIELDS_ITEM: NavItem = { icon: Sliders, label: '业务字段配置', id: 'custom_fields', perm: 'system.config.manage' };
+/** 不在菜单里、但可以从其他页面进入的页面（我的确认的待办已并入「我的待办」） */
+const HIDDEN_ITEMS: Array<NavItem & { section: string }> = [
+  { icon: ListChecks, label: '我的确认', id: 'my-confirms', perm: [], section: '工作台' },
+];
 
 const navAllowed = (item: NavItem, permissions: ReadonlySet<string>) => {
   const perms = Array.isArray(item.perm) ? item.perm : [item.perm];
@@ -147,7 +157,7 @@ const navAllowed = (item: NavItem, permissions: ReadonlySet<string>) => {
 
 /** 当前用户可进入的页面（菜单按权限过滤，后端仍会校验） */
 export const allowedTabs = (permissions: ReadonlySet<string>): string[] =>
-  [...NAV_SECTIONS.flatMap((s) => s.items), CUSTOM_FIELDS_ITEM].filter((i) => navAllowed(i, permissions)).map((i) => i.id);
+  [...NAV_SECTIONS.flatMap((s) => s.items), ...HIDDEN_ITEMS].filter((i) => navAllowed(i, permissions)).map((i) => i.id);
 
 const SIDEBAR_STORAGE_KEY = 'ew-sidebar';
 
@@ -201,11 +211,23 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
     document.querySelector('aside nav [data-active="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [activeTab, collapsed]);
 
+  // 按系统设置显示的菜单（到货验收默认关闭）；读不到时按关闭处理
+  const [settings, setSettings] = useState<Record<NonNullable<NavItem['setting']>, boolean>>({ arrival_inspection: false });
+  const warehouseVersion = useStore((s) => s.refreshVersions.warehouse);
+  useEffect(() => {
+    if (!currentUser) return;
+    let cancelled = false;
+    api.getArrivalInspectionSetting()
+      .then((r) => { if (!cancelled) setSettings((prev) => ({ ...prev, arrival_inspection: Boolean(r.enabled) })); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [currentUser?.id, warehouseVersion]);
+
   const sidebarSections = useMemo(
     () => NAV_SECTIONS
-      .map((section) => ({ ...section, items: section.items.filter((item) => navAllowed(item, permissions)) }))
+      .map((section) => ({ ...section, items: section.items.filter((item) => navAllowed(item, permissions) && (!item.setting || settings[item.setting])) }))
       .filter((section) => section.items.length > 0),
-    [permissions]
+    [permissions, settings]
   );
 
   const current = useMemo(() => {
@@ -213,7 +235,8 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
       const item = section.items.find((i) => i.id === activeTab);
       if (item) return { section: section.title, label: item.label };
     }
-    return activeTab === CUSTOM_FIELDS_ITEM.id ? { section: '系统管理', label: CUSTOM_FIELDS_ITEM.label } : null;
+    const hidden = HIDDEN_ITEMS.find((i) => i.id === activeTab);
+    return hidden ? { section: hidden.section, label: hidden.label } : null;
   }, [activeTab]);
 
   const logout = async () => {
@@ -268,11 +291,6 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
             </div>
           </div>
         ))}
-        {navAllowed(CUSTOM_FIELDS_ITEM, permissions) && (
-          <div className="mt-4 border-t border-sidebar-border/60 pt-3">
-            <SidebarItem item={CUSTOM_FIELDS_ITEM} active={activeTab === CUSTOM_FIELDS_ITEM.id} collapsed={narrow} onClick={handleTabChange} />
-          </div>
-        )}
       </nav>
 
       <div className={cn('shrink-0 border-t border-sidebar-border/60', narrow ? 'p-2' : 'p-3')}>

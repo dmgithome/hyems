@@ -275,6 +275,13 @@ export interface Device {
   warehouse_id?: number | null;
   bin_id?: number | null;
   inbound_at?: string | null;
+  // WP4：设备列表随行带出（设备选择用）
+  warehouse_name?: string | null;
+  warehouse_type?: string | null;
+  warehouse_counts_available?: boolean;
+  bin_code?: string | null;
+  reserved_for?: number | null;
+  reserved_contract_no?: string | null;
 
   // S6：运行状态（独立于库存状态）、安装位置、投用日期
   operation_status?: OperationStatus | null;
@@ -375,6 +382,8 @@ export interface RepairTicket {
   status_name?: string;
   created_at: string;
   technician?: string;
+  /** S6：现场维修 / 返厂维修（返厂只能经“返厂完成”关闭，WP5） */
+  repair_mode?: 'ONSITE' | 'DEPOT' | null;
   
   // Dynamic Fields
   custom_fields?: Record<string, any>;
@@ -2051,14 +2060,18 @@ export function isLoanOverdue(
     return false;
   }
   
-  const today = currentDate || new Date();
-  const dueDate = new Date(loanOrder.due_date);
-  
-  // 设置时间为当天开始，只比较日期
-  today.setHours(0, 0, 0, 0);
-  dueDate.setHours(0, 0, 0, 0);
-  
-  return today.getTime() > dueDate.getTime();
+  return localDayNumber(currentDate || new Date()) > localDayNumber(loanOrder.due_date);
+}
+
+/**
+ * 日期按本地日历换算成“第几天”，只比较日期。
+ * 'YYYY-MM-DD' 按本地日期解析（new Date('YYYY-MM-DD') 是 UTC 零点，在西半球时区会差一天）；
+ * 不改动传入的 Date；按日历日计算，跨夏令时也不差一天。
+ */
+function localDayNumber(value: Date | string): number {
+  const m = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2})/.exec(value) : null;
+  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(value);
+  return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000);
 }
 
 /**
@@ -2083,17 +2096,9 @@ export function isContractExpiringSoon(
     return false;
   }
   
-  const today = currentDate || new Date();
-  const endDate = new Date(contract.end_date);
-  
-  // 设置时间为当天开始，只比较日期
-  today.setHours(0, 0, 0, 0);
-  endDate.setHours(0, 0, 0, 0);
-  
-  // 计算剩余天数
-  const diffTime = endDate.getTime() - today.getTime();
-  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-  
+  // 剩余天数（按本地日历日）
+  const diffDays = localDayNumber(contract.end_date) - localDayNumber(currentDate || new Date());
+
   // 剩余天数 <= warningDays 且 >= 0（未过期）
   return diffDays >= 0 && diffDays <= warningDays;
 }
@@ -2874,6 +2879,17 @@ export interface TransferOrder {
   can_receive: boolean;
   can_proxy_receive: boolean;
   can_reassign: boolean;
+  /** 发出人同时是目标仓库负责人：发出即签收 */
+  auto_received?: boolean;
+}
+
+/** 移库：同一仓库内换库位（to_bin_id 为空 = 不分库位） */
+export interface BinMoveInput {
+  warehouse_id: number;
+  to_bin_id: number | null;
+  serial_numbers?: string[];
+  lines?: Array<{ product_id: number; quantity: number; from_bin_id: number | null }>;
+  remarks?: string;
 }
 
 export interface TransferCreateInput {
@@ -3044,7 +3060,7 @@ export interface StocktakeProgress {
   diff_breakdown: Record<string, number>;
   my_scans: number | null;
   my_submitted_at: string | null;
-  uncounted_list: Array<{ product_id: number; product_name: string; serial_number: string | null; warehouse_name?: string | null; bin_code: string | null; book_quantity: number }>;
+  uncounted_list: Array<{ product_id: number; product_name: string; serial_number: string | null; warehouse_id?: number; bin_id?: number; warehouse_name?: string | null; bin_code: string | null; book_quantity: number }>;
   recent: Array<{ id: number; serial_number: string | null; product_name: string | null; quantity: number | null; feedback: string | null; warehouse_name?: string | null; bin_code: string | null; scanned_at: string; superseded: boolean }>;
 }
 
@@ -3079,6 +3095,29 @@ export interface StocktakeDiff {
   type_label: string;
   allowed_actions: DiffAction[];
   book_status_name: string | null;
+  /** 未处理时的建议（“全部按建议处理”按此填写） */
+  suggestion?: { reason_code: DiffReasonCode; action: DiffAction; note: string } | null;
+}
+
+/** 盘点录入（电脑端粘贴 / 扫码枪、手机扫码共用） */
+export interface StocktakeScanInput {
+  client_scan_id: string;
+  scanned_at: string;
+  warehouse_id: number;
+  bin_id: number;
+  serial_number?: string;
+  raw_text?: string;
+  product_id?: number;
+  quantity?: number;
+}
+
+export interface StocktakeScanResult {
+  client_scan_id: string;
+  accepted: boolean;
+  feedback: string;
+  message: string;
+  serial_number?: string | null;
+  scan_id?: number;
 }
 
 export interface StocktakeDiffsView {
@@ -3093,7 +3132,8 @@ export interface StocktakeCreateInput {
   kind: StocktakeKind;
   scope: StocktakeScope;
   planned_date: string;
-  reviewer_id: number;
+  /** 不填由创建人复核；可以是盘点人 */
+  reviewer_id?: number | null;
   assignments: Array<{ user_id: number; bin_ids?: number[] }>;
 }
 
@@ -3118,7 +3158,8 @@ export interface StocktakeScheduleInput {
   period: 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
   day_of_period: number;
   counter_ids: number[];
-  reviewer_id: number;
+  /** 不填由建计划的人复核 */
+  reviewer_id?: number | null;
   enabled: boolean;
 }
 
@@ -3322,7 +3363,8 @@ export interface SiteConfirmation {
   id: number;
   biz_type: 'INSPECTION' | 'REPAIR' | 'ACCEPTANCE';
   biz_id: number;
-  mode: 'SIGNATURE' | 'SMS';
+  /** NONE：按设置无需院方确认（巡查养护，提交即确认） */
+  mode: 'SIGNATURE' | 'SMS' | 'NONE';
   phone: string | null;
   expires_at: string | null;
   status: 'SENT' | 'CONFIRMED' | 'OBJECTED' | 'EXPIRED' | 'UNCONFIRMED_CLOSED';
@@ -3338,6 +3380,48 @@ export interface SiteConfirmation {
   created_by_name: string | null;
   created_at: string;
   has_link: boolean;
+  /** 按批确认的批号；同批记录共用一次签名或一条短信 */
+  batch_no: string | null;
+  batch_size: number;
+}
+
+/** 巡查养护院方确认设置（WP2） */
+export interface InspectionConfirmModeSetting {
+  value: 'BATCH' | 'NONE';
+  label: string;
+  options: Record<'BATCH' | 'NONE', string>;
+  updated_by_name: string | null;
+  updated_at: string | null;
+}
+
+/** 批量处理结果中的计划（WP2） */
+export interface BatchPlanBrief {
+  plan_id: number;
+  plan_no: string | null;
+  device_sn: string | null;
+  device: string;
+  kind: CheckKind | null;
+  kind_label: string | null;
+  terminal_customer_id: number | null;
+  terminal_customer_name: string;
+}
+
+export interface BatchCompleteResult {
+  completed: Array<BatchPlanBrief & { record_id: number; record_no: string }>;
+  skipped: Array<BatchPlanBrief & { reason: string }>;
+  confirm_mode: 'BATCH' | 'NONE';
+}
+
+export interface BatchPlanUpdateResult {
+  updated: number[];
+  skipped: Array<BatchPlanBrief & { reason: string }>;
+}
+
+export interface BatchConfirmResult {
+  batch_no: string;
+  mode: 'SIGNATURE' | 'SMS';
+  count: number;
+  biz_ids: number[];
 }
 
 export interface SiteConfirmRequest {
@@ -3434,7 +3518,7 @@ export interface AcceptanceConfirmInput extends Partial<SiteConfirmRequest> {
   hospital_acceptor?: string;
 }
 
-export type PlanStatus = 'PENDING' | 'DONE' | 'OVERDUE' | 'CANCELLED';
+export type PlanStatus = 'PENDING' | 'DONE' | 'OVERDUE' | 'CANCELLED' | 'EXEMPT';
 
 export interface MaintenancePlan {
   id: number;
@@ -3456,6 +3540,8 @@ export interface MaintenancePlan {
   device_sn: string;
   model_name: string | null;
   location: string | null;
+  /** 设备库存状态；REPAIR = 返厂维修中（WP5，截止时仍在返厂的计划记为返厂免检） */
+  device_status_id?: string | null;
 }
 
 export type InspectionStatus = 'DRAFT' | 'PENDING_CONFIRM' | 'CONFIRMED' | 'UNCONFIRMED_CLOSED' | 'VOID' | 'CORRECTION' | 'CLOSED';
@@ -3477,6 +3563,8 @@ export interface InspectionRecordRow {
   corrects_record_id: number | null;
   device_sn: string;
   model_name: string | null;
+  /** BATCH：一键批量完成（全部正常） */
+  entry_mode: 'BATCH' | null;
 }
 
 export interface InspectionItemResult extends CheckItem {

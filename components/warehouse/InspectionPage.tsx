@@ -430,8 +430,8 @@ const ConcessionDialog: React.FC<{ line: InspectionLine; onClose: () => void; on
     if (!targetId) return toast.error('请选择接收后放入的仓库');
     setBusy(true);
     try {
-      await api.inspectionConcession(line.id, { reason: reason.trim(), target_warehouse_id: targetId, ...(binId ? { target_bin_id: binId } : {}) });
-      toast.success('已提交让步接收，等待确认');
+      const r = await api.inspectionConcession(line.id, { reason: reason.trim(), target_warehouse_id: targetId, ...(binId ? { target_bin_id: binId } : {}) });
+      toast.success(r.confirm?.status === 'APPROVED' ? '已让步接收，已移入所选仓库' : '已提交让步接收，等待确认');
       onDone();
     } catch (e) {
       toast.error(errMsg(e, '提交失败'));

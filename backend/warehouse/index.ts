@@ -35,8 +35,9 @@ export function setupWarehouse(
   const st = new StocktakeService(db, ledger, wh, confirm);
 
   // 确认环节回调
+  // 报废：最后一个环节通过（或未配置确认环节直接生效）即在同一事务内自动报废出库
   confirm.register('SCRAP', {
-    approved: (id) => db.prepare(`UPDATE scrap_orders SET status = 'APPROVED', approved_at = ? WHERE id = ?`).run(new Date().toISOString(), id),
+    approved: (id) => wh.scrapApproved(id),
     returned: (id) => db.prepare(`UPDATE scrap_orders SET status = 'RETURNED' WHERE id = ?`).run(id),
     rejected: (id) => db.prepare(`UPDATE scrap_orders SET status = 'REJECTED' WHERE id = ?`).run(id),
     withdrawn: (id) => db.prepare(`UPDATE scrap_orders SET status = 'WITHDRAWN' WHERE id = ?`).run(id),

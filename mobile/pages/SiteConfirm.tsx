@@ -4,7 +4,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, MessageSquare, PenLine } from 'lucide-react';
 import { go, http, maskPhone, shortTime, shouldRenewRequestId, uploadBlob, useRequestId } from '../lib';
-import { Card, Empty, Field, Page, PhotoThumbs, Sheet, SignaturePad, VoiceTextarea, showToast, useApp, type SignaturePadHandle } from '../ui';
+import { Card, Empty, Field, Item, Page, PhotoThumbs, Sheet, SignaturePad, VoiceTextarea, showToast, useApp, type SignaturePadHandle } from '../ui';
 
 export type SiteBiz = 'INSPECTION' | 'REPAIR' | 'ACCEPTANCE';
 /** 签名附件挂在哪个业务对象上 */
@@ -162,7 +162,7 @@ export function ConfirmationList({ items, onChanged, canHandle = true }: { items
           return (
             <div key={c.id} className={c.status === 'CONFIRMED' ? 'ok' : c.status === 'OBJECTED' ? 'bad' : c.status === 'SENT' ? 'now' : ''}>
               <div className="m-row between">
-                <span>{c.mode === 'SIGNATURE' ? '现场签名' : `短信 ${maskPhone(c.phone)}`}</span>
+                <span>{c.mode === 'SIGNATURE' ? '现场签名' : c.mode === 'NONE' ? '按设置无需院方确认' : `短信 ${maskPhone(c.phone)}`}{c.batch_size > 1 ? ` · 同批 ${c.batch_size} 条` : ''}</span>
                 <span className={`m-pill ${st.tone}`}>{st.label}</span>
               </div>
               <div className="m-muted m-small">
@@ -175,7 +175,7 @@ export function ConfirmationList({ items, onChanged, canHandle = true }: { items
               {c.signature_attachment_id && <div style={{ marginTop: 4 }}><PhotoThumbs ids={[c.signature_attachment_id]} signature /></div>}
               {canHandle && c.mode === 'SMS' && c.status === 'SENT' && (
                 <div className="m-actions" style={{ marginTop: 6 }}>
-                  <button className="m-btn sm" disabled={busy} onClick={() => void act('已重发，旧链接失效', () => http(`/site-confirmations/${c.id}/resend`, { method: 'POST', body: {} }))}>重发短信</button>
+                  <button className="m-btn sm" disabled={busy} onClick={() => void act(c.batch_size > 1 ? `已重发（整批 ${c.batch_size} 条一条短信），旧链接失效` : '已重发，旧链接失效', () => http(`/site-confirmations/${c.id}/resend`, { method: 'POST', body: {} }))}>重发短信</button>
                   <button className="m-btn sm" disabled={busy} onClick={() => setClosing(c)}>未确认关闭</button>
                 </div>
               )}
@@ -184,7 +184,7 @@ export function ConfirmationList({ items, onChanged, canHandle = true }: { items
         })}
       </div>
       <Sheet open={Boolean(closing)} title="院方未确认关闭" onClose={() => setClosing(null)}>
-        <div className="m-muted m-small">发起满 5 个工作日仍未确认时可关闭，报表中单独统计。</div>
+        <div className="m-muted m-small">发起满 5 个工作日仍未确认时可关闭，报表中单独统计。{closing?.batch_size > 1 ? `同一条短信确认的 ${closing.batch_size} 条记录一起关闭。` : ''}</div>
         <Field label="与院方的联系情况（必填）"><VoiceTextarea rows={3} value={note} onChange={setNote} placeholder="如：已电话联系 3 次，责任人出差" /></Field>
         <button className="m-btn primary block" disabled={busy} onClick={() => {
           if (!note.trim()) return toast('请说明与院方的联系情况');
@@ -254,6 +254,8 @@ export function ConfirmSignPage({ biz, bizId }: { biz: SiteBiz; bizId: number })
   const [info, setInfo] = useState<BizInfo | null>(null);
   const [list, setList] = useState<any[]>([]);
   const [owner, setOwner] = useState<string | null>(null);
+  const [ownerName, setOwnerName] = useState<string | null>(null);
+  const [sameHospital, setSameHospital] = useState<number[]>([]);
   const [error, setError] = useState('');
   const valid = (['INSPECTION', 'REPAIR', 'ACCEPTANCE'] as string[]).includes(biz) && bizId > 0;
 
@@ -264,9 +266,18 @@ export function ConfirmSignPage({ biz, bizId }: { biz: SiteBiz; bizId: number })
       setList(l);
       if (b.terminalId && owner === null) {
         http<any>(`/site-profiles/${b.terminalId}`)
-          .then((p) => setOwner(p.hospital_owner_name || p.hospital_owner_phone ? `${p.hospital_owner_name ?? ''} ${maskPhone(p.hospital_owner_phone)}`.trim() : '（运维档案未登记院内设备责任人，请输入手机号）'))
+          .then((p) => {
+            setOwner(p.hospital_owner_name || p.hospital_owner_phone ? `${p.hospital_owner_name ?? ''} ${maskPhone(p.hospital_owner_phone)}`.trim() : '（运维档案未登记院内设备责任人，请输入手机号）');
+            setOwnerName(p.hospital_owner_name || null);
+          })
           .catch(() => setOwner(''));
       }
+      // 巡查养护：同院还有待确认的记录时，可一次签名一起确认
+      if (biz === 'INSPECTION' && b.terminalId && b.canStart) {
+        http<any[]>(`/inspection-records?mine=1&status=PENDING_CONFIRM&terminal_customer_id=${b.terminalId}`)
+          .then((rows) => setSameHospital(rows.map((r) => r.id)))
+          .catch(() => setSameHospital([]));
+      } else setSameHospital([]);
     } catch (e: any) {
       setError(e.message);
     }
@@ -297,12 +308,17 @@ export function ConfirmSignPage({ biz, bizId }: { biz: SiteBiz; bizId: number })
       ) : pending ? (
         <>
           <div className="m-banner">已发短信到 {maskPhone(pending.phone)}，等待院方点链接确认。院方在场时可直接现场签名。</div>
-          {info.canStart && <ConfirmChooser biz={biz} bizId={bizId} signatureOnly defaultSigner={info.defaultSigner} onDone={() => void load()} />}
+          {info.canStart && <ConfirmChooser biz={biz} bizId={bizId} signatureOnly defaultSigner={info.defaultSigner ?? ownerName} onDone={() => void load()} />}
         </>
       ) : info.canStart ? (
         <>
           {last?.status === 'OBJECTED' && <div className="m-banner bad">院方有异议：{last.objection}。处理后请重新发起确认。</div>}
-          <ConfirmChooser biz={biz} bizId={bizId} defaultSigner={info.defaultSigner} ownerHint={owner} onDone={() => void load()} />
+          {sameHospital.length > 1 && sameHospital.includes(bizId) && (
+            <button className="m-btn primary block" onClick={() => go(`#/confirm-batch?ids=${sameHospital.join(',')}`)}>
+              <PenLine size={16} />本院共 {sameHospital.length} 条待确认，一次签名全部确认
+            </button>
+          )}
+          <ConfirmChooser biz={biz} bizId={bizId} defaultSigner={info.defaultSigner ?? ownerName} ownerHint={owner} onDone={() => void load()} />
         </>
       ) : (
         info.notReady && <div className="m-banner">{info.notReady}</div>
@@ -314,6 +330,88 @@ export function ConfirmSignPage({ biz, bizId }: { biz: SiteBiz; bizId: number })
         <button className="m-btn" onClick={() => go(bizLink(biz, bizId))}>查看{BIZ_LABEL[biz]}</button>
         {biz === 'INSPECTION' && info.done && <button className="m-btn primary" onClick={() => go('#/plans')}>回到我的计划</button>}
       </div>
+    </Page>
+  );
+}
+
+// ==========================================================
+// 按批院方确认 #/confirm-batch?ids=1,2,3（巡查养护）：同一医院的一批记录一次签名或一条短信
+// ==========================================================
+export function ConfirmBatchPage({ ids }: { ids: number[] }) {
+  const [records, setRecords] = useState<any[] | null>(null);
+  const [owner, setOwner] = useState<{ name: string | null; hint: string } | null>(null);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState<{ mode: 'SIGNATURE' | 'SMS'; count: number } | null>(null);
+
+  const load = () =>
+    Promise.all(ids.map((id) => http<any>(`/inspection-records/${id}`)))
+      .then((rows) => {
+        setRecords(rows);
+        return rows;
+      })
+      .catch((e) => {
+        setError(e.message);
+        return [] as any[];
+      });
+  useEffect(() => {
+    if (!ids.length) return;
+    void load().then((rows) => {
+      const tid = rows[0]?.terminal_customer_id;
+      if (tid) {
+        http<any>(`/site-profiles/${tid}`)
+          .then((p) => setOwner({ name: p.hospital_owner_name || null, hint: p.hospital_owner_name || p.hospital_owner_phone ? `${p.hospital_owner_name ?? ''} ${maskPhone(p.hospital_owner_phone)}`.trim() : '（运维档案未登记院内设备责任人，请输入手机号）' }))
+          .catch(() => setOwner({ name: null, hint: '' }));
+      }
+    });
+  }, [ids.join(',')]);
+
+  if (!ids.length) return <Page title="院方确认"><div className="m-banner bad">链接不正确</div></Page>;
+  if (error) return <Page title="院方确认"><div className="m-banner bad">{error}</div></Page>;
+  if (!records) return <Page title="院方确认"><Empty>加载中…</Empty></Page>;
+  const pending = records.filter((r) => r.status === 'PENDING_CONFIRM');
+  const hospitals = new Set(pending.map((r) => r.terminal_customer_id ?? 0));
+  const ngCount = pending.filter((r) => r.outcome === 'HAS_ISSUE').length;
+  const waitingSms = pending.filter((r) => (r.confirmations ?? []).some((c: any) => c.status === 'SENT'));
+  const pendingIds = pending.map((r) => r.id);
+
+  return (
+    <Page title="院方确认">
+      <Card title={records[0]?.terminal_customer_name || '院方确认'} count={pending.length ? `${pending.length} 条待确认` : `${records.length} 条`}>
+        {pending.length > 0 && <div className={`m-banner ${ngCount ? 'bad' : 'ok'}`}>{ngCount ? `${pending.length - ngCount} 条全部正常，${ngCount} 条有异常` : `${pending.length} 条全部正常`}</div>}
+        <div className="m-list">
+          {records.map((r) => (
+            <Item key={r.id} href={`#/inspect/${r.id}`} title={`${r.kind_label} · ${r.model_name ?? ''}`} sub={`${r.device_sn} · ${r.record_no}${r.entry_mode === 'BATCH' ? ' · 一键完成' : ''}`}
+              right={r.status === 'PENDING_CONFIRM' ? <span className={`m-pill ${r.outcome === 'HAS_ISSUE' ? 'bad' : 'ok'}`}>{r.outcome === 'HAS_ISSUE' ? '有异常' : '正常'}</span> : <span className="m-pill">{REC_STATUS[r.status] ?? r.status}</span>} />
+          ))}
+        </div>
+      </Card>
+      {done ? (
+        <>
+          <div className="m-banner ok">{done.mode === 'SIGNATURE' ? `院方已签名确认 ${done.count} 条记录` : `确认短信已发出：${done.count} 条记录一个链接`}</div>
+          <button className="m-btn primary block" onClick={() => go('#/plans')}>回到我的计划</button>
+        </>
+      ) : pending.length === 0 ? (
+        <div className="m-banner">这些记录都已确认或不需要确认</div>
+      ) : hospitals.size > 1 ? (
+        <div className="m-banner bad">一次确认的记录须属于同一家医院</div>
+      ) : (
+        <>
+          {waitingSms.length > 0 && <div className="m-banner">其中 {waitingSms.length} 条已发短信等待确认；现场签名后未用的短信链接作废。</div>}
+          <ConfirmChooser
+            biz="INSPECTION"
+            bizId={pendingIds[0]}
+            signatureOnly={waitingSms.length > 0}
+            defaultSigner={owner?.name ?? null}
+            ownerHint={owner?.hint ?? null}
+            submit={(body, requestId) => http('/site-confirmations/batch', { method: 'POST', requestId, body: { biz_type: 'INSPECTION', biz_ids: pendingIds, ...body } })}
+            onDone={(mode) => {
+              setDone({ mode, count: pendingIds.length });
+              void load();
+            }}
+          />
+          <div className="m-muted m-small">一次签名（或一条短信）确认以上 {pendingIds.length} 条记录；短信确认时院方点一个链接确认全部，有异议也是整批。</div>
+        </>
+      )}
     </Page>
   );
 }
@@ -373,6 +471,17 @@ export function PublicConfirmPage({ token }: { token: string }) {
             </dl>
             <ul style={{ margin: 0, paddingLeft: 18 }}>{(data.lines ?? []).map((l: string, i: number) => <li key={i}>{l}</li>)}</ul>
           </Card>
+          {(data.records ?? []).length > 1 && (
+            <Card title="明细" count={`${data.records.length} 条`}>
+              {data.records.map((r: any, i: number) => (
+                <div key={i} className={`m-check-item ${r.has_issue ? 'ng' : ''}`}>
+                  <div className="m-strong">{r.device || r.title}</div>
+                  <div className="m-muted m-small">{r.title} · {r.date}</div>
+                  {(r.lines ?? []).map((l: string, j: number) => <div key={j} className="m-small">{l}</div>)}
+                </div>
+              ))}
+            </Card>
+          )}
           {mode === null && (
             <div className="m-actions">
               <button className="m-btn" onClick={() => setMode('OBJECT')}>有异议</button>
@@ -383,7 +492,7 @@ export function PublicConfirmPage({ token }: { token: string }) {
             <Card>
               <div className="m-stack">
                 <Field label="您的姓名（可选）"><input className="m-input" value={signer} onChange={(e) => setSigner(e.target.value)} maxLength={30} /></Field>
-                <button className="m-btn primary block" disabled={busy} onClick={() => void submit('CONFIRM')}>{busy ? '提交中…' : '确认无误'}</button>
+                <button className="m-btn primary block" disabled={busy} onClick={() => void submit('CONFIRM')}>{busy ? '提交中…' : data.count > 1 ? `确认以上 ${data.count} 条无误` : '确认无误'}</button>
                 <button className="m-btn block" onClick={() => setMode(null)}>返回</button>
               </div>
             </Card>
@@ -398,7 +507,7 @@ export function PublicConfirmPage({ token }: { token: string }) {
               </div>
             </Card>
           )}
-          <div className="m-muted m-small" style={{ textAlign: 'center' }}>本链接只能使用一次</div>
+          <div className="m-muted m-small" style={{ textAlign: 'center' }}>{data.count > 1 ? '确认或有异议对以上全部记录生效；' : ''}本链接只能使用一次</div>
         </>
       )}
     </Page>

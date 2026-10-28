@@ -31,9 +31,9 @@ export const ATTACHMENT_ENTITY_TYPES = [
   'SITE_PROFILE', 'SITE_SETTING', 'ACCEPTANCE', 'SITE_RECORD', 'SITE_ISSUE', 'TRAINING', 'SPD_CHECK',
 ] as const;
 
-/** S6 附件所属表（SITE_PROFILE 以终端客户 id 关联；SITE_SETTING 固定 id 1） */
+/** S6 附件所属表（SITE_PROFILE 以医院 id 关联，医院是 companies 中的终端客户；SITE_SETTING 固定 id 1） */
 const SITE_ENTITY_TABLES: Record<string, string | null> = {
-  SITE_PROFILE: 'terminal_customers', SITE_SETTING: null, ACCEPTANCE: 'acceptances', SITE_RECORD: 'inspection_records',
+  SITE_PROFILE: `(SELECT id FROM companies WHERE type_code = 'TERMINAL_CUSTOMER')`, SITE_SETTING: null, ACCEPTANCE: 'acceptances', SITE_RECORD: 'inspection_records',
   SITE_ISSUE: 'site_issues', TRAINING: 'trainings', SPD_CHECK: 'spd_checks',
 };
 const SITE_PERMISSIONS = ['site.view', 'site.manage', 'site.inspect', 'site.acceptance', 'site.training', 'report.view'];

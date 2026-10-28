@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { localDate } from '../shared/domain/workCalendar';
+import { DEFAULT_CONFIRM_STEPS } from '../shared/domain/confirmFlow';
 import { ApiClient } from './helpers/client';
 
 // 盘点（S5）API 测试：多人扫码、离线补传去重、盘点期间业务不产生假差异、退回重盘、补录单据自动消除、
@@ -128,8 +129,7 @@ describe('盘点（S5）', () => {
     const soldDoc = await sellOut(soldSn);
     const unknown = `UNKNOWN-${randomUUID().slice(0, 6)}`;
 
-    const bad = await U.W.client.call('/stocktakes', { method: 'POST', body: { kind: 'CYCLE', scope: { warehouse_ids: [hq] }, planned_date: today, reviewer_id: U.W.id, assignments: [{ user_id: U.W.id }] } });
-    expect(bad.data.error).toBe('复核人不能是盘点人');
+    expect((await U.W.client.call('/stocktakes', { method: 'POST', body: { kind: 'CYCLE', scope: { warehouse_ids: [hq] }, planned_date: today, reviewer_id: U.R.id, assignments: [] } })).data.error).toBe('请至少指定一名盘点人');
     const st = await U.W.client.ok<any>('/stocktakes', {
       method: 'POST',
       body: { kind: 'CYCLE', scope: { warehouse_ids: [hq], product_ids: [cab, screws] }, planned_date: today, reviewer_id: U.R.id, assignments: [{ user_id: U.W.id }, { user_id: U.W2.id }] },
@@ -267,6 +267,73 @@ describe('盘点（S5）', () => {
     expect(device(s[1]).status_id).toBe('SCRAP');
     const scrap = rawDb.prepare(`SELECT * FROM scrap_orders WHERE source = 'STOCKTAKE' AND source_ref = ?`).get(st2.stocktake_no) as any;
     expect(scrap).toMatchObject({ status: 'DONE', reason_code: 'STOCKTAKE_LOSS' });
+  });
+
+  it('一人盘点：不设复核人由创建人复核、盘点人兼复核人；电脑端录入（扫码枪网址、粘贴、数量）；全部按建议处理；确认环节全部关闭时直接生效', async () => {
+    const binC = (await U.W.client.ok<any>(`/warehouses/${hq}/bins`, { method: 'POST', body: { code: 'C' } })).bins.find((b: any) => b.code === 'C').id;
+    const [a, b, c] = [sn(), sn(), sn()];
+    await purchaseIn(cab, { serial_numbers: [a, b, c], bin_id: binC }, 3);
+    await purchaseIn(screws, { quantity: 10, bin_id: binC }, 10);
+    const stray = sn();
+    await purchaseIn(cab, { serial_numbers: [stray], bin_id: binA }, 1);
+
+    // 复核人可以是盘点人
+    const both = await U.W.client.ok<any>('/stocktakes', { method: 'POST', body: { kind: 'SPOT', scope: { warehouse_ids: [hq], bin_ids: [binC] }, planned_date: today, reviewer_id: U.W.id, assignments: [{ user_id: U.W.id }] } });
+    expect(both.reviewer_id).toBe(U.W.id);
+    await U.W.client.ok(`/stocktakes/${both.id}/void`, { method: 'POST', body: { reason: '重复建单' } });
+    // 计划不填复核人：由建计划的人复核
+    const sched = await U.W.client.ok<any>('/stocktake-schedules', { method: 'POST', body: { name: '一人月盘', kind: 'CYCLE', scope: { warehouse_ids: [hq], bin_ids: [binC] }, period: 'MONTHLY', day_of_period: 5, counter_ids: [U.W.id], enabled: false } });
+    expect(sched.reviewer_id).toBe(U.W.id);
+
+    // 盘点差异的确认环节全部关闭
+    await admin.ok('/confirm-configs/STOCKTAKE', { method: 'PUT', body: { steps: [] } });
+    try {
+      // 不填复核人：创建人复核
+      const st = await U.W.client.ok<any>('/stocktakes', { method: 'POST', body: { kind: 'SPOT', scope: { warehouse_ids: [hq], bin_ids: [binC], product_ids: [cab, screws] }, planned_date: today, assignments: [{ user_id: U.W.id }] } });
+      expect(st.reviewer_id).toBe(U.W.id);
+      expect(st.me).toMatchObject({ is_counter: true, is_reviewer: true });
+      await U.W.client.ok(`/stocktakes/${st.id}/start`, { method: 'POST', body: {} });
+
+      // 电脑端录入：粘贴的序列号、扫码枪扫进来的设备码网址（服务端也会取出序列号）、错放在 C 库位的柜子、数量物料
+      const qr = `https://ems.example.com/mobile.html#/d/${encodeURIComponent(b)}?k=ABCDEFGH`;
+      const up = await U.W.client.ok<any>(`/stocktakes/${st.id}/scans`, {
+        method: 'POST',
+        body: [
+          scan({ bin_id: binC, serial_number: a, raw_text: a }),
+          scan({ bin_id: binC, raw_text: qr }),
+          scan({ bin_id: binC, serial_number: stray }),
+          scan({ bin_id: binC, product_id: screws, quantity: 7 }),
+        ],
+      });
+      expect(up.results.map((r: any) => r.feedback)).toEqual(['OK', 'OK', 'LOCATION_MISMATCH', 'OK']);
+      expect(up.results[1].serial_number).toBe(b);
+      expect(up.progress.uncounted_list.map((u: any) => u.serial_number)).toEqual([c]);
+      expect(up.progress.uncounted_list[0]).toMatchObject({ warehouse_id: hq, bin_id: binC });
+      const first = await U.W.client.ok<any>(`/stocktakes/${st.id}/submit`, { method: 'POST', body: {} });
+      expect(first.need_confirm).toBe(true);
+      expect((await U.W.client.ok<any>(`/stocktakes/${st.id}/submit`, { method: 'POST', body: { confirm: true } })).stocktake.status).toBe('REVIEWING');
+
+      // 全部按建议处理：只有复核人可以
+      expect((await U.W2.client.call(`/stocktakes/${st.id}/diffs/apply-suggestions`, { method: 'POST', body: {} })).status).toBe(403);
+      const sug = await U.W.client.ok<any>(`/stocktakes/${st.id}/diffs/apply-suggestions`, { method: 'POST', body: {} });
+      expect(sug.applied).toBe(3);
+      const handled = Object.fromEntries(sug.diffs.filter((d: any) => !d.auto_resolved).map((d: any) => [d.serial_number ?? 'QTY', [d.diff_type, d.reason_code, d.action]]));
+      expect(handled).toEqual({ [c]: ['LOSS', 'PERMANENT', 'ADJUST'], QTY: ['QTY', 'PERMANENT', 'ADJUST'], [stray]: ['LOCATION', 'INPUT_ERROR', 'FIX_LOCATION'] });
+      expect(sug.diffs.find((d: any) => d.serial_number === c).note).toBe('按实盘调整');
+      expect((await U.W.client.ok<any>(`/stocktakes/${st.id}/diffs/apply-suggestions`, { method: 'POST', body: {} })).applied).toBe(0);
+
+      // 复核确认：没有确认环节，直接生成调整单、盘点完成
+      const done = await U.W.client.ok<any>(`/stocktakes/${st.id}/review-confirm`, { method: 'POST', body: {} });
+      expect(done.status).toBe('DONE');
+      expect(done.confirm.status).toBe('APPROVED');
+      expect(done.confirm.logs.some((l: any) => l.action === 'DIRECT' && l.comment === '未配置确认环节，直接生效')).toBe(true);
+      expect(device(c).status_id).toBe('LOST');
+      expect(device(stray)).toMatchObject({ status_id: 'STOCK', bin_id: binC });
+      expect(balance(screws, hq, binC)).toBe(7);
+      expect(done.adjust_docs.map((x: any) => x.business_type).sort()).toEqual(['LOCATION_ADJUST', 'STOCKTAKE_LOSS', 'STOCKTAKE_LOSS']);
+    } finally {
+      await admin.ok('/confirm-configs/STOCKTAKE', { method: 'PUT', body: { steps: DEFAULT_CONFIRM_STEPS.STOCKTAKE } });
+    }
   });
 
   it('周期生成盘点单；计划提醒；年度在用设备核对', async () => {

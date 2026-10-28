@@ -19,6 +19,9 @@ import type { FinanceService } from '../finance';
 import type { NotifyService } from '../notify';
 import { publicBaseUrl } from '../notify/channels';
 import type { RepairService } from './repairs';
+import type { TodoCollector, WarehouseTodoSource } from '../todos';
+import { INBOUND_REUSABLE_STATUSES, serialOwnerText } from '../../shared/domain/serialEntry';
+import { readSerialFacts } from '../warehouse/lookup';
 
 type Kind = 'PURCHASE' | 'SALES';
 const contractTable = (t: Kind) => (t === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts');
@@ -32,16 +35,13 @@ export interface MobileDeps {
   deviceHistory(sn: string): any[];
   deviceLog(deviceId: number, description: string, oldValue: string, newValue: string): void;
   qrSecret(): string;
-  /** S5：首页仓储待办、出库扫码可用性 */
-  warehouse?: {
-    confirmTasks(userId: number): Array<{ id: number; biz_label: string; step_name: string; title: string | null; due_at: string | null }>;
-    transfersToReceive(): Array<{ id: number; transfer_no: string; from_warehouse_name: string; to_warehouse_name: string; eta: string | null }>;
-    myStocktakes(): Array<{ id: number; stocktake_no: string; status: string; my_role: string | null; planned_date: string }>;
-    pendingInspections(): number;
-    oldPartsDue(userId: number): Array<{ issue_id: number; issue_no: string; count: number }>;
+  /** S5：首页仓储待办（WarehouseTodoSource）、出库扫码可用性 */
+  warehouse?: WarehouseTodoSource & {
     usableMessage(sn: string, forContractId: number | null): string | null;
     markSeen(sn: string): void;
   };
+  /** WP6：待办汇总（与电脑端「我的待办」同一来源，见 backend/todos.ts） */
+  todos: TodoCollector;
 }
 
 const hmac = (key: string, msg: string) => new Uint8Array(createHmac('sha256', key).update(msg).digest());
@@ -73,67 +73,14 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
   // ---------------- 首页 ----------------
   app.get('/api/mobile/home', (_req, res) => handle(res, () => {
     const user = me();
-    const now = nowIso();
     const todayStr = today();
     const endOfToday = new Date(localDayStart(addDays(todayStr, 1))).toISOString();
-    type Todo = { kind: string; id: number; title: string; sub: string; due_at: string | null; sla: 'OK' | 'WARN' | 'OVERDUE'; link_path: string; urgent: boolean };
-    const todos: Todo[] = [];
-
-    // S2 流程待办
-    const tasks = deps.views.myTasks(user, 'pending') as any;
-    for (const t of tasks.items as any[]) {
-      todos.push({
-        kind: 'FLOW_TASK', id: t.id, title: `${t.change_no ? `${t.change_kind_label ?? '变更'} · ` : ''}${t.step_name}`,
-        sub: [t.contract_no, t.contract_title].filter(Boolean).join(' '), due_at: t.due_at ?? null, sla: t.sla ?? 'OK', link_path: `#/task/${t.id}`, urgent: Boolean(t.urgent),
-      });
-    }
-    // 维修工单：我处理中的；有维修权限时加上范围内待接单的
-    const notAcceptedHours = Number(deps.notify.rule('REPAIR_NOT_ACCEPTED')?.params.hours ?? 4);
-    const repairs = scopeFilter('REPAIR', db.prepare(`SELECT * FROM repair_tickets WHERE status_id != 'COMPLETED' ORDER BY id DESC`).all() as any[])
-      .filter((r) => r.technician_id === user.id || (r.status_id === 'PENDING' && can('repair.edit')));
-    for (const r of repairs) {
-      const reported = r.reported_at ?? `${r.created_at}T00:00:00+08:00`;
-      const overdue = r.status_id === 'PENDING' && Date.now() - Date.parse(reported) > notAcceptedHours * 3_600_000;
-      todos.push({
-        kind: 'REPAIR', id: r.id, title: `${r.status_id === 'PENDING' ? '待接单' : '维修中'} · ${r.product_name ?? ''}`,
-        sub: `${r.ticket_no} ${r.terminal_customer_name ?? ''}`.trim(), due_at: null, sla: overdue ? 'OVERDUE' : 'OK', link_path: `#/repair/${r.id}`, urgent: false,
-      });
-    }
-    // S3 待确认收款
-    if (can('finance.confirm')) {
-      const visible = new Set(scopeFilter('SALES_CONTRACT', db.prepare('SELECT * FROM sales_contracts').all() as any[]).map((c: any) => c.id));
-      for (const r of db.prepare(`SELECT r.*, c.contract_no FROM receipt_records r JOIN sales_contracts c ON c.id = r.contract_id WHERE r.confirm_status = 'PENDING' ORDER BY r.id`).all() as any[]) {
-        if (!visible.has(r.contract_id)) continue;
-        todos.push({ kind: 'RECEIPT_CONFIRM', id: r.id, title: '收款待确认', sub: `${r.contract_no} ¥${Number(r.amount).toLocaleString()}`, due_at: null, sla: 'OK', link_path: `#/contract/SALES/${r.contract_id}`, urgent: false });
-      }
-    }
-    // S2 跟进到期（今天及之前）
-    for (const f of db.prepare(`SELECT * FROM contract_followups WHERE owner_id = ? AND status = 'OPEN' AND next_action_at IS NOT NULL AND next_action_at < ?`).all(user.id, endOfToday) as any[]) {
-      const c = db.prepare(`SELECT contract_no FROM ${contractTable(f.contract_type)} WHERE id = ?`).get(f.contract_id) as any;
-      todos.push({
-        kind: 'FOLLOWUP', id: f.id, title: '跟进到期', sub: `${c?.contract_no ?? ''} ${f.content}`, due_at: f.next_action_at,
-        sla: f.next_action_at < now ? 'OVERDUE' : 'WARN', link_path: `#/contract/${f.contract_type}/${f.contract_id}`, urgent: false,
-      });
-    }
-    // S5 仓储待办：确认环节、调拨签收、盘点、到货验收、旧件交回
-    if (deps.warehouse) {
-      const w = deps.warehouse;
-      for (const t of w.confirmTasks(user.id)) {
-        const sla = t.due_at && t.due_at <= now ? 'OVERDUE' : 'OK';
-        todos.push({ kind: 'CONFIRM', id: t.id, title: `${t.biz_label} · ${t.step_name}`, sub: t.title ?? '', due_at: t.due_at, sla, link_path: `#/confirm/${t.id}`, urgent: false });
-      }
-      for (const t of w.transfersToReceive()) {
-        todos.push({ kind: 'TRANSFER_RECEIVE', id: t.id, title: '调拨待签收', sub: `${t.transfer_no} ${t.from_warehouse_name} → ${t.to_warehouse_name}`, due_at: t.eta ? `${t.eta}T10:00:00.000Z` : null, sla: 'OK', link_path: `#/transfer/receive/${t.id}`, urgent: false });
-      }
-      for (const s0 of w.myStocktakes()) {
-        todos.push({ kind: 'STOCKTAKE', id: s0.id, title: s0.my_role === 'REVIEWER' ? '盘点待复核' : '盘点任务', sub: `${s0.stocktake_no} 计划 ${s0.planned_date}`, due_at: null, sla: s0.planned_date < todayStr && s0.status === 'DRAFT' ? 'OVERDUE' : 'OK', link_path: `#/stocktake/${s0.id}`, urgent: false });
-      }
-      const inspections = can('stock.inbound') ? w.pendingInspections() : 0;
-      if (inspections > 0) todos.push({ kind: 'INSPECTION', id: 0, title: '到货待验收', sub: `${inspections} 项`, due_at: null, sla: 'OK', link_path: '#/inspection', urgent: false });
-      for (const o of w.oldPartsDue(user.id)) {
-        todos.push({ kind: 'OLD_PART', id: o.issue_id, title: '旧件待交回', sub: `${o.issue_no}（${o.count} 件）`, due_at: null, sla: 'OK', link_path: `#/issue/${o.issue_id}`, urgent: false });
-      }
-    }
+    type Todo = { kind: string; id: number; title: string; sub: string; due_at: string | null; sla: 'OK' | 'WARN' | 'OVERDUE'; link_path: string; urgent: boolean; count?: number };
+    // 待办来自共用的汇总（WP6）：保留原有字段；巡查计划（按医院）、待院方确认的记录、异常、安装验收、SPD 核查也作为待办列出
+    const todos: Todo[] = deps.todos.collect(user).map((t) => ({
+      kind: t.type, id: t.id, title: t.title, sub: t.subtitle, due_at: t.due_at, sla: t.sla, link_path: t.mobile_path, urgent: t.urgent,
+      ...(t.count != null ? { count: t.count } : {}),
+    }));
     const groups = { overdue: [] as Todo[], today: [] as Todo[], other: [] as Todo[] };
     for (const t of todos) {
       if (t.sla === 'OVERDUE') groups.overdue.push(t);
@@ -279,6 +226,8 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
     if (can('loan.edit') && device.status_id === 'STOCK') actions.push('LOAN');
     if (can('loan.edit') && activeLoan) actions.push('LOAN_RETURN');
     if (can('return.process') && pendingReturn) actions.push('RETURN_RECEIVE');
+    // 现场运维（WP2）：试运行 / 在用的设备可直接开始巡查（有计划时挂到计划，没有时为临时巡查）
+    if (can('site.inspect') && ['TRIAL', 'IN_USE'].includes(device.operation_status)) actions.push('INSPECT');
     const custom = (() => {
       try {
         return JSON.parse(device.custom_fields || '{}');
@@ -288,7 +237,7 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
     })();
     return {
       id: device.id, serial_number: device.serial_number, model_name: device.model_name, model_code: device.model_code,
-      status_id: device.status_id, status_name: device.status_name,
+      status_id: device.status_id, status_name: device.status_name, operation_status: device.operation_status ?? null,
       customer_name: sales?.sign_company_name ?? device.current_company_name ?? null,
       terminal_customer_name: sales?.terminal_customer_name ?? null,
       location: device.location,
@@ -361,7 +310,11 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
     if (!sn) throw new FlowError(400, '请扫描序列号');
     const d = deviceBySn(sn);
     if (direction === 'IN') {
-      if (d && d.status_id !== 'REVERSED') return { ok: false, message: `序列号 ${sn} 已存在（${d.status_name}）` };
+      // 已冲红、已退供应商的档案可沿用（与采购入库一致）；其余说明已被哪个物料、什么状态、在哪占用（WP4）
+      if (d && !INBOUND_REUSABLE_STATUSES.includes(d.status_id)) {
+        const facts = readSerialFacts(db, [sn]).get(sn);
+        return { ok: false, message: `序列号 ${sn} 已存在：${facts ? serialOwnerText(facts) : d.status_name}` };
+      }
       return { ok: true, reused: Boolean(d) };
     }
     if (!d) return { ok: false, message: `未找到序列号 ${sn}` };

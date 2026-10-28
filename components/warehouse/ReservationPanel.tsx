@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Lock, RefreshCw } from 'lucide-react';
+import { ListChecks, Lock, RefreshCw } from 'lucide-react';
 import { api } from '../../services/api';
 import { Modal } from '../Modal';
+import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from '../SerialInput';
+import { DevicePickerDialog } from '../DevicePickerDialog';
 import { TRACK_MODE_LABELS } from '../../shared/domain/inventory';
-import { EmptyRow, FilterChips, Pill, PromptModal, WarehouseSelect, errMsg, fmtQty, fmtTime, parseSerials, usePrompt } from './common';
+import { EmptyRow, FilterChips, Pill, PromptModal, WarehouseSelect, errMsg, fmtQty, fmtTime, usePrompt } from './common';
 import type { ReservationLine, ReservationsView, StockReservation } from '../../types';
 
 // --------------------------------------------
@@ -182,15 +184,19 @@ const ReserveDialog: React.FC<{ contractId: number; line: ReservationLine; onClo
   const serial = line.track_mode !== 'QUANTITY';
   const stocked = line.warehouses.filter((w) => w.counts_available && w.available > 0);
   const [warehouseId, setWarehouseId] = useState<number | null>(serial ? null : stocked[0]?.warehouse_id ?? null);
-  const [serialText, setSerialText] = useState('');
+  // 指定序列号：扫码枪 / 粘贴 / 从库存中选，实时校验可用、型号一致、未被预留（WP4）
+  const [serials, setSerials] = useState<string[]>([]);
+  const [serialState, setSerialState] = useState<SerialEntryState | null>(null);
+  const [picking, setPicking] = useState(false);
   const current = stocked.find((w) => w.warehouse_id === warehouseId);
   const maxQty = Math.max(0, Math.min(line.need, warehouseId ? current?.available ?? 0 : line.available));
   const [quantity, setQuantity] = useState(String(Math.min(line.need, serial ? line.available : stocked[0]?.available ?? 0)));
   const [busy, setBusy] = useState(false);
-  const serials = parseSerials(serialText);
 
   const submit = async () => {
     if (!serial && !warehouseId) return toast.error('请选择预留的仓库');
+    const block = serial ? serialEntryBlockMessage(serialState) : null;
+    if (block) return toast.error(block);
     const qty = Number(quantity);
     if (serials.length === 0 && !(qty > 0)) return toast.error('请填写预留数量');
     setBusy(true);
@@ -241,11 +247,34 @@ const ReserveDialog: React.FC<{ contractId: number; line: ReservationLine; onClo
           )}
         </label>
         {serial && (
-          <label className="ew-field">
-            <span>指定序列号（可选）</span>
-            <textarea className="ew-input ew-textarea font-mono" rows={3} value={serialText} onChange={(e) => setSerialText(e.target.value)} placeholder="不填则系统按入库先后自动选；多个用换行、空格或逗号分隔" />
-            {serials.length > 0 && <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>已填 {serials.length} 台，按所填序列号预留</span>}
-          </label>
+          <div className="ew-field">
+            <span>指定序列号（可选；不填则系统按入库先后自动选）</span>
+            <SerialInput
+              value={serials}
+              onChange={setSerials}
+              onValidityChange={setSerialState}
+              context={{ mode: 'out', product_id: line.product_model_id, product_name: line.product_name, warehouse_id: warehouseId }}
+              max={line.need}
+              listHeight={160}
+              actions={<button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setPicking(true)}><ListChecks size={13} />从库存中选</button>}
+            />
+            {serials.length > 0 && <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>已选 {serials.length} 台，按所选序列号预留</span>}
+          </div>
+        )}
+        {picking && (
+          <DevicePickerDialog
+            open
+            onClose={() => setPicking(false)}
+            title={`选择预留的设备 · ${line.product_name}`}
+            mode="out"
+            productId={line.product_model_id}
+            productName={line.product_name}
+            lockProduct
+            warehouseId={warehouseId}
+            max={line.need}
+            initialSelected={serials}
+            onConfirm={(devices) => setSerials(devices.map((d) => d.serial_number))}
+          />
         )}
         {(!serial || serials.length === 0) && (
           <label className="ew-field">
