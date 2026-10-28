@@ -139,6 +139,23 @@ export const REMINDER_RULE_SEEDS: ReminderRuleSeed[] = [
   { code: 'STOCKTAKE_TO_REVIEW', category: 'DEVICE', name: '盘点待复核', source: 'EVENT', event_type: 'STOCKTAKE_TO_REVIEW', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
   { code: 'STALE_STOCK', category: 'DEVICE', name: '呆滞库存（库龄超过 180 天，每月 1 日）', source: 'EVENT', event_type: 'STALE_STOCK', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
   { code: 'ASSET_CHECK_ASSIGNED', category: 'DEVICE', name: '年度在用设备核对任务（12 月 1 日）', source: 'EVENT', event_type: 'ASSET_CHECK_ASSIGNED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  // 现场运维（S6）：维修时限、巡查养护、院方确认、异常、验收、培训、SPD 核查
+  { code: 'REPAIR_LEVEL1', category: 'DEVICE', name: '一级故障（紧急，短信必达）', source: 'EVENT', event_type: 'REPAIR_LEVEL1', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: true },
+  { code: 'REPAIR_SLA_DUE', category: 'DEVICE', name: '维修响应 / 到场即将超时', source: 'EVENT', event_type: 'REPAIR_RESPONSE_DUE,REPAIR_ONSITE_DUE', params: { urgent_must_reach: true }, receivers: ['EVENT_RECEIVERS'], must_reach: false, param_labels: { urgent_must_reach: '一级故障为必达' } },
+  { code: 'REPAIR_SLA_OVERDUE', category: 'DEVICE', name: '维修响应超时升级 / 到场超时', source: 'EVENT', event_type: 'REPAIR_ESCALATED,REPAIR_ONSITE_OVERDUE', params: { urgent_must_reach: true }, receivers: ['EVENT_RECEIVERS'], must_reach: false, param_labels: { urgent_must_reach: '一级故障为必达' } },
+  { code: 'REPAIR_HOLD_LONG', category: 'DEVICE', name: '维修挂起过久', source: 'EVENT', event_type: 'REPAIR_HOLD_LONG', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'REPAIR_ASSIGNED', category: 'DEVICE', name: '维修工单改派给我', source: 'EVENT', event_type: 'REPAIR_ASSIGNED', params: { urgent_must_reach: true }, receivers: ['EVENT_RECEIVERS'], must_reach: false, param_labels: { urgent_must_reach: '一级故障为必达' } },
+  { code: 'REPAIR_OUT_OVERDUE', category: 'DEVICE', name: '送修超期未返回', source: 'EVENT', event_type: 'REPAIR_OUT_OVERDUE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'PLAN_ASSIGNED', category: 'DEVICE', name: '巡查养护计划转给我', source: 'EVENT', event_type: 'PLAN_ASSIGNED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'PLAN_DUE', category: 'DEVICE', name: '巡查养护计划即将到期 / 逾期', source: 'EVENT', event_type: 'PLAN_DUE_SOON,PLAN_OVERDUE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'SITE_CONFIRM', category: 'DEVICE', name: '院方 3 个工作日未确认 / 有异议', source: 'EVENT', event_type: 'SITE_CONFIRM_PENDING,SITE_CONFIRM_OBJECTED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'SITE_ISSUE_ASSIGNED', category: 'DEVICE', name: '异常跟踪指派给我', source: 'EVENT', event_type: 'SITE_ISSUE_ASSIGNED', params: { urgent_must_reach: true }, receivers: ['EVENT_RECEIVERS'], must_reach: false, param_labels: { urgent_must_reach: '严重程度“高”为必达' } },
+  { code: 'SITE_ISSUE_DUE', category: 'DEVICE', name: '异常到期 / 逾期', source: 'EVENT', event_type: 'SITE_ISSUE_DUE,SITE_ISSUE_OVERDUE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'SITE_PROFILE_INCOMPLETE', category: 'DEVICE', name: '运维档案不完整', source: 'EVENT', event_type: 'SITE_PROFILE_INCOMPLETE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'DEVICE_SITE_ALERT', category: 'DEVICE', name: '现场找不到设备 / 停用满 30 天', source: 'EVENT', event_type: 'DEVICE_NOT_FOUND,DEVICE_SUSPENDED_LONG', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'ACCEPTANCE_DONE', category: 'DEVICE', name: '安装验收完成', source: 'EVENT', event_type: 'ACCEPTANCE_DONE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'TRAINING_REMIND', category: 'DEVICE', name: '补考提醒 / 新进人员 7 天未考核', source: 'EVENT', event_type: 'RETEST_DUE,NEW_STAFF_UNTRAINED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'SPD_CHECK_TODO', category: 'DEVICE', name: 'SPD 对接月度核查待办（每月 5 日）', source: 'EVENT', event_type: 'SPD_CHECK_TODO', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
   // 早报、周报
   { code: 'DIGEST_DAILY', category: 'SYSTEM', name: '早报（工作日 8:30）', source: 'DIGEST', event_type: null, params: {}, receivers: [], must_reach: false },
   { code: 'DIGEST_WEEKLY', category: 'SYSTEM', name: '卡点周报（周一 9:00，部门负责人）', source: 'DIGEST', event_type: null, params: {}, receivers: [{ role: 'DEPT_HEAD' }], must_reach: false },
@@ -298,6 +315,11 @@ export interface RenderedNotification {
 
 const contractLink = (p: Record<string, any>) => (p.contract_type && p.contract_id ? `#/contract/${p.contract_type}/${p.contract_id}` : '#/messages');
 const contractLabel = (p: Record<string, any>) => [p.contract_no, p.contract_name].filter(Boolean).join(' ') || '合同';
+const repairLink = (p: Record<string, any>) => (p.repair_id ? `#/repair/${p.repair_id}` : '#/messages');
+const lv = (p: Record<string, any>) => (Number(p.level) === 1 ? '【一级】' : '');
+const hhmm = (iso: unknown) => (iso ? new Date(String(iso)).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+const siteLink = (p: Record<string, any>) =>
+  p.biz_type === 'REPAIR' ? `#/repair/${p.biz_id}` : p.biz_type === 'ACCEPTANCE' ? `#/acceptance/${p.biz_id}` : p.biz_type === 'INSPECTION' ? `#/inspect/${p.biz_id}` : '#/messages';
 const yuan = (n: unknown) => (n == null ? '' : `¥${Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`);
 
 /** 按事件类型生成标题、内容与手机端跳转路径 */
@@ -441,6 +463,53 @@ export function renderNotification(eventType: string, payload: Record<string, an
       return { title: `呆滞库存 ${p.count ?? ''} 件`, content: `库龄超过 ${p.days ?? 180} 天：${Array.isArray(p.products) ? p.products.join('、') : ''}`, link_path: '#/messages' };
     case 'ASSET_CHECK_ASSIGNED':
       return { title: `${p.year ?? ''} 年度设备核对`, content: `你有 ${p.count ?? ''} 台在用设备全年未扫到，请现场核对`, link_path: '#/messages' };
+    // ---------------- 现场运维（S6） ----------------
+    case 'REPAIR_LEVEL1':
+      return { title: `【一级故障】${p.terminal_customer_name ?? ''} ${p.model_name ?? ''}`, content: `${p.ticket_no ?? ''}：${p.issue ?? ''}，请立即响应`, link_path: repairLink(p), biz_no: p.ticket_no };
+    case 'REPAIR_RESPONSE_DUE':
+      return { title: `${lv(p)}维修待响应：${p.ticket_no ?? ''}`, content: `${p.terminal_customer_name ?? ''} ${p.model_name ?? ''}，${hhmm(p.due_at)} 前须有效响应`, link_path: repairLink(p), biz_no: p.ticket_no };
+    case 'REPAIR_ESCALATED':
+      return { title: `${lv(p)}维修响应超时${p.stage === 2 ? '（已升级部门负责人）' : '（已升级运维负责人）'}`, content: `${p.ticket_no ?? ''} ${p.terminal_customer_name ?? ''}，已超时 ${p.overdue_minutes ?? ''} 分钟`, link_path: repairLink(p), biz_no: p.ticket_no };
+    case 'REPAIR_ONSITE_DUE':
+      return { title: `${lv(p)}维修待到场：${p.ticket_no ?? ''}`, content: `${p.terminal_customer_name ?? ''}，${hhmm(p.due_at)} 前须到场`, link_path: repairLink(p), biz_no: p.ticket_no };
+    case 'REPAIR_ONSITE_OVERDUE':
+      return { title: `${lv(p)}维修到场超时：${p.ticket_no ?? ''}`, content: `${p.terminal_customer_name ?? ''}，已超时 ${p.overdue_minutes ?? ''} 分钟`, link_path: repairLink(p), biz_no: p.ticket_no };
+    case 'REPAIR_HOLD_LONG':
+      return { title: `维修挂起过久：${p.ticket_no ?? ''}`, content: `${p.terminal_customer_name ?? ''}，${p.hold_reason ?? ''}，自 ${String(p.since ?? '').slice(0, 10)} 起`, link_path: repairLink(p), biz_no: p.ticket_no };
+    case 'REPAIR_ASSIGNED':
+      return { title: `${lv(p)}维修工单转给你：${p.ticket_no ?? ''}`, content: `${p.terminal_customer_name ?? ''} ${p.model_name ?? ''}：${p.issue ?? ''}${p.reason ? `（${p.reason}）` : ''}`, link_path: repairLink(p), biz_no: p.ticket_no };
+    case 'REPAIR_OUT_OVERDUE':
+      return { title: `送修超期：${p.out_no ?? ''}`, content: `${p.supplier ?? ''}，预计 ${p.eta ?? ''} 返回`, link_path: '#/messages', biz_no: p.out_no };
+    case 'PLAN_ASSIGNED':
+      return { title: `巡查养护计划转给你：${p.plan_no ?? ''}`, content: `${p.due_date ?? ''} 前完成${p.reason ? `（${p.reason}）` : ''}`, link_path: '#/plans', biz_no: p.plan_no };
+    case 'PLAN_DUE_SOON':
+      return { title: `${p.kind_label ?? '巡查养护'}即将到期`, content: `${p.terminal_customer_name ?? ''} ${p.model_name ?? ''} ${p.sn ?? ''}，${p.due_date ?? ''} 截止`, link_path: '#/plans', biz_no: p.plan_no };
+    case 'PLAN_OVERDUE':
+      return { title: `${p.kind_label ?? '巡查养护'}已逾期`, content: `${p.terminal_customer_name ?? ''} ${p.model_name ?? ''} ${p.sn ?? ''}，应于 ${p.due_date ?? ''} 完成`, link_path: '#/plans', biz_no: p.plan_no };
+    case 'SITE_CONFIRM_PENDING':
+      return { title: `院方未确认：${p.title ?? ''}`, content: `${p.device ?? ''}，已 3 个工作日未确认，请联系院方`, link_path: siteLink(p), biz_no: p.title };
+    case 'SITE_CONFIRM_OBJECTED':
+      return { title: `院方有异议：${p.title ?? ''}`, content: `${p.device ?? ''}：${p.objection ?? ''}`, link_path: siteLink(p), biz_no: p.title };
+    case 'SITE_ISSUE_ASSIGNED':
+      return { title: `${p.severity === 'HIGH' ? '【高】' : ''}异常待处理：${p.issue_no ?? ''}`, content: `${p.description ?? ''}，${p.due_date ?? ''} 前关闭`, link_path: '#/issues', biz_no: p.issue_no };
+    case 'SITE_ISSUE_DUE':
+      return { title: `异常明天到期：${p.issue_no ?? ''}`, content: p.description ?? '', link_path: '#/issues', biz_no: p.issue_no };
+    case 'SITE_ISSUE_OVERDUE':
+      return { title: `异常已逾期${p.escalated ? '（已通知运维负责人）' : ''}：${p.issue_no ?? ''}`, content: `${p.description ?? ''}，应于 ${p.due_date ?? ''} 关闭`, link_path: '#/issues', biz_no: p.issue_no };
+    case 'SITE_PROFILE_INCOMPLETE':
+      return { title: `运维档案不完整：${p.terminal_customer_name ?? ''}`, content: `缺：${Array.isArray(p.gaps) ? p.gaps.join('、') : ''}`, link_path: '#/messages' };
+    case 'DEVICE_NOT_FOUND':
+      return { title: `现场找不到设备：${p.sn ?? ''}`, content: `${p.terminal_customer_name ?? ''} ${p.model_name ?? ''}：${p.description ?? ''}`, link_path: p.sn ? `#/d/${encodeURIComponent(p.sn)}` : '#/messages', biz_no: p.sn };
+    case 'DEVICE_SUSPENDED_LONG':
+      return { title: `设备停用满 30 天：${p.sn ?? ''}`, content: `${p.terminal_customer_name ?? ''} ${p.model_name ?? ''}，恢复使用前须完成专项检查（${p.plan_no ?? ''}）`, link_path: '#/plans', biz_no: p.sn };
+    case 'ACCEPTANCE_DONE':
+      return { title: `安装验收完成：${p.contract_no ?? ''}`, content: `${p.acceptance_no ?? ''}，${p.devices ?? ''} 台设备已投用`, link_path: link, biz_no: p.acceptance_no };
+    case 'RETEST_DUE':
+      return { title: `补考提醒：${p.name ?? ''}`, content: `${p.dept_name ?? ''}，${p.retest_due ?? ''} 前完成补训复考`, link_path: p.training_id ? `#/training/${p.training_id}` : '#/messages', biz_no: p.training_no };
+    case 'NEW_STAFF_UNTRAINED':
+      return { title: `新进人员未考核：${p.name ?? ''}`, content: `${p.terminal_customer_name ?? ''} ${p.dept_name ?? ''}，登记已满 7 天，独立操作前须培训考核`, link_path: '#/messages' };
+    case 'SPD_CHECK_TODO':
+      return { title: `SPD 对接核查：${p.terminal_customer_name ?? ''}`, content: `请填写 ${p.month ?? ''} 日清月结与预警推送核查`, link_path: '#/spd-check', biz_no: p.month };
     default:
       return { title: String(p.title ?? eventType), content: String(p.content ?? ''), link_path: link };
   }

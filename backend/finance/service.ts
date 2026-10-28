@@ -40,6 +40,9 @@ export interface TermRow {
 }
 
 export class FinanceService {
+  /** S6：销售合同最后一台设备的安装验收日期（未全部验收为 null） */
+  acceptanceDateOf: ((salesContractId: number) => string | null) | null = null;
+
   constructor(private db: Database.Database) {}
 
   terms(type: Kind, id: number): TermRow[] {
@@ -75,7 +78,8 @@ export class FinanceService {
       signed_copy_date: attachmentDate('SIGNED_COPY'),
       first_execution_date: first,
       full_execution_date: full,
-      acceptance_date: attachmentDate('ACCEPTANCE'),
+      // 验收：系统内安装验收优先，无安装验收的合同取上传验收单的日期
+      acceptance_date: (type === 'SALES' ? this.acceptanceDateOf?.(id) : null) ?? attachmentDate('ACCEPTANCE'),
       warranty_end_date: c.warranty_end_date ?? null,
     };
   }

@@ -153,6 +153,8 @@ export interface ScopeContext {
 export interface ScopedRow {
   created_by_id?: number | null;
   owner_id?: number | null;
+  /** 当前处理人（维修工单的处理工程师）：与负责人同样算“我的” */
+  handler_id?: number | null;
   customer_id?: number | null;
   terminal_customer_id?: number | null;
   /** 设备、库存单据等通过合同判定 */
@@ -163,9 +165,9 @@ export interface ScopedRow {
   contract_key?: string | null;
 }
 
-const isMine = (row: ScopedRow, userId: number) => row.created_by_id === userId || row.owner_id === userId;
+const isMine = (row: ScopedRow, userId: number) => row.created_by_id === userId || row.owner_id === userId || row.handler_id === userId;
 const isInUserSet = (row: ScopedRow, users: ReadonlySet<number>) =>
-  (row.created_by_id != null && users.has(row.created_by_id)) || (row.owner_id != null && users.has(row.owner_id));
+  (row.created_by_id != null && users.has(row.created_by_id)) || (row.owner_id != null && users.has(row.owner_id)) || (row.handler_id != null && users.has(row.handler_id));
 
 function matchesScope(entity: ScopedEntity, row: ScopedRow, scope: ScopeRule, ctx: ScopeContext): boolean {
   const viaContract = entity === 'DEVICE' || entity === 'STOCK_DOCUMENT';

@@ -13,6 +13,7 @@ import {
   type RepairStatusId,
 } from '../../shared/domain/repairFlow';
 import { localDate } from '../../shared/domain/workCalendar';
+import { predictLevel, type RepairMode } from '../../shared/domain/repairSla';
 import { actorId, actorName, currentUser } from '../auth';
 import { emitEvent, FlowError, nowIso } from '../flow/common';
 
@@ -45,6 +46,17 @@ export interface RepairCreateInput {
   source?: RepairSource;
   reporter_name?: string | null;
   reporter_phone?: string | null;
+  /** S6：现场维修 / 返厂维修；缺省按来源与设备运行状态判断 */
+  repair_mode?: RepairMode | null;
+}
+
+/** 维修方式缺省（S6 需求 10.1）：设备在本公司库存 → 返厂；扫码、手机报修或设备在医院（已安装 / 待安装）→ 现场；其余保持原返厂行为 */
+export function defaultRepairMode(source: RepairSource, device: { status_id: string; operation_status?: string | null }, requested?: string | null): RepairMode {
+  if (requested === 'ONSITE' || requested === 'DEPOT') return requested;
+  if (device.status_id === 'STOCK') return 'DEPOT';
+  if (source === 'PUBLIC_SCAN' || source === 'MOBILE') return 'ONSITE';
+  if (['PENDING_INSTALL', 'TRIAL', 'IN_USE', 'SUSPENDED'].includes(String(device.operation_status || ''))) return 'ONSITE';
+  return 'DEPOT';
 }
 
 /** 手机端操作在日志里注明来源 */
@@ -71,8 +83,10 @@ export class RepairService {
     return no;
   }
 
-  /** 负责该终端客户的运维工程师（数据范围含该终端客户或其客户）；没有则为运维负责人 */
+  /** 负责该终端客户的运维工程师：运维档案的默认工程师（S6）；否则数据范围含该终端客户或其客户的工程师；都没有则为运维负责人 */
   engineersFor(customerId: number | null, terminalId: number | null): number[] {
+    const profile = terminalId ? (this.db.prepare(`SELECT p.engineer_id FROM site_profiles p JOIN users u ON u.id = p.engineer_id AND u.status = 'ACTIVE' WHERE p.terminal_customer_id = ?`).get(terminalId) as any) : null;
+    if (profile?.engineer_id) return [profile.engineer_id];
     const ids = (this.db.prepare(`
       SELECT DISTINCT s.user_id FROM user_data_scopes s
       JOIN user_roles r ON r.user_id = s.user_id AND r.role_code = 'ENGINEER'
@@ -82,6 +96,16 @@ export class RepairService {
     if (ids.length) return ids;
     const lead = this.deps.opsLeadId();
     return lead ? [lead] : [];
+  }
+
+  /** 驻场人员（S6 运维档案） */
+  siteStaff(terminalId: number): number[] {
+    const row = this.db.prepare('SELECT site_staff_ids FROM site_profiles WHERE terminal_customer_id = ?').get(terminalId) as any;
+    try {
+      return (JSON.parse(row?.site_staff_ids || '[]') as unknown[]).map(Number).filter((n) => n > 0);
+    } catch {
+      return [];
+    }
   }
 
   create(input: RepairCreateInput): { id: number; ticket_no: string } {
@@ -115,6 +139,12 @@ export class RepairService {
     const now = nowIso();
     const me = actorId() || null;
 
+    // S6：维修方式与级别
+    const mode = defaultRepairMode(source, device, input.repair_mode);
+    const category = (this.db.prepare('SELECT device_category FROM products WHERE id = ?').get(device.product_model_id) as any)?.device_category ?? null;
+    const rules = this.db.prepare('SELECT * FROM repair_level_rules').all() as any[];
+    const level = predictLevel(category, input.symptom ?? null, rules, issue);
+
     let id = 0;
     this.db.transaction(() => {
       id = Number(this.db.prepare(`
@@ -126,21 +156,39 @@ export class RepairService {
       `).run(
         ticketNo, device.id, sn, device.model_name, customer?.id ?? null, customer?.name ?? null, terminal?.id ?? null, terminal?.name ?? device.current_company_name ?? null,
         issue, localDate(Date.now()), input.problem_category || null, input.fault_reason || null, input.solution || null, input.parts_replaced || null,
-        input.repair_cost ?? null, input.result_notes || null, JSON.stringify(input.custom_fields || {}), me, me, source,
+        input.repair_cost ?? null, input.result_notes || null, JSON.stringify(input.custom_fields || {}), me,
+        // 免登录扫码报修没有登记人：负责人取该医院的默认运维工程师（S6），以便其按数据范围看到并处理
+        me ?? this.engineersFor(customer?.id ?? null, terminal?.id ?? contract?.terminal_customer_id ?? null)[0] ?? null, source,
         input.reporter_name || null, input.reporter_phone || null, input.symptom || null, now
       ).lastInsertRowid);
-      this.db.prepare(`UPDATE devices SET status_id = 'REPAIR', status_name = '维修中', last_seen_at = ? WHERE id = ?`).run(now, device.id);
-      this.deps.createMovement(
-        device.product_model_id, device.model_name, device.location || '未指定', 'REPAIR_OUT', '维修出库', -1, ticketNo, null, null,
-        customer?.id ?? null, customer?.name ?? null, terminal?.id ?? null, terminal?.name ?? null
-      );
+      this.db.prepare('UPDATE repair_tickets SET repair_mode = ?, level = ?, depot_prev_status = ?, depot_prev_warehouse_id = ?, depot_prev_location = ? WHERE id = ?')
+        .run(mode, level, mode === 'DEPOT' ? device.status_id : null, mode === 'DEPOT' ? device.warehouse_id ?? null : null, mode === 'DEPOT' ? device.location ?? null : null, id);
+      this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(now, device.id);
+      // 现场维修不改库存状态、不记流水（S6 需求 10.2）；返厂维修保持原行为
+      if (mode === 'DEPOT') {
+        this.db.prepare(`UPDATE devices SET status_id = 'REPAIR', status_name = '维修中' WHERE id = ?`).run(device.id);
+        this.deps.createMovement(
+          device.product_model_id, device.model_name, device.location || '未指定', 'REPAIR_OUT', '维修出库', -1, ticketNo, null, null,
+          customer?.id ?? null, customer?.name ?? null, terminal?.id ?? null, terminal?.name ?? null
+        );
+      }
       const label = source === 'PUBLIC_SCAN' ? `扫码报修（${input.reporter_name || '医院人员'} ${input.reporter_phone || ''}）` : source === 'PROXY' ? `代录报修（${input.reporter_name || ''}）` : '';
       this.deps.log(id, 'CREATE', `创建维修工单 ${ticketNo}${sourceTag()}${label ? `，${label}` : ''}${input.problem_category ? `，问题分类: ${input.problem_category}` : ''}`);
+      const terminalOf = terminal?.id ?? contract?.terminal_customer_id ?? null;
       emitEvent(this.db, 'REPAIR_CREATED', {
         bizType: 'REPAIR', bizId: id, receivers: this.engineersFor(customer?.id ?? null, terminal?.id ?? contract?.terminal_customer_id ?? null),
         urgent: false,
-        payload: { repair_id: id, ticket_no: ticketNo, model_name: device.model_name, sn, terminal_customer_name: terminal?.name ?? device.current_company_name ?? '', issue, source },
+        payload: { repair_id: id, ticket_no: ticketNo, model_name: device.model_name, sn, terminal_customer_name: terminal?.name ?? device.current_company_name ?? '', issue, source, level, repair_mode: mode },
       });
+      // 一级故障：立即推送工程师、运维负责人、驻场人员，必达（S6 需求 11.7）
+      if (level === 1) {
+        const staff = terminalOf ? this.siteStaff(terminalOf) : [];
+        emitEvent(this.db, 'REPAIR_LEVEL1', {
+          bizType: 'REPAIR', bizId: id, urgent: true,
+          receivers: [...this.engineersFor(customer?.id ?? null, terminalOf), this.deps.opsLeadId() ?? 0, ...staff],
+          payload: { repair_id: id, ticket_no: ticketNo, model_name: device.model_name, sn, terminal_customer_name: terminal?.name ?? device.current_company_name ?? '', issue, sms: true },
+        });
+      }
     })();
     return { id, ticket_no: ticketNo };
   }
@@ -194,6 +242,8 @@ export class RepairService {
     // 先按“本次填写 + 已有记录”校验，通过后才保存，避免校验失败时留下半截记录
     const current = this.get(id);
     if (!current) throw new FlowError(404, '维修工单不存在');
+    // 现场改返厂后设备已进维修区（经库存账），须按去向完成（S6 需求 11.3），不能走“完成即回库”
+    if (current.repair_mode === 'DEPOT' && current.depot_pickup_at && !current.depot_destination) throw new FlowError(409, '返厂维修请登记去向（送回原医院 / 入库 / 报废）');
     const { ticket, status } = this.transition(id, 'COMPLETE', {
       problem_category: body.problem_category || current.problem_category,
       result_notes: body.result_notes || current.result_notes,
@@ -202,10 +252,15 @@ export class RepairService {
       if (Object.keys(body).some((k) => ['problem_category', 'fault_reason', 'solution', 'parts_replaced', 'repair_cost', 'result_notes'].includes(k))) {
         this.progress(id, body);
       }
-      this.setStatus(id, ticket.status_name || '维修中', status, `completed_at = '${nowIso()}'`);
+      const closedAt = nowIso();
+      this.setStatus(id, ticket.status_name || '维修中', status, `completed_at = '${closedAt}'`);
+      // 未经院方确认的直接完成（电脑端旧流程、远程处理）：关闭方式记为 DIRECT
+      this.db.prepare(`UPDATE repair_tickets SET closed_at = COALESCE(closed_at, ?), close_mode = COALESCE(close_mode, 'DIRECT'), recovered_at = COALESCE(recovered_at, ?),
+        depot_destination = CASE WHEN repair_mode = 'DEPOT' THEN COALESCE(depot_destination, 'TO_STOCK') ELSE depot_destination END WHERE id = ?`).run(closedAt, closedAt, id);
       if (!ticket.technician) this.db.prepare('UPDATE repair_tickets SET technician = ?, technician_id = ? WHERE id = ?').run(actorName(), actorId() || null, id);
       const dev = this.db.prepare('SELECT * FROM devices WHERE serial_number = ?').get(ticket.device_sn) as any;
-      if (dev) {
+      // 现场维修不改库存状态；返厂维修“完成即回库”只保留给去向为入库的情况（S6 需求 10.6）
+      if (dev && (ticket.repair_mode || 'DEPOT') === 'DEPOT' && dev.status_id === 'REPAIR') {
         this.db.prepare(`UPDATE devices SET status_id = 'STOCK', status_name = '在库', last_seen_at = ? WHERE id = ?`).run(nowIso(), dev.id);
         this.deps.createMovement(
           dev.product_model_id, dev.model_name, dev.location || '未指定', 'REPAIR_IN', '维修归还', 1, ticket.ticket_no, null, null,
@@ -223,8 +278,9 @@ export class RepairService {
       this.db.prepare('UPDATE repair_tickets SET reopen_count = COALESCE(reopen_count, 0) + 1, completed_at = NULL, accepted_at = ? WHERE id = ?').run(nowIso(), id);
       this.setStatus(id, ticket.status_name || '已完成', status, '');
       this.deps.log(id, 'REOPEN', `重新打开${sourceTag()}：${String(reason).trim()}`);
+      this.db.prepare('UPDATE repair_tickets SET closed_at = NULL, close_mode = NULL, recovered_at = NULL WHERE id = ?').run(id);
       const dev = this.db.prepare('SELECT * FROM devices WHERE serial_number = ?').get(ticket.device_sn) as any;
-      if (dev) {
+      if (dev && (ticket.repair_mode || 'DEPOT') === 'DEPOT' && dev.status_id === 'STOCK') {
         this.db.prepare(`UPDATE devices SET status_id = 'REPAIR', status_name = '维修中' WHERE id = ?`).run(dev.id);
         this.deps.createMovement(
           dev.product_model_id, dev.model_name, dev.location || '未指定', 'REPAIR_OUT', '维修出库', -1, ticket.ticket_no, null, null,

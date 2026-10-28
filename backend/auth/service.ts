@@ -233,6 +233,9 @@ export class RequestScope {
         };
       case 'LOAN':
         return { created_by_id: row.created_by_id, owner_id: row.owner_id, customer_id: row.borrower_id, terminal_customer_id: row.terminal_customer_id };
+      case 'REPAIR':
+        // 被派单 / 改派的工程师可见（S6）
+        return { created_by_id: row.created_by_id, owner_id: row.owner_id, handler_id: row.technician_id, customer_id: row.customer_id, terminal_customer_id: row.terminal_customer_id };
       case 'DEVICE': {
         // 按客户 / 终端客户授权时，设备通过其销售合同的客户判定（与设备列表 deviceSql 口径一致）
         const sales = this.salesParties(row.sales_contract_id);

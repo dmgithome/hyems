@@ -1,6 +1,6 @@
-// 我的：仓储作业入口、代理设置、提醒设置（类别开关、免打扰）、微信绑定与解绑、深色模式、退出
+// 我的：仓储作业入口、现场运维入口（S6）、代理设置、提醒设置（类别开关、免打扰）、微信绑定与解绑、深色模式、退出
 import React, { useEffect, useState } from 'react';
-import { ArrowLeftRight, ClipboardCheck, ClipboardList, LogOut, Moon, PackageCheck, Stamp, Sun } from 'lucide-react';
+import { ArrowLeftRight, BadgeCheck, CircleAlert, ClipboardCheck, ClipboardList, FileSearch, GraduationCap, LogOut, Moon, PackageCheck, Stamp, Sun } from 'lucide-react';
 import { http, shortTime } from '../lib';
 import { Card, Empty, Field, Item, Page, Sheet, UserSelect, useApp } from '../ui';
 
@@ -98,6 +98,18 @@ export function MePage() {
           <Item href="#/confirm" icon={<Stamp size={18} />} title="我的确认" />
         </div>
       </Card>
+
+      {can(['site.view', 'site.inspect', 'site.acceptance', 'site.training']) && (
+        <Card title="现场运维">
+          <div className="m-list">
+            {can('site.inspect') && <Item href="#/plans" icon={<ClipboardList size={18} />} title="我的巡查养护计划" />}
+            {can(['site.view', 'site.inspect']) && <Item href="#/issues" icon={<CircleAlert size={18} />} title="我的异常跟踪" />}
+            {can('site.acceptance') && <Item href="#/acceptances" icon={<BadgeCheck size={18} />} title="安装验收" />}
+            {can('site.training') && <Item href="#/trainings" icon={<GraduationCap size={18} />} title="培训考核" />}
+            {can('site.view') && <Item href="#/spd-check" icon={<FileSearch size={18} />} title="SPD 对接核查 / 新进人员" />}
+          </div>
+        </Card>
+      )}
 
       <Card title="代理" count={<button className="m-btn sm" onClick={() => setSheet(true)}>设置代理</button>}>
         {active.length === 0 && forMe.length === 0 && <Empty>没有生效中的代理</Empty>}

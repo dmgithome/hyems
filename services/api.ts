@@ -54,8 +54,17 @@ import type {
     ScrapOrder, ScrapInput, ConfirmConfigs, ConfirmFlowView, MyConfirmTask, ConfirmTaskDetail,
     StocktakeListItem, StocktakeDetail, StocktakeCreateInput, StocktakeProgress, StocktakeDiffsView,
     StocktakeSchedule, StocktakeScheduleInput, AssetCheck,
+    // 现场运维（S6）
+    SiteProfileRow, SiteProfile, SiteProfileInput, SiteOpenWork, SiteLocation, SiteLocationInput, DeviceSiteView,
+    CheckItem, CheckItemInput, PlanRule, RepairLevelRule, EmergencyPlanSetting, AnnualPlanView,
+    SiteConfirmation, SiteConfirmRequest, Acceptance, AcceptanceCandidate, AcceptanceContract, AcceptanceCreateInput, AcceptanceConfirmInput,
+    MaintenancePlan, InspectionRecordRow, InspectionRecord, SiteIssue, SiteIssueInput, RepairSiteView, RepairOut,
+    Training, TrainingInput, AttendeeInput, NewStaff, SpdCheck, SpdCheckInput, AssessmentBoard,
+    MonthlyReport, MonthlyReportListItem, MonthlyReportInput,
 } from '../types';
 import type { ConfirmBizType, ConfirmStepConfig } from '../shared/domain/confirmFlow';
+import type { AcceptanceTest, CheckResultInput, DeviceCategory, ExamItem } from '../shared/domain/siteOps';
+import type { SlaConfig } from '../shared/domain/repairSla';
 import type { PermissionDef } from '../shared/domain/permissions';
 
 // 开发时由 Vite 代理到后端（同源，登录 Cookie 直接生效）
@@ -1171,6 +1180,173 @@ export const api = {
     getAssetChecks: (year: number) => request(`/asset-checks?year=${year}`) as Promise<AssetCheck[]>,
     saveAssetCheckResult: (id: number, data: { status: AssetCheck['status']; note?: string; location?: string }) =>
         mutate<AssetCheck>(`/asset-checks/${id}/result`, json('POST', data), ['devices']),
+
+    // ============================================
+    // 现场运维（S6）
+    // ============================================
+    // 运维档案、安装位置、设备类别、设备运行状态
+    getSiteProfiles: () => request('/site-profiles') as Promise<SiteProfileRow[]>,
+    getSiteProfile: (terminalId: number) => request(`/site-profiles/${terminalId}`) as Promise<SiteProfile>,
+    saveSiteProfile: (terminalId: number, data: SiteProfileInput) =>
+        mutate<SiteProfile>(`/site-profiles/${terminalId}`, json('PUT', data), ['site']),
+    /** 改默认工程师前预览：原工程师在本院未完成的计划、工单、异常 */
+    getSiteOpenWork: (terminalId: number, engineerId: number) =>
+        request(`/site-profiles/${terminalId}/open-work?engineer_id=${engineerId}`) as Promise<SiteOpenWork>,
+    getSiteLocations: (terminalId: number, all = false) =>
+        request(`/site-locations${toQuery({ terminal_customer_id: terminalId, all: all ? 1 : undefined })}`) as Promise<SiteLocation[]>,
+    createSiteLocation: (data: SiteLocationInput) => mutate<SiteLocation>('/site-locations', json('POST', data), ['site']),
+    updateSiteLocation: (id: number, data: SiteLocationInput) => mutate<SiteLocation>(`/site-locations/${id}`, json('PUT', data), ['site']),
+    setProductDeviceCategory: (productId: number, device_category: DeviceCategory | null) =>
+        mutate<{ id: number; model_name: string; device_category: DeviceCategory | null }>(`/products/${productId}/device-category`, json('PUT', { device_category }), ['inventory', 'site']),
+    getDeviceSite: (deviceId: number) => request(`/devices/${deviceId}/site`) as Promise<DeviceSiteView>,
+    moveDeviceSite: (deviceId: number, data: { site_location_id: number; note?: string; photo_ids?: number[] }) =>
+        mutate<DeviceSiteView>(`/devices/${deviceId}/site-move`, json('POST', data), ['site', 'devices']),
+    suspendDevice: (deviceId: number, data: { reason: string; expected_resume_at?: string }) =>
+        mutate<DeviceSiteView>(`/devices/${deviceId}/suspend`, json('POST', data), ['site', 'devices']),
+    resumeDevice: (deviceId: number) => mutate<DeviceSiteView>(`/devices/${deviceId}/resume`, json('POST', {}), ['site', 'devices']),
+    withdrawDevice: (deviceId: number, data: { reason: string; ref?: string }) =>
+        mutate<DeviceSiteView>(`/devices/${deviceId}/withdraw`, json('POST', data), ['site', 'devices']),
+    getEmergencyPlan: () => request('/system-settings/emergency-plan') as Promise<EmergencyPlanSetting>,
+    saveEmergencyPlan: (attachment_id: number | null) =>
+        mutate<EmergencyPlanSetting>('/system-settings/emergency-plan', json('PUT', { attachment_id }), ['site']),
+
+    // 检查项、计划规则、年度运维计划
+    getCheckItems: (params: { device_category?: string; kind?: string; all?: boolean } = {}) =>
+        request(`/check-items${toQuery({ device_category: params.device_category, kind: params.kind, all: params.all ? 1 : undefined })}`) as Promise<CheckItem[]>,
+    createCheckItem: (data: CheckItemInput) => mutate<CheckItem>('/check-items', json('POST', data), ['site']),
+    updateCheckItem: (id: number, data: CheckItemInput) => mutate<CheckItem>(`/check-items/${id}`, json('PUT', data), ['site']),
+    getPlanRules: () => request('/plan-rules') as Promise<PlanRule[]>,
+    savePlanRules: (rules: PlanRule[]) => mutate<PlanRule[]>('/plan-rules', json('PUT', { rules }), ['site']),
+    getAnnualPlan: (year: number) => request(`/annual-plan?year=${year}`) as Promise<AnnualPlanView>,
+    downloadAnnualPlan: (year: number) => downloadFile(`/annual-plan/export?year=${year}`, `年度运维计划-${year}.csv`),
+
+    // 维修时限、分级规则、考核评分项
+    getRepairSla: () => request('/system-settings/repair-sla') as Promise<SlaConfig>,
+    saveRepairSla: (data: Partial<SlaConfig>) => mutate<SlaConfig>('/system-settings/repair-sla', json('PUT', data), ['site']),
+    getRepairLevelRules: () => request('/repair-level-rules') as Promise<RepairLevelRule[]>,
+    saveRepairLevelRules: (rules: RepairLevelRule[]) => mutate<RepairLevelRule[]>('/repair-level-rules', json('PUT', { rules }), ['site']),
+    getExamItems: () => request('/exam-items') as Promise<ExamItem[]>,
+    saveExamItems: (items: ExamItem[]) => mutate<ExamItem[]>('/exam-items', json('PUT', { items }), ['site']),
+
+    // 安装验收
+    getAcceptances: (params: { status?: string; sales_contract_id?: number | null; terminal_customer_id?: number | null; mine?: boolean } = {}) =>
+        request(`/acceptances${toQuery({ status: params.status, sales_contract_id: params.sales_contract_id, terminal_customer_id: params.terminal_customer_id, mine: params.mine ? 1 : undefined })}`) as Promise<Acceptance[]>,
+    getAcceptance: (id: number) => request(`/acceptances/${id}`) as Promise<Acceptance>,
+    /** 已审核、还有待验收设备的销售合同（验收建单选合同用） */
+    getAcceptanceContracts: (terminalId?: number | null) =>
+        request(`/acceptances/contracts${toQuery({ terminal_customer_id: terminalId })}`) as Promise<AcceptanceContract[]>,
+    /** 验收测试项模板：新建验收单复制模板，已建的保留自己的副本 */
+    getAcceptanceTestTemplate: () => request('/acceptance-tests') as Promise<AcceptanceTest[]>,
+    saveAcceptanceTestTemplate: (tests: Array<Pick<AcceptanceTest, 'code' | 'name' | 'content'>>) =>
+        mutate<AcceptanceTest[]>('/acceptance-tests', json('PUT', { tests }), ['site']),
+    getAcceptanceCandidates: (salesContractId: number) =>
+        request(`/acceptances/candidates?sales_contract_id=${salesContractId}`) as Promise<AcceptanceCandidate[]>,
+    createAcceptance: (data: AcceptanceCreateInput) => mutate<Acceptance>('/acceptances', json('POST', data), ['site']),
+    updateAcceptance: (id: number, data: { tests?: AcceptanceTest[]; devices?: Array<{ device_id: number; site_location_id: number; result?: 'PASS' | 'FAIL' }>; training_id?: number | null; hospital_acceptor?: string }) =>
+        mutate<Acceptance>(`/acceptances/${id}`, json('PUT', data), ['site']),
+    acceptanceTrial: (id: number) => mutate<Acceptance>(`/acceptances/${id}/trial`, json('POST', {}), ['site', 'devices']),
+    /** 给出结论并发起院方确认（签名立即生效 / 短信等待）；不通过直接记为不通过 */
+    acceptanceRequestConfirm: (id: number, data: AcceptanceConfirmInput) =>
+        mutate<Acceptance>(`/acceptances/${id}/request-confirm`, json('POST', data), ['site', 'devices', 'contracts']),
+    revokeAcceptance: (id: number, reason: string) =>
+        mutate<Acceptance>(`/acceptances/${id}/revoke`, json('POST', { reason }), ['site', 'devices', 'contracts']),
+
+    // 院方确认（巡查养护记录、维修工单、安装验收共用）
+    getSiteConfirmations: (bizType: SiteConfirmation['biz_type'], bizId: number) =>
+        request(`/site-confirmations?biz_type=${bizType}&biz_id=${bizId}`) as Promise<SiteConfirmation[]>,
+    requestSiteConfirmation: (data: { biz_type: SiteConfirmation['biz_type']; biz_id: number } & SiteConfirmRequest) =>
+        mutate<SiteConfirmation[]>('/site-confirmations', json('POST', data), ['site', 'devices', 'contracts']),
+    resendSiteConfirmation: (id: number) => mutate<SiteConfirmation[]>(`/site-confirmations/${id}/resend`, json('POST', {}), ['site']),
+    closeSiteConfirmationUnconfirmed: (id: number, note: string) =>
+        mutate<SiteConfirmation[]>(`/site-confirmations/${id}/close-unconfirmed`, json('POST', { note }), ['site', 'devices', 'contracts']),
+
+    // 巡查养护计划与记录
+    getMaintenancePlans: (params: { status?: string; kind?: string; terminal_customer_id?: number | null; engineer_id?: number | null; mine?: boolean } = {}) =>
+        request(`/maintenance-plans${toQuery({ status: params.status, kind: params.kind, terminal_customer_id: params.terminal_customer_id, engineer_id: params.engineer_id, mine: params.mine ? 1 : undefined })}`) as Promise<MaintenancePlan[]>,
+    generateMaintenancePlans: () => mutate<{ created: number }>('/maintenance-plans/generate', json('POST', {}), ['site']),
+    createSpecialPlan: (data: { device_id: number; reason: string; due_date?: string }) =>
+        mutate<MaintenancePlan>('/maintenance-plans/special', json('POST', data), ['site']),
+    reassignPlan: (id: number, to_user_id: number, reason: string) =>
+        mutate<MaintenancePlan>(`/maintenance-plans/${id}/reassign`, json('POST', { to_user_id, reason }), ['site']),
+    adjustPlan: (id: number, data: { plan_date?: string; due_date?: string; reason: string }) =>
+        mutate<MaintenancePlan>(`/maintenance-plans/${id}/adjust`, json('POST', data), ['site']),
+    getInspectionRecords: (params: { device_id?: number | null; terminal_customer_id?: number | null; kind?: string; status?: string; month?: string; mine?: boolean } = {}) =>
+        request(`/inspection-records${toQuery({ device_id: params.device_id, terminal_customer_id: params.terminal_customer_id, kind: params.kind, status: params.status, month: params.month, mine: params.mine ? 1 : undefined })}`) as Promise<InspectionRecordRow[]>,
+    getInspectionRecord: (id: number) => request(`/inspection-records/${id}`) as Promise<InspectionRecord>,
+    printInspectionRecord: (id: number) => openHtml(`/inspection-records/${id}/print`, `巡查养护记录-${id}.html`),
+    correctInspectionRecord: (id: number, data: { reason: string; results?: CheckResultInput[]; note?: string }) =>
+        mutate<InspectionRecord>(`/inspection-records/${id}/correct`, json('POST', data), ['site']),
+    voidInspectionRecord: (id: number, reason: string) =>
+        mutate<InspectionRecord>(`/inspection-records/${id}/void`, json('POST', { reason }), ['site']),
+
+    // 异常跟踪
+    getSiteIssues: (params: { status?: string; mine?: boolean; terminal_customer_id?: number | null; device_id?: number | null } = {}) =>
+        request(`/site-issues${toQuery({ status: params.status, mine: params.mine ? 1 : undefined, terminal_customer_id: params.terminal_customer_id, device_id: params.device_id })}`) as Promise<SiteIssue[]>,
+    getSiteIssue: (id: number) => request(`/site-issues/${id}`) as Promise<SiteIssue>,
+    createSiteIssue: (data: SiteIssueInput) => mutate<SiteIssue>('/site-issues', json('POST', data), ['site']),
+    closeSiteIssue: (id: number, data: { verify_result: string; photo_ids?: number[] }) =>
+        mutate<SiteIssue>(`/site-issues/${id}/close`, json('POST', data), ['site']),
+    siteIssueToRepair: (id: number) => mutate<SiteIssue>(`/site-issues/${id}/to-repair`, json('POST', {}), ['site', 'devices']),
+    transferSiteIssue: (id: number, to_user_id: number, reason: string) =>
+        mutate<SiteIssue>(`/site-issues/${id}/transfer`, json('POST', { to_user_id, reason }), ['site']),
+    adjustSiteIssueDue: (id: number, due_date: string, reason: string) =>
+        mutate<SiteIssue>(`/site-issues/${id}/adjust-due`, json('POST', { due_date, reason }), ['site']),
+
+    // 维修：时限、现场 / 返厂、送修单
+    getRepairSite: (id: number) => request(`/repairs/${id}/site`) as Promise<RepairSiteView>,
+    /** 响应、到场、挂起、恢复处理、已恢复、调级、改方式、改派、取消、返厂完成 */
+    repairSiteAction: (id: number, action: 'respond' | 'onsite' | 'hold' | 'resume' | 'recover' | 'set-level' | 'set-mode' | 'reassign' | 'cancel' | 'depot-complete', body: Record<string, unknown> = {}) =>
+        mutate<RepairSiteView>(`/repairs/${id}/${action}`, json('POST', body), ['site', 'devices', 'inventory', 'warehouse']),
+    getRepairOuts: (params: { status?: string; ticket_id?: number | null } = {}) =>
+        request(`/repair-outs${toQuery({ status: params.status, ticket_id: params.ticket_id })}`) as Promise<RepairOut[]>,
+    createRepairOut: (data: { ticket_id?: number | null; device_id?: number | null; part_product_id?: number | null; part_sn?: string; supplier_id: number; eta?: string }) =>
+        mutate<RepairOut>('/repair-outs', json('POST', data), ['site']),
+    sendRepairOut: (id: number, data: { sent_at?: string; waybill?: string; eta?: string }) =>
+        mutate<RepairOut>(`/repair-outs/${id}/send`, json('POST', data), ['site']),
+    returnRepairOut: (id: number, data: { returned_at?: string; result: string; fee?: number | null }) =>
+        mutate<RepairOut>(`/repair-outs/${id}/return`, json('POST', data), ['site']),
+
+    // 培训考核、新进人员
+    getTrainings: (params: { terminal_customer_id?: number | null; mine?: boolean } = {}) =>
+        request(`/trainings${toQuery({ terminal_customer_id: params.terminal_customer_id, mine: params.mine ? 1 : undefined })}`) as Promise<Training[]>,
+    getTraining: (id: number) => request(`/trainings/${id}`) as Promise<Training>,
+    createTraining: (data: TrainingInput) => mutate<Training>('/trainings', json('POST', data), ['site']),
+    addTrainingPhotos: (id: number, photo_ids: number[]) => mutate<Training>(`/trainings/${id}/photos`, json('POST', { photo_ids }), ['site']),
+    addTrainingAttendee: (id: number, data: AttendeeInput) => mutate<Training>(`/trainings/${id}/attendees`, json('POST', data), ['site']),
+    voidTrainingAttendee: (attendeeId: number, reason: string) =>
+        mutate<Training>(`/training-attendees/${attendeeId}/void`, json('POST', { reason }), ['site']),
+    scoreTrainingAttendee: (attendeeId: number, data: { scores: Record<string, number>; retest?: boolean }) =>
+        mutate<{ result: { total: number; passed: boolean; failed_keys: string[] }; training: Training }>(`/training-attendees/${attendeeId}/scores`, json('POST', data), ['site']),
+    correctExamScore: (scoreId: number, data: { score: number; reason: string }) =>
+        mutate<Training>(`/exam-scores/${scoreId}/correct`, json('POST', data), ['site']),
+    printTraining: (id: number) => openHtml(`/trainings/${id}/print`, `培训签到-${id}.html`),
+    getNewStaff: (terminalId?: number | null) => request(`/new-staff${toQuery({ terminal_customer_id: terminalId })}`) as Promise<NewStaff[]>,
+    registerNewStaff: (data: { terminal_customer_id: number; name: string; dept_name?: string; phone: string }) =>
+        mutate<NewStaff>('/new-staff', json('POST', data), ['site']),
+
+    // SPD 对接核查
+    getSpdChecks: (params: { month?: string; terminal_customer_id?: number | null; mine?: boolean } = {}) =>
+        request(`/spd-checks${toQuery({ month: params.month, terminal_customer_id: params.terminal_customer_id, mine: params.mine ? 1 : undefined })}`) as Promise<SpdCheck[]>,
+    saveSpdCheck: (id: number, data: SpdCheckInput) => mutate<SpdCheck>(`/spd-checks/${id}`, json('PUT', data), ['site']),
+    submitSpdCheck: (id: number, data: SpdCheckInput) => mutate<SpdCheck>(`/spd-checks/${id}/submit`, json('POST', data), ['site']),
+    spdCheckToIssue: (id: number, data: { description: string; severity?: string }) =>
+        mutate<SiteIssue>(`/spd-checks/${id}/to-issue`, json('POST', data), ['site']),
+
+    // 考核看板、证据包、台账、运维月报
+    getAssessmentBoard: (params: { from?: string; to?: string; terminal_customer_id?: number | null } = {}) =>
+        request(`/assessment/board${toQuery(params)}`) as Promise<AssessmentBoard>,
+    downloadEvidence: (params: { terminal_customer_id: number; from?: string; to?: string }) =>
+        downloadFile(`/assessment/evidence${toQuery(params)}`, `考核证据包-${params.terminal_customer_id}.zip`),
+    downloadLedger: (code: 'hw-tz-01' | 'hw-tz-02' | 'hw-tz-03', params: { from?: string; to?: string; terminal_customer_id?: number | null } = {}) =>
+        downloadFile(`/ledgers/${code}${toQuery(params)}`, `${code.toUpperCase()}.zip`),
+    getMonthlyReports: () => request('/monthly-reports') as Promise<MonthlyReportListItem[]>,
+    getMonthlyReport: (month: string) => request(`/monthly-reports/${month}`) as Promise<MonthlyReport>,
+    saveMonthlyReport: (month: string, data: MonthlyReportInput) => mutate<MonthlyReport>(`/monthly-reports/${month}`, json('PUT', data), ['site']),
+    regenerateMonthlyReport: (month: string) => mutate<MonthlyReport>(`/monthly-reports/${month}/regenerate`, json('POST', {}), ['site']),
+    finalizeMonthlyReport: (month: string) => mutate<MonthlyReport>(`/monthly-reports/${month}/finalize`, json('POST', {}), ['site']),
+    reopenMonthlyReport: (month: string, reason: string) =>
+        mutate<MonthlyReport>(`/monthly-reports/${month}/reopen`, json('POST', { reason }), ['site']),
+    printMonthlyReport: (month: string) => openHtml(`/monthly-reports/${month}/print`, `运维月报-${month}.html`),
 };
 
 /** 查询串：跳过空值 */
@@ -1184,8 +1360,8 @@ function toQuery(params: Record<string, string | number | boolean | null | undef
     return s ? `?${s}` : '';
 }
 
-/** 下载文件（CSV 报表等）：带登录 Cookie 请求，文件名取 Content-Disposition */
-async function downloadFile(endpoint: string, fallbackName: string): Promise<void> {
+/** 下载 / 打印请求：带登录 Cookie；失败时抛出后端的中文提示 */
+async function fetchFile(endpoint: string): Promise<Response> {
     const res = await fetch(`${API_URL}${endpoint}`, { credentials: 'include' });
     if (!res.ok) {
         let message = `下载失败：${res.status}`;
@@ -1193,6 +1369,38 @@ async function downloadFile(endpoint: string, fallbackName: string): Promise<voi
         if (res.status === 401) useStore.getState().setCurrentUser(null);
         throw new ApiError(message, res.status);
     }
+    return res;
+}
+
+/**
+ * 打印版式（S6 巡查记录、培训签到表、运维月报）：带登录 Cookie 取 HTML 后在新窗口打开。
+ * 先同步开窗（须在点击事件里直接调用），避免取数后再开窗被浏览器拦截；被拦截时改为下载 HTML。
+ */
+async function openHtml(endpoint: string, fallbackName: string): Promise<void> {
+    const win = window.open('', '_blank');
+    try {
+        const html = await (await fetchFile(endpoint)).text();
+        if (!win) {
+            const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = fallbackName;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            return;
+        }
+        win.document.open();
+        win.document.write(html);
+        win.document.close();
+    } catch (e) {
+        win?.close();
+        throw e;
+    }
+}
+
+/** 下载文件（CSV 报表等）：带登录 Cookie 请求，文件名取 Content-Disposition */
+async function downloadFile(endpoint: string, fallbackName: string): Promise<void> {
+    const res = await fetchFile(endpoint);
     const disposition = res.headers.get('Content-Disposition') || '';
     const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
     const plain = /filename="?([^";]+)"?/i.exec(disposition);

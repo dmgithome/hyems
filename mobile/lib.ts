@@ -233,6 +233,39 @@ export async function uploadAttachment(entityType: string, entityId: number, kin
   return http<{ id: number; file_name: string; kind_label: string }>('/attachments', { form });
 }
 
+/** 上传已生成的文件（如院方手写签名 PNG），不压缩 */
+export async function uploadBlob(entityType: string, entityId: number, kind: string, blob: Blob, name: string) {
+  const form = new FormData();
+  form.append('entity_type', entityType);
+  form.append('entity_id', String(entityId));
+  form.append('kind', kind);
+  form.append('source', 'MOBILE');
+  form.append('file', blob, name);
+  return http<{ id: number; file_name: string; kind_label: string }>('/attachments', { form });
+}
+
+/** 附件在线查看地址（图片可直接作缩略图） */
+export const attachmentUrl = (id: number) => `/api/attachments/${id}/download`;
+
+/** 当前定位（用户允许时）：“纬度,经度”；拒绝、不支持或超时返回 null */
+export function currentGeo(timeout = 4000): Promise<string | null> {
+  if (!navigator.geolocation) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(null), timeout + 500);
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        window.clearTimeout(timer);
+        resolve(`${p.coords.latitude.toFixed(6)},${p.coords.longitude.toFixed(6)}`);
+      },
+      () => {
+        window.clearTimeout(timer);
+        resolve(null);
+      },
+      { enableHighAccuracy: false, timeout, maximumAge: 60_000 },
+    );
+  });
+}
+
 // --------------------------------------------
 // 格式化
 // --------------------------------------------
@@ -254,6 +287,18 @@ export const todayStr = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+/** 时长（分钟）：“45 分钟”“1 小时 20 分”“2 天 3 小时” */
+export const minutesText = (m: number) => {
+  const n = Math.max(0, Math.round(m));
+  if (n < 60) return `${n} 分钟`;
+  if (n < 24 * 60) return `${Math.floor(n / 60)} 小时${n % 60 ? ` ${n % 60} 分` : ''}`;
+  const h = Math.floor((n % (24 * 60)) / 60);
+  return `${Math.floor(n / (24 * 60))} 天${h ? ` ${h} 小时` : ''}`;
+};
+/** 两个日期（YYYY-MM-DD）相差的天数：to − from */
+export const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to.slice(0, 10)}T00:00:00Z`) - Date.parse(`${from.slice(0, 10)}T00:00:00Z`)) / 86_400_000);
+/** 手机号中间四位打码 */
+export const maskPhone = (p?: string | null) => (p && /^\d{11}$/.test(p) ? `${p.slice(0, 3)}****${p.slice(7)}` : p ?? '');
 export const inWechat = () => /MicroMessenger/i.test(navigator.userAgent);
 
 /** 微信 JS-SDK：仅在微信内且后端已配置时加载 */

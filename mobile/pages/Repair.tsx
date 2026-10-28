@@ -1,14 +1,16 @@
 // 维修：内部报修 / 代医院人员录入；维修处理（接单、记录、完成、重新打开、领用配件），表单草稿自动保存
+// S6：时限与现场 / 返厂（响应、到场扫码、挂起、已恢复 → 院方确认关闭、转返厂、返厂完成），见 RepairSite.tsx
 import React, { useEffect, useState } from 'react';
 import { Phone, PackageMinus } from 'lucide-react';
 import { ISSUE_STATUS_LABELS } from '../../shared/domain/inventory';
 import { go, http, shortTime, uploadAttachment, useDraft, useRequestId, yuan } from '../lib';
 import { AttachmentList, Card, Empty, Field, Item, Page, PhotoPicker, Sheet, VoiceTextarea, useApp } from '../ui';
+import { RepairSitePanel } from './RepairSite';
 
 const CATEGORIES = [
   { code: 'HARDWARE', label: '硬件故障' }, { code: 'SOFTWARE', label: '软件故障' }, { code: 'HUMAN_DAMAGE', label: '人为损坏' }, { code: 'OTHER', label: '其他' },
 ];
-const SYMPTOMS = ['无法开机', '屏幕无显示', '无法识别 / 扫码失败', '柜门打不开', '网络断开', '异响 / 异味', '其他'];
+const SYMPTOMS = ['无法开机', '屏幕无显示', '无法识别 / 扫码失败', '柜门打不开', '网络断开', '温度报警', '异响 / 异味', '冒烟 / 进水', '其他'];
 const SOURCE_LABEL: Record<string, string> = { PC: '电脑端', MOBILE: '手机', PUBLIC_SCAN: '扫码报修', PROXY: '代录' };
 
 export function RepairNewPage({ sn }: { sn: string | null }) {
@@ -78,6 +80,7 @@ export function RepairNewPage({ sn }: { sn: string | null }) {
 export function RepairPage({ id }: { id: number }) {
   const { toast, can } = useApp();
   const [t, setT] = useState<any>(null);
+  const [site, setSite] = useState<any>(null);
   const [files, setFiles] = useState<any[]>([]);
   const [issues, setIssues] = useState<any[]>([]);
   const [error, setError] = useState('');
@@ -91,6 +94,7 @@ export function RepairPage({ id }: { id: number }) {
     try {
       const ticket = await http<any>(`/repairs/${id}`);
       setT(ticket);
+      setSite(await http<any>(`/repairs/${id}/site`).catch(() => null));
       setFiles(await http<any[]>(`/attachments?entity_type=REPAIR&entity_id=${id}`).catch(() => []));
       if (can(['stock.issue', 'stock.view'])) setIssues(await http<any[]>(`/material-issues?repair_ticket_id=${id}`).catch(() => []));
       // 草稿为空时用工单已有内容填充
@@ -113,6 +117,12 @@ export function RepairPage({ id }: { id: number }) {
   if (error) return <Page title="维修工单"><div className="m-banner bad">{error}</div></Page>;
   if (!t) return <Page title="维修工单"><Empty>加载中…</Empty></Page>;
   const editable = can('repair.edit');
+  // S6：现场维修已登记恢复的走院方确认关闭；返厂取回后须登记去向，不能“完成即回库”
+  const mode = site?.sla?.mode ?? site?.repair_mode ?? t.repair_mode ?? 'DEPOT';
+  const depotLocked = mode === 'DEPOT' && Boolean(site?.depot_pickup_at ?? t.depot_pickup_at) && !(site?.depot_destination ?? t.depot_destination);
+  const awaitingConfirm = mode === 'ONSITE' && Boolean(site?.recovered_at ?? t.recovered_at);
+  const showComplete = !depotLocked && !awaitingConfirm;
+  const CLOSE_MODE: Record<string, string> = { CONFIRMED: '院方确认关闭', UNCONFIRMED: '院方未确认关闭', DIRECT: '直接完成' };
 
   const body = () => ({
     problem_category: draft.problem_category || undefined, fault_reason: draft.fault_reason, solution: draft.solution,
@@ -141,7 +151,7 @@ export function RepairPage({ id }: { id: number }) {
       <Card>
         <div className="m-row between">
           <div className="m-strong">{t.product_name}</div>
-          <span className={`m-pill ${t.status_id === 'COMPLETED' ? 'ok' : t.status_id === 'PROCESSING' ? 'warn' : 'bad'}`}>{t.status_name}</span>
+          <span className={`m-pill ${t.status_id === 'COMPLETED' ? 'ok' : t.status_id === 'PROCESSING' ? 'warn' : t.status_id === 'CANCELLED' ? '' : 'bad'}`}>{t.status_name}</span>
         </div>
         <div className="m-muted">序列号 <a className="m-mono" href={`#/d/${encodeURIComponent(t.device_sn)}`}>{t.device_sn}</a></div>
         <div className="m-muted">{t.terminal_customer_name || t.customer_name || '—'} · {SOURCE_LABEL[t.source] ?? '电脑端'}</div>
@@ -152,9 +162,10 @@ export function RepairPage({ id }: { id: number }) {
           {t.technician ? ` · 处理人 ${t.technician}` : ''}{t.reopen_count ? ` · 重新打开 ${t.reopen_count} 次` : ''}
         </div>
       </Card>
+      {site && <RepairSitePanel id={id} site={site} editable={editable} onChanged={load} />}
       {files.length > 0 && <Card title="照片与单据" count={files.length}><AttachmentList items={files} /></Card>}
 
-      {(issues.length > 0 || (can('stock.issue') && t.status_id !== 'COMPLETED')) && (
+      {(issues.length > 0 || (can('stock.issue') && !['COMPLETED', 'CANCELLED'].includes(t.status_id))) && (
         <Card title="配件领用" count={issues.length || undefined}>
           <div className="m-list">
             {issues.map((i) => {
@@ -170,14 +181,14 @@ export function RepairPage({ id }: { id: number }) {
               );
             })}
           </div>
-          {can('stock.issue') && t.status_id !== 'COMPLETED' && (
+          {can('stock.issue') && !['COMPLETED', 'CANCELLED'].includes(t.status_id) && (
             <button className="m-btn block" style={{ marginTop: issues.length ? 8 : 0 }} onClick={() => go(`#/issue/new?repair=${id}`)}><PackageMinus size={16} />领用配件</button>
           )}
         </Card>
       )}
 
       {editable && t.status_id === 'PENDING' && (
-        <button className="m-btn primary block" disabled={busy} onClick={() => void run('已接单', () => http(`/repairs/${id}/accept`, { method: 'POST', body: {} }))}>接单</button>
+        <button className={`m-btn block ${site ? '' : 'primary'}`} disabled={busy} onClick={() => void run('已接单', () => http(`/repairs/${id}/accept`, { method: 'POST', body: {} }))}>{site ? '仅接单（稍后记录有效响应）' : '接单'}</button>
       )}
 
       {editable && t.status_id === 'PROCESSING' && (
@@ -198,8 +209,15 @@ export function RepairPage({ id }: { id: number }) {
             <Field label="现场照片"><PhotoPicker files={photos} onChange={setPhotos} max={6} /></Field>
             <div className="m-actions">
               <button className="m-btn" disabled={busy} onClick={() => void run('已保存', async () => { await uploadPhotos(); await http(`/repairs/${id}/progress`, { method: 'POST', body: body() }); })}>保存记录</button>
-              <button className="m-btn primary" disabled={busy} onClick={() => void run('已完成', async () => { await uploadPhotos(); await http(`/repairs/${id}/complete`, { method: 'POST', body: body() }); }, true)}>完成</button>
+              {showComplete && (
+                <button className={`m-btn ${mode === 'ONSITE' && site ? '' : 'primary'}`} disabled={busy} onClick={() => {
+                  if (mode === 'ONSITE' && site && !window.confirm('直接完成不经院方确认（关闭方式记为“直接完成”）。现场维修建议用上方“已恢复”并请院方确认。仍要直接完成？')) return;
+                  void run('已完成', async () => { await uploadPhotos(); await http(`/repairs/${id}/complete`, { method: 'POST', body: body() }); }, true);
+                }}>{mode === 'ONSITE' && site ? '直接完成' : '完成'}</button>
+              )}
             </div>
+            {depotLocked && <div className="m-muted m-small">返厂维修已取回，修好后请在上方“返厂完成”登记去向。</div>}
+            {awaitingConfirm && <div className="m-muted m-small">已登记恢复，请在上方发起院方确认，确认后工单关闭。</div>}
           </div>
         </Card>
       )}
@@ -213,6 +231,7 @@ export function RepairPage({ id }: { id: number }) {
             {t.parts_replaced && <><dt>更换配件</dt><dd>{t.parts_replaced}</dd></>}
             {t.repair_cost != null && <><dt>费用</dt><dd>{yuan(t.repair_cost)}</dd></>}
             <dt>结果</dt><dd>{t.result_notes}</dd>
+            {site?.close_mode && <><dt>关闭方式</dt><dd>{CLOSE_MODE[site.close_mode] ?? site.close_mode}{site.closed_at ? ` · ${shortTime(site.closed_at)}` : ''}</dd></>}
           </dl>
           {editable && <button className="m-btn block" onClick={() => setReopen(true)}>问题复现，重新打开</button>}
         </Card>

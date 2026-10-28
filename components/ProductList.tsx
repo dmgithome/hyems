@@ -12,6 +12,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { toast } from 'sonner';
 import { useCan } from '../store/useStore';
 import { TRACK_MODE_LABELS, type TrackMode } from '../shared/domain/inventory';
+import { DEVICE_CATEGORY_LABELS, type DeviceCategory } from '../shared/domain/siteOps';
 
 /** 库存设置（S5）：安全 / 最高库存按全部计入可用的仓库合计 */
 interface StockForm {
@@ -70,6 +71,18 @@ export const ProductList: React.FC = () => {
   useEffect(() => {
     loadData();
   }, []);
+
+  // 现场运维（S6）：设备类别决定巡查检查项与计划规则，单独保存
+  const handleDeviceCategory = async (product: ProductModel, value: string) => {
+    const category = (value || null) as DeviceCategory | null;
+    try {
+      const saved = await api.setProductDeviceCategory(product.id, category);
+      setProducts((prev) => prev.map((p) => (p.id === product.id ? { ...p, device_category: saved.device_category } : p)));
+      toast.success(`${product.model_name} 设备类别已设为“${category ? DEVICE_CATEGORY_LABELS[category] : '未设置'}”`);
+    } catch (err: any) {
+      toast.error(err?.message || '设置设备类别失败');
+    }
+  };
 
   const manufacturerCompanies = companies.filter(c => c.type_code === 'MANUFACTURER');
   const manufacturerNameSet = new Set(manufacturerCompanies.map(c => c.name));
@@ -265,6 +278,7 @@ export const ProductList: React.FC = () => {
               <th className="px-6 py-4">物料名称</th>
               <th className="px-6 py-4">物料属性</th>
               <th className="px-6 py-4">库存管理</th>
+              <th className="px-6 py-4">设备类别</th>
               <th className="px-6 py-4">型号编码 (SKU)</th>
               <th className="px-6 py-4">生产商</th>
               <th className="px-6 py-4 text-right">标准成本</th>
@@ -274,9 +288,9 @@ export const ProductList: React.FC = () => {
           </thead>
           <tbody>
             {isLoading ? (
-               <tr><td colSpan={8} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载物料字典...</td></tr>
+               <tr><td colSpan={9} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载物料字典...</td></tr>
             ) : filteredProducts.length === 0 ? (
-               <tr><td colSpan={8} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">未找到匹配的物料。</td></tr>
+               <tr><td colSpan={9} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">未找到匹配的物料。</td></tr>
             ) : (
               filteredProducts.map((item) => (
                 <tr key={item.id}>
@@ -304,6 +318,19 @@ export const ProductList: React.FC = () => {
                           安全 {item.safety_qty ?? '—'} / 最高 {item.max_qty ?? '—'}
                         </div>
                       )}
+                  </td>
+                  <td className="px-6 py-4 text-[var(--ew-text-secondary)]">
+                      {item.material_attribute === 'PART' ? '—' : canEditProduct ? (
+                        <select
+                          className="ew-input min-w-[9rem] py-1 text-xs"
+                          value={item.device_category ?? ''}
+                          title="决定巡查检查项与计划规则"
+                          onChange={(e) => void handleDeviceCategory(item, e.target.value)}
+                        >
+                          <option value="">未设置</option>
+                          {(Object.keys(DEVICE_CATEGORY_LABELS) as DeviceCategory[]).map((k) => <option key={k} value={k}>{DEVICE_CATEGORY_LABELS[k]}</option>)}
+                        </select>
+                      ) : (item.device_category ? DEVICE_CATEGORY_LABELS[item.device_category] : '未设置')}
                   </td>
                   <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{item.model_code}</td>
                   <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{item.manufacturer || '-'}</td>

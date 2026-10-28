@@ -62,6 +62,8 @@ import { initNotifySchema, NotifyService, registerNotifyRoutes, runDailyDigest, 
 import { createIdempotencyMiddleware, registerMobileRoutes, registerWechatRoutes, RepairService } from './mobile';
 import { initWarehouseSchema, runWarehouseJobs, setupWarehouse, startWarehouseJobs, type WarehouseJobDeps } from './warehouse';
 import { movementTypeLabel } from '../shared/domain/inventory';
+import { initSiteSchema, runSiteJobsAt, setupSite, startSiteJobs } from './site';
+import { publicBaseUrl as notifyPublicBaseUrl } from './notify/channels';
 import { loadAuthUser, RequestScope } from './auth/service';
 import { signDeviceCode } from '../shared/domain/deviceCode';
 import { createHmac } from 'node:crypto';
@@ -1763,6 +1765,8 @@ initFinanceSchema(db);
 initNotifySchema(db);
 // 仓库与库位、数量余额、预留、验收、调拨、领用、报废、盘点、确认环节（S5）
 initWarehouseSchema(db);
+// 现场运维（S6）：运维档案、验收、巡查养护、院方确认、维修时限、培训、SPD 核查、月报
+initSiteSchema(db);
 // 款项、分摊（S3）；在合同快照、流程事实、收付款登记中使用
 const financeService = new FinanceService(db);
 // 通知中心（S4）：消费 domain_events，写消息中心并推送
@@ -3020,6 +3024,7 @@ const contractOps: ContractOps = {
             today: localDate(Date.now()),
             signed_copy: termFacts.signed_copy,
             term_settled: termFacts.term_settled,
+            acceptance_done: type === 'SALES' ? site.acceptance.acceptanceDone(id) : false,
         };
     },
     evidenceDocNo: (type, id, condition) => {
@@ -3121,6 +3126,8 @@ registerStockReversalRoutes(app, db, {
     get ledger() { return warehouse.ledger; },
     afterGenericReversal: (doc, reversed) => {
         if (doc.ref_type === 'MATERIAL_ISSUE' && doc.business_type === 'ISSUE_OUT') warehouse.wh.afterIssueReversed(doc.ref_id, reversed);
+        // S6：出库冲红的设备清空“待安装”
+        if (doc.business_type === 'SALES_OUT') site.profiles.onShipReversed(reversed.serials);
     },
 });
 
@@ -3149,6 +3156,22 @@ const warehouse = setupWarehouse(app, db, {
         warehouseManagers: (warehouseId) => warehouse.ledger.managerIds(warehouseId),
     },
 });
+// 现场运维（S6）：档案、验收、巡查养护、院方确认、维修时限、培训、SPD 核查、看板与月报
+const site = setupSite(app, db, {
+    calendar: () => flowEngine.calendar(),
+    opsLeadId: () => notifyService.opsLeadId(),
+    usersOfRole: (role) => warehouse.wh.usersOfRole(role),
+    sms: (phone, title, content, link) => notifyService.smsToPhone(phone, title, content, link.includes('#') ? link.slice(link.indexOf('#')) : link),
+    publicBaseUrl: () => notifyPublicBaseUrl(),
+    recheck: (type, id) => flowEngine.recheckAuto(type, id),
+    flushRechecks: () => flowEngine.flushRechecks(),
+    repairs: repairService,
+    warehouse,
+    logDevice: (deviceId, description) => createOperationLog('DEVICE', deviceId, 'UPDATE', description),
+    logRepair: (ticketId, _action, description) => createOperationLog('REPAIR_TICKET', ticketId, 'UPDATE', description),
+});
+financeService.acceptanceDateOf = (id) => site.acceptance.acceptanceDate(id);
+
 const warehouseJobDeps: WarehouseJobDeps = {
     wh: warehouse.wh,
     st: warehouse.st,
@@ -4950,6 +4973,8 @@ app.post('/api/sales-contracts/:id/outbound', (req, res) => {
             docNo = posted.doc_no;
             const updateDevice = db.prepare(`UPDATE devices SET sales_contract_id = ?, current_company_name = ? WHERE serial_number = ?`);
             uniqueSns.forEach((sn) => updateDevice.run(contractId, contract.sign_company_name || null, sn));
+            // S6：有终端客户的销售出库，设备进入“待安装”
+            if (contract.terminal_customer_id) site.profiles.onShipped(uniqueSns);
             // Update contract line shipped_quantity（从单据汇总的执行结果）
             db.prepare(`UPDATE sales_contract_lines SET shipped_quantity = COALESCE(shipped_quantity, 0) + ? WHERE id = ?`).run(uniqueSns.length, contractLine.id);
             // 预留：本合同预留的记为已出库；出了未预留的设备则释放等量预留
@@ -5768,6 +5793,8 @@ app.put('/api/returns/:id/process', (req, res) => {
     }
 
     const tx = db.transaction(() => {
+        // S6：退回的设备撤出现场运维（停计划）
+        site.profiles.onWithdrawn([rma.device_sn], `退货 ${rma.rma_no ?? rma.id}`);
         // 更新退货单状态和抵扣金额
         db.prepare(`
             UPDATE return_orders 
@@ -6033,6 +6060,8 @@ app.put('/api/loans/:id/close', (req, res) => {
     try {
         db.transaction(() => {
             db.prepare("UPDATE loan_orders SET status='RETURNED', return_date=? WHERE id=?").run(new Date().toISOString().split('T')[0], id);
+            // S6：投放收回的设备撤出现场运维
+            site.profiles.onWithdrawn(sns, `借出单 ${loan.loan_no ?? loan.id} 归还`);
             // 归还入库（S5 经库存账）：回到借出前所在的仓库；仍在借出中的才入库
             const back = sns.map((sn) => db.prepare('SELECT * FROM devices WHERE serial_number = ?').get(sn) as any).filter((d) => d && d.status_id === 'LOAN');
             const groups = new Map<string, { product_id: number; warehouse_id: number; bin_id: number; sns: string[] }>();
@@ -7761,6 +7790,8 @@ export const deviceCodeSig = (sn: string) => signDeviceCode(sn, qrSecret(), (key
 
 /** 供测试：按指定时间跑一次仓储调度（确认环节超时、每日仓储提醒） */
 export const runWarehouseJobsAt = (now?: Date) => runWarehouseJobs(db, warehouseJobDeps, now);
+export const runSiteJobs = (now?: Date) => runSiteJobsAt(db, site, flowEngine.calendar(), now);
+export { site as siteServices };
 
 /** 供测试按指定时间跑一次款项到期提醒 */
 export const runFinanceScheduler = (now?: Date) => runPaymentTermScheduler(db, financeService, now);
@@ -7786,11 +7817,13 @@ export const startServer = (port: number = PORT) => {
     // 通知调度：EMS_NO_LISTEN=1（测试）时不自动启动，测试用 runDispatcherOnce / runNotifyTickAt 指定时间驱动
     const stopNotify = process.env.EMS_NO_LISTEN === '1' ? () => undefined : startNotifyJobs(db, notifyService, digestDeps, () => flowEngine.calendar());
     const stopWarehouse = process.env.EMS_NO_LISTEN === '1' ? () => undefined : startWarehouseJobs(db, warehouseJobDeps);
+    const stopSite = process.env.EMS_NO_LISTEN === '1' ? () => undefined : startSiteJobs(db, site, () => flowEngine.calendar());
     stopFlowScheduler = () => {
         stopFlow();
         clearInterval(termTimer);
         stopNotify();
         stopWarehouse();
+        stopSite();
     };
     server = app.listen(port, () => {
         const actualPort = (server?.address() as any)?.port ?? port;

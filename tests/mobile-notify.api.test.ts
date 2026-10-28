@@ -393,12 +393,14 @@ describe('手机端与通知（S4）', () => {
     const done = await mobileE.ok<any>(`/repairs/${id}/complete`, { method: 'POST', body: { result_notes: '更换背光板后正常' } });
     expect(done.status_id).toBe('COMPLETED');
     expect(done.completed_at).toBeTruthy();
-    expect((rawDb.prepare('SELECT status_id FROM devices WHERE id = ?').get(dev.deviceId) as any).status_id).toBe('STOCK');
+    // S6：手机报修默认现场维修，修好不回库（设备仍为已售出）
+    expect(done.repair_mode).toBe('ONSITE');
+    expect((rawDb.prepare('SELECT status_id FROM devices WHERE id = ?').get(dev.deviceId) as any).status_id).toBe('SOLD');
 
     expect((await mobileE.call(`/repairs/${id}/reopen`, { method: 'POST', body: {} })).data.error).toBe('请填写重新打开的原因');
     const reopened = await mobileE.ok<any>(`/repairs/${id}/reopen`, { method: 'POST', body: { reason: '第二天又不亮了' } });
     expect(reopened).toMatchObject({ status_id: 'PROCESSING', reopen_count: 1 });
-    expect((rawDb.prepare('SELECT status_id FROM devices WHERE id = ?').get(dev.deviceId) as any).status_id).toBe('REPAIR');
+    expect((rawDb.prepare('SELECT status_id FROM devices WHERE id = ?').get(dev.deviceId) as any).status_id).toBe('SOLD');
     const logs = rawDb.prepare(`SELECT description FROM operation_logs WHERE entity_type = 'REPAIR_TICKET' AND entity_id = ? ORDER BY id`).all(id) as any[];
     expect(logs.every((l) => l.description.includes('（手机）'))).toBe(true);
     const timeline = await U.E.client.ok<any[]>(`/device-history/${encodeURIComponent(dev.serial)}`);

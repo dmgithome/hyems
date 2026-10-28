@@ -8,6 +8,7 @@ import { AttachmentPanel } from './AttachmentPanel';
 import { toast } from 'sonner';
 import { OLD_PART_DISPOSAL_LABELS, ISSUE_STATUS_LABELS } from '../shared/domain/inventory';
 import type { MaterialIssue } from '../types';
+import { RepairSiteSection } from './site/RepairSiteSection';
 
 // 问题分类选项
 const PROBLEM_CATEGORIES: { value: RepairCategory; label: string; icon: React.ElementType }[] = [
@@ -293,7 +294,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
   if (!activeTicket) return null;
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="维修工单详情">
+    <Modal isOpen={isOpen} onClose={onClose} title="维修工单详情" wide>
       <div className="space-y-6">
         {/* 基本信息 - Requirements: 6.3, 6.6 */}
         <div className="ew-card space-y-2" style={{ background: 'var(--ew-surface-low)' }}>
@@ -325,6 +326,15 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
             className="mt-4 pt-4 border-t border-[var(--ew-outline-soft)]"
           />
         </div>
+
+        {/* 现场运维（S6）：分级、现场 / 返厂、响应与到场时限、挂起、已恢复与院方确认、返厂去向、送修单 */}
+        <RepairSiteSection
+          ticketId={activeTicket.id}
+          onChanged={(site) => {
+            setCurrentTicket((prev) => (prev ? { ...prev, status_id: site.status_id, status_name: site.status_name ?? prev.status_name, technician: site.technician ?? prev.technician } : prev));
+            onUpdate();
+          }}
+        />
 
         {/* 扩展信息区块 - Requirements: 6.7, 6.8 */}
         <ExtendedInfoSection

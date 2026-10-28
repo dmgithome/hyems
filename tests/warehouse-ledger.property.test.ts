@@ -195,3 +195,17 @@ describe('移出与移入相同位置', () => {
     env.db.close();
   });
 });
+
+describe('冲红还原离库设备的位置', () => {
+  it('已售出设备被重新入库到另一库位，冲红后回到已售出且位置为售出前的库位', () => {
+    const env = makeDb();
+    const [b0, b1] = env.bins.get(env.whs[0])!;
+    const w = env.whs[0];
+    env.ledger.postStockDocument({ prefix: 'I', business_type: 'STOCKTAKE_GAIN', direction: 'IN', lines: [{ product_id: 1, serial_numbers: ['S0'], from: null, to: { warehouse_id: w, bin_id: b1 }, create_devices: { model_name: '柜子', model_code: 'CAB', source: 'TEST' } }] });
+    env.ledger.postStockDocument({ prefix: 'O', business_type: 'ISSUE_OUT', direction: 'OUT', lines: [{ product_id: 1, serial_numbers: ['S0'], from: { warehouse_id: w, bin_id: b1 }, to: null, out_status: 'SOLD' }] });
+    const doc = env.ledger.postStockDocument({ prefix: 'I', business_type: 'STOCKTAKE_GAIN', direction: 'IN', lines: [{ product_id: 1, serial_numbers: ['S0'], from: null, to: { warehouse_id: w, bin_id: b0 } }] });
+    env.ledger.reverseDocument(doc.id, '录错');
+    expect(env.db.prepare('SELECT status_id, warehouse_id, bin_id FROM devices WHERE serial_number = ?').get('S0')).toEqual({ status_id: 'SOLD', warehouse_id: w, bin_id: b1 });
+    env.db.close();
+  });
+});

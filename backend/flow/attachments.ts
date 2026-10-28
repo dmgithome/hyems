@@ -27,7 +27,16 @@ export const ATTACHMENT_ENTITY_TYPES = [
   'PAYMENT_RECORD', 'RECEIPT_RECORD', 'INVOICE_RECORD', 'STOCK_DOCUMENT', 'REPAIR', 'DEVICE',
   // S5：验收照片、报废照片、盘点（未知序列号）照片
   'INSPECTION', 'SCRAP_ORDER', 'STOCKTAKE',
+  // S6：运维档案（责任确认书、自查表）、系统设置（应急制度）、安装验收、巡查养护记录、异常、培训、SPD 核查
+  'SITE_PROFILE', 'SITE_SETTING', 'ACCEPTANCE', 'SITE_RECORD', 'SITE_ISSUE', 'TRAINING', 'SPD_CHECK',
 ] as const;
+
+/** S6 附件所属表（SITE_PROFILE 以终端客户 id 关联；SITE_SETTING 固定 id 1） */
+const SITE_ENTITY_TABLES: Record<string, string | null> = {
+  SITE_PROFILE: 'terminal_customers', SITE_SETTING: null, ACCEPTANCE: 'acceptances', SITE_RECORD: 'inspection_records',
+  SITE_ISSUE: 'site_issues', TRAINING: 'trainings', SPD_CHECK: 'spd_checks',
+};
+const SITE_PERMISSIONS = ['site.view', 'site.manage', 'site.inspect', 'site.acceptance', 'site.training', 'report.view'];
 
 type ContractRef = { type: 'PURCHASE' | 'SALES'; id: number };
 const contractTable = (type: 'PURCHASE' | 'SALES') => (type === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts');
@@ -90,6 +99,12 @@ export function canAccessAttachmentEntity(db: Database.Database, entityType: str
   if (entityType === 'DEVICE') {
     const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(entityId);
     return row ? scopeCanSee('DEVICE', row) : null;
+  }
+  // S6 现场运维：不按合同范围划分，有现场运维相关权限即可（记录级细分在业务接口内判断）
+  if (entityType in SITE_ENTITY_TABLES) {
+    const table = SITE_ENTITY_TABLES[entityType];
+    if (table ? !db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(entityId) : entityId !== 1) return null;
+    return user.id === 0 || SITE_PERMISSIONS.some((p) => user.permissions.has(p));
   }
   // S5 仓储单据：库存数据不按合同范围划分，有仓储相关权限即可
   const table = entityType === 'INSPECTION' ? 'inspection_lines' : entityType === 'SCRAP_ORDER' ? 'scrap_orders' : entityType === 'STOCKTAKE' ? 'stocktakes' : null;

@@ -92,7 +92,7 @@ export const AUTO_CONDITIONS: AutoConditionDef[] = [
   { code: 'SIGNED_COPY', name: '双方盖章版已上传', types: ['PURCHASE', 'SALES'], param: null, available: true },
   { code: 'TERM_SETTLED', name: '指定款项已结清', types: ['PURCHASE', 'SALES'], param: 'TERM_NAME', available: true },
   { code: 'RESERVED_ALL', name: '库存已全部预留', types: ['SALES'], param: null, available: true },
-  { code: 'ACCEPTANCE_DONE', name: '安装验收完成', types: ['SALES'], param: null, available: false, requires: 'S6' },
+  { code: 'ACCEPTANCE_DONE', name: '安装验收完成', types: ['SALES'], param: null, available: true },
 ];
 
 export const autoConditionName = (code: string | null | undefined, type: ContractKind, param?: string | null) => {
@@ -360,6 +360,8 @@ export interface ContractFacts {
   term_settled?: Record<string, boolean>;
   /** S5：销售合同有效预留数量（已出库 + 有效预留 ≥ 计划数量即“全部预留”） */
   reserved_quantity?: number;
+  /** S6：合同已出库设备全部有通过 / 有条件通过的安装验收 */
+  acceptance_done?: boolean;
 }
 
 const cents = (n: number) => Math.round(Number(n || 0) * 100);
@@ -387,6 +389,8 @@ export function evaluateAutoCondition(code: string | null | undefined, param: st
       return Boolean(param && f.term_settled?.[param]);
     case 'RESERVED_ALL':
       return f.planned_quantity > 0 && f.executed_quantity + Number(f.reserved_quantity || 0) >= f.planned_quantity;
+    case 'ACCEPTANCE_DONE':
+      return Boolean(f.acceptance_done);
     default:
       return false;
   }

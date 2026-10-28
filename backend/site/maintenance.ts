@@ -1,0 +1,652 @@
+// --------------------------------------------
+// 巡查养护（S6 需求 5、6、7、9）：检查项、计划规则、计划自动生成、扫码执行与提交、找不到设备、
+// 更正与作废（追加式）、打印版式；异常跟踪
+// --------------------------------------------
+import {
+  CHECK_KIND_LABELS,
+  defaultIssueDue,
+  evaluateCheckItem,
+  generateDateInPeriod,
+  periodKey,
+  PLANNABLE_STATUSES,
+  RECORD_PREFIX,
+  resolveDueDate,
+  SEVERITY_LABELS,
+  validateCheckResults,
+  validatePlanRule,
+  type CheckKind,
+  type CheckResultInput,
+  type Severity,
+} from '../../shared/domain/siteOps';
+import { parseScanText } from '../../shared/domain/deviceCode';
+import { addDays } from '../../shared/domain/paymentTerms';
+import { isWorkday, localDate } from '../../shared/domain/workCalendar';
+import { FlowError } from '../flow/common';
+import { parseJson, SiteCore } from './core';
+import type { SiteConfirmService } from './confirm';
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+/** 表单编号：月度巡查按类别对应 HW-BD-01～04，季度 / 年度 / 专项 HW-BD-05，传感器比对 HW-BD-08 */
+const FORM_OF = (kind: CheckKind, category: string) =>
+  kind === 'MONTHLY' ? ({ GZ: 'HW-BD-01', GW: 'HW-BD-02', DW: 'HW-BD-02', HJ: 'HW-BD-03', SJ: 'HW-BD-04' } as Record<string, string>)[category] ?? 'HW-BD-01' : kind === 'SENSOR' ? 'HW-BD-08' : 'HW-BD-05';
+
+export class MaintenanceService extends SiteCore {
+  confirm!: SiteConfirmService;
+
+  // ==========================================================
+  // 检查项、计划规则
+  // ==========================================================
+  listCheckItems(filter: { device_category?: string | null; kind?: string | null; all?: boolean }) {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.device_category) {
+      where.push('device_category = ?');
+      params.push(filter.device_category);
+    }
+    if (filter.kind) {
+      where.push('kind = ?');
+      params.push(filter.kind);
+    }
+    if (!filter.all) where.push('enabled = 1');
+    return this.db.prepare(`SELECT * FROM check_items ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY device_category, kind, seq, id`).all(...params);
+  }
+
+  /** 新增或修改检查项：只影响之后开始的记录（已开始的记录保存了副本） */
+  saveCheckItem(id: number | null, input: Record<string, any>) {
+    if (!input.name || !String(input.name).trim()) throw new FlowError(400, '请填写检查项目');
+    if (!['OK_NG', 'NUMBER', 'TEXT'].includes(String(input.result_type ?? 'OK_NG'))) throw new FlowError(400, '结果类型不合法');
+    if (input.range_min != null && input.range_max != null && input.range_min !== '' && input.range_max !== '' && Number(input.range_min) > Number(input.range_max)) throw new FlowError(400, '合格范围下限不能大于上限');
+    const has = (v: unknown) => v != null && v !== '';
+    if (input.result_type === 'NUMBER' && !has(input.range_min) && !has(input.range_max)) throw new FlowError(400, '数值项请填写合格范围');
+    const vals = [
+      input.item_group ?? null, String(input.name).trim(), input.standard ?? null, input.code ?? null, input.is_key ? 1 : 0, input.result_type ?? 'OK_NG',
+      input.unit ?? null, input.range_min === '' || input.range_min == null ? null : Number(input.range_min), input.range_max === '' || input.range_max == null ? null : Number(input.range_max), input.basis ?? null,
+    ];
+    if (id) {
+      const r = this.db.prepare(`UPDATE check_items SET item_group = ?, name = ?, standard = ?, code = ?, is_key = ?, result_type = ?, unit = ?, range_min = ?, range_max = ?, basis = ?, enabled = COALESCE(?, enabled), seq = COALESCE(?, seq) WHERE id = ?`)
+        .run(...vals, input.enabled === undefined ? null : input.enabled ? 1 : 0, input.seq ?? null, id);
+      if (r.changes === 0) throw new FlowError(404, '检查项不存在');
+      return this.db.prepare('SELECT * FROM check_items WHERE id = ?').get(id);
+    }
+    if (!input.device_category || !Object.keys(CHECK_KIND_LABELS).includes(String(input.kind))) throw new FlowError(400, '请选择设备类别与检查类别');
+    const seq = Number((this.db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM check_items WHERE device_category = ? AND kind = ?').get(input.device_category, input.kind) as any).s);
+    const newId = Number(this.db.prepare(`INSERT INTO check_items (device_category, kind, seq, item_group, name, standard, code, is_key, result_type, unit, range_min, range_max, basis) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(input.device_category, input.kind, seq, ...vals).lastInsertRowid);
+    return this.db.prepare('SELECT * FROM check_items WHERE id = ?').get(newId);
+  }
+
+  listPlanRules() {
+    return this.db.prepare('SELECT * FROM plan_rules ORDER BY kind, device_category').all();
+  }
+
+  savePlanRules(rules: any[]) {
+    if (!Array.isArray(rules)) throw new FlowError(400, '规则格式不正确');
+    for (const r of rules) {
+      const v = validatePlanRule(r);
+      if (v.length) throw new FlowError(400, `${r.device_category ?? ''} ${CHECK_KIND_LABELS[r.kind as CheckKind] ?? r.kind}：${v[0].message}`, v);
+    }
+    this.tx(() => {
+      for (const r of rules) {
+        this.db.prepare(`
+          INSERT INTO plan_rules (device_category, kind, frequency, generate_rule, due_rule, enabled) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT (device_category, kind) DO UPDATE SET frequency = excluded.frequency, generate_rule = excluded.generate_rule, due_rule = excluded.due_rule, enabled = excluded.enabled
+        `).run(r.device_category, r.kind, r.frequency, r.generate_rule, r.due_rule, r.enabled === false ? 0 : 1);
+      }
+    });
+    return this.listPlanRules();
+  }
+
+  // ==========================================================
+  // 计划生成（Property 1）
+  // ==========================================================
+  /**
+   * 生成计划：对每条启用的规则，若今天落在本周期“生成日 ～ 截止日”之间，为该周期生成日之前已进入试运行 / 在用的设备
+   * 按 (设备, 类别, 周期) 唯一插入；停机后再启动会补生成。执行人为运维档案默认工程师，没有时为运维负责人。
+   */
+  generatePlans(now = new Date()) {
+    const today = localDate(now.getTime(), this.deps.calendar());
+    const cal = this.deps.calendar();
+    const rules = this.db.prepare('SELECT * FROM plan_rules WHERE enabled = 1').all() as any[];
+    const devices = this.db.prepare(`SELECT d.*, p.device_category FROM devices d JOIN products p ON p.id = d.product_model_id WHERE d.operation_status IN (${PLANNABLE_STATUSES.map(() => '?').join(',')})`).all(...PLANNABLE_STATUSES) as any[];
+    let created = 0;
+    const missingEngineer = new Set<number>();
+    this.tx(() => {
+      for (const d of devices) {
+        const cat = d.device_category || 'OTHER';
+        const since = String(d.commissioned_at || d.trial_started_at || '').slice(0, 10);
+        const terminal = this.terminalOfDevice(d);
+        for (const kind of Object.keys(CHECK_KIND_LABELS) as CheckKind[]) {
+          if (kind === 'SPECIAL') continue;
+          const rule = rules.find((r) => r.kind === kind && r.device_category === cat) ?? rules.find((r) => r.kind === kind && r.device_category === 'ALL');
+          if (!rule) continue;
+          const gen = generateDateInPeriod(rule.generate_rule, today);
+          if (!gen || gen > today) continue;
+          const due = resolveDueDate(rule.due_rule, gen, cal);
+          if (today > due) continue;
+          // 生成日当天及之后才进入试运行 / 在用的设备，从下一周期开始
+          if (!since || since >= gen) continue;
+          const period = periodKey(rule.frequency, gen);
+          if (this.db.prepare('SELECT 1 FROM maintenance_plans WHERE device_id = ? AND kind = ? AND period = ?').get(d.id, kind, period)) continue;
+          const engineer = this.engineerOf(terminal);
+          if (!this.profile(terminal)?.engineer_id && terminal) missingEngineer.add(terminal);
+          const no = this.planNo(gen);
+          this.db.prepare(`INSERT INTO maintenance_plans (plan_no, device_id, terminal_customer_id, kind, period, plan_date, due_date, engineer_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`)
+            .run(no, d.id, terminal, kind, period, gen, due, engineer, now.toISOString());
+          created++;
+        }
+      }
+      for (const t of missingEngineer) {
+        this.emit('SITE_PROFILE_INCOMPLETE', { bizType: 'SITE_PROFILE', bizId: t, receivers: [this.deps.opsLeadId() ?? 0], payload: { terminal_customer_id: t, terminal_customer_name: this.terminalName(t), gaps: ['默认运维工程师'], dedupe_key: `SITE_PROFILE_INCOMPLETE:${t}:${today}` } });
+      }
+    });
+    return { created };
+  }
+
+  private planNo(date: string) {
+    const head = `JH-${date.slice(0, 7).replace('-', '')}-`;
+    const last = this.db.prepare(`SELECT plan_no FROM maintenance_plans WHERE plan_no LIKE ? ORDER BY plan_no DESC LIMIT 1`).get(`${head}%`) as any;
+    return `${head}${String(last ? Number(String(last.plan_no).slice(head.length)) + 1 : 1).padStart(4, '0')}`;
+  }
+
+  listPlans(filter: { engineer_id?: number | null; status?: string | null; terminal_customer_id?: number | null; kind?: string | null; mine?: boolean }) {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const engineer = filter.mine ? this.me().id : filter.engineer_id;
+    if (engineer) {
+      where.push('p.engineer_id = ?');
+      params.push(engineer);
+    }
+    if (filter.status === 'OPEN') where.push(`p.status IN ('PENDING', 'OVERDUE')`);
+    else if (filter.status) {
+      where.push('p.status = ?');
+      params.push(filter.status);
+    }
+    if (filter.terminal_customer_id) {
+      where.push('p.terminal_customer_id = ?');
+      params.push(filter.terminal_customer_id);
+    }
+    if (filter.kind) {
+      where.push('p.kind = ?');
+      params.push(filter.kind);
+    }
+    return (this.db.prepare(`
+      SELECT p.*, d.serial_number AS device_sn, d.model_name, d.site_location_id, c.name AS terminal_customer_name
+      FROM maintenance_plans p JOIN devices d ON d.id = p.device_id LEFT JOIN terminal_customers c ON c.id = p.terminal_customer_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.due_date, p.id LIMIT 1000
+    `).all(...params) as any[]).map((p) => ({ ...p, location: this.locationText(p.site_location_id), kind_label: CHECK_KIND_LABELS[p.kind as CheckKind], engineer_name: this.userName(p.engineer_id) }));
+  }
+
+  private plan(id: number) {
+    const p = this.db.prepare('SELECT * FROM maintenance_plans WHERE id = ?').get(id) as any;
+    if (!p) throw new FlowError(404, '计划不存在');
+    return p;
+  }
+
+  private assertPlanEditor(p: any) {
+    if (!this.isOpsLead() && this.me().id !== p.engineer_id) throw new FlowError(403, '只有执行人或运维负责人可以调整计划');
+  }
+
+  reassignPlan(id: number, toUserId: number, reason: string) {
+    const p = this.plan(id);
+    this.assertPlanEditor(p);
+    if (!['PENDING', 'OVERDUE'].includes(p.status)) throw new FlowError(409, '计划已完成或已取消');
+    if (!reason || !String(reason).trim()) throw new FlowError(400, '请填写改派原因');
+    if (!this.db.prepare(`SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'`).get(Number(toUserId))) throw new FlowError(400, '执行人需为在职用户');
+    this.db.prepare('UPDATE maintenance_plans SET engineer_id = ?, adjust_reason = ? WHERE id = ?').run(Number(toUserId), `改派：${String(reason).trim()}`, id);
+    this.emit('PLAN_ASSIGNED', { bizType: 'MAINTENANCE_PLAN', bizId: id, receivers: [Number(toUserId)], payload: { plan_id: id, plan_no: p.plan_no, kind: p.kind, due_date: p.due_date, reason } });
+    return this.plan(id);
+  }
+
+  adjustPlan(id: number, input: { plan_date?: string; due_date?: string; reason?: string }) {
+    const p = this.plan(id);
+    this.assertPlanEditor(p);
+    if (!['PENDING', 'OVERDUE'].includes(p.status)) throw new FlowError(409, '计划已完成或已取消');
+    if (!input.reason || !String(input.reason).trim()) throw new FlowError(400, '请填写调整原因');
+    const planDate = input.plan_date || p.plan_date;
+    const due = input.due_date || p.due_date;
+    if (due < planDate) throw new FlowError(400, '截止日不能早于计划日');
+    this.db.prepare(`UPDATE maintenance_plans SET plan_date = ?, due_date = ?, adjust_reason = ?, status = CASE WHEN ? >= ? THEN 'PENDING' ELSE status END, warned_at = NULL WHERE id = ?`)
+      .run(planDate, due, `调整：${String(input.reason).trim()}`, due, this.today(), id);
+    return this.plan(id);
+  }
+
+  /** 手工生成专项检查计划（搬迁、重大维修、停用满 30 天恢复前） */
+  createSpecialPlan(deviceId: number, input: { reason?: string; due_date?: string }) {
+    if (!input.reason || !String(input.reason).trim()) throw new FlowError(400, '请填写专项检查原因');
+    const d = this.device(deviceId);
+    const terminal = this.terminalOfDevice(d);
+    const today = this.today();
+    const period = `${today}-${Date.now()}`;
+    const id = Number(this.db.prepare(`INSERT INTO maintenance_plans (plan_no, device_id, terminal_customer_id, kind, period, plan_date, due_date, engineer_id, status, adjust_reason, created_at) VALUES (?, ?, ?, 'SPECIAL', ?, ?, ?, ?, 'PENDING', ?, ?)`)
+      .run(this.planNo(today), deviceId, terminal, period, today, input.due_date || addDays(today, 7), this.engineerOf(terminal), `专项：${String(input.reason).trim()}`, this.now()).lastInsertRowid);
+    return this.plan(id);
+  }
+
+  // ==========================================================
+  // 巡查养护记录
+  // ==========================================================
+  private snapshotItems(category: string, kind: CheckKind) {
+    let items = this.db.prepare('SELECT * FROM check_items WHERE device_category = ? AND kind = ? AND enabled = 1 ORDER BY seq, id').all(category, kind) as any[];
+    if (items.length === 0) items = this.db.prepare(`SELECT * FROM check_items WHERE device_category = 'OTHER' AND kind = ? AND enabled = 1 ORDER BY seq, id`).all(kind) as any[];
+    if (items.length === 0) throw new FlowError(409, `没有配置“${CHECK_KIND_LABELS[kind]}”检查项`);
+    return items;
+  }
+
+  private recordNo(kind: CheckKind) {
+    return this.dailyNo('inspection_records', 'record_no', RECORD_PREFIX[kind], 3);
+  }
+
+  private resolveDevice(input: { device_code?: string; device_id?: number; sn?: string }) {
+    if (input.device_id) return this.device(Number(input.device_id));
+    const raw = String(input.device_code ?? input.sn ?? '').trim();
+    if (!raw) throw new FlowError(400, '请扫描设备二维码');
+    const parsed = parseScanText(raw);
+    const sn = parsed.kind === 'DEVICE_CODE' ? parsed.sn : parsed.value;
+    const d = this.db.prepare('SELECT * FROM devices WHERE serial_number = ? OR UPPER(serial_number) = UPPER(?)').get(sn, sn) as any;
+    if (!d) throw new FlowError(404, `未找到设备 ${sn}`);
+    return d;
+  }
+
+  /** 开始执行：扫码记录开始时间与定位，更新“当年已见” */
+  startRecord(input: { device_code?: string; device_id?: number; kind?: string; plan_id?: number; geo?: string }) {
+    const me = this.me();
+    let plan = input.plan_id ? this.plan(Number(input.plan_id)) : null;
+    const kind = (plan?.kind ?? input.kind) as CheckKind;
+    if (!CHECK_KIND_LABELS[kind]) throw new FlowError(400, '请选择检查类别');
+    const d = this.resolveDevice(input);
+    if (plan && plan.device_id !== d.id) {
+      throw new FlowError(400, `扫到的是 ${d.serial_number}，不是本计划设备 ${(this.db.prepare('SELECT serial_number FROM devices WHERE id = ?').get(plan.device_id) as any)?.serial_number ?? ''}`);
+    }
+    const allowed = kind === 'SPECIAL' ? [...PLANNABLE_STATUSES, 'SUSPENDED'] : PLANNABLE_STATUSES;
+    if (!allowed.includes(d.operation_status)) throw new FlowError(409, `${d.serial_number} 运行状态为“${d.operation_status ?? '未投用'}”，不能${CHECK_KIND_LABELS[kind]}`);
+    if (plan && !['PENDING', 'OVERDUE'].includes(plan.status)) throw new FlowError(409, '计划已完成或已取消');
+    if (!plan) plan = this.db.prepare(`SELECT * FROM maintenance_plans WHERE device_id = ? AND kind = ? AND status IN ('PENDING', 'OVERDUE') ORDER BY due_date LIMIT 1`).get(d.id, kind) as any ?? null;
+    const draft = this.db.prepare(`SELECT id FROM inspection_records WHERE device_id = ? AND kind = ? AND engineer_id = ? AND status = 'DRAFT' ORDER BY id DESC LIMIT 1`).get(d.id, kind, me.id) as any;
+    this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(this.now(), d.id);
+    if (draft) return this.recordView(draft.id);
+    const items = this.snapshotItems(this.categoryOf(d), kind);
+    const id = Number(this.db.prepare(`
+      INSERT INTO inspection_records (record_no, kind, plan_id, device_id, terminal_customer_id, engineer_id, started_at, geo, items_snapshot_json, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT')
+    `).run(this.recordNo(kind), kind, plan?.id ?? null, d.id, this.terminalOfDevice(d), me.id, this.now(), input.geo ?? null, JSON.stringify(items)).lastInsertRowid);
+    return this.recordView(id);
+  }
+
+  private record(id: number) {
+    const r = this.db.prepare('SELECT * FROM inspection_records WHERE id = ?').get(id) as any;
+    if (!r) throw new FlowError(404, '记录不存在');
+    return r;
+  }
+
+  recordView(id: number) {
+    const r = this.record(id);
+    const items = parseJson<any[]>(r.items_snapshot_json, []);
+    const results = new Map((this.db.prepare('SELECT * FROM inspection_results WHERE record_id = ?').all(id) as any[]).map((x) => [x.check_item_id, { ...x, photo_ids: parseJson<number[]>(x.photo_ids, []) }]));
+    const d = this.db.prepare('SELECT serial_number, model_name, site_location_id FROM devices WHERE id = ?').get(r.device_id) as any;
+    const corrections = this.db.prepare(`SELECT id, record_no, correct_reason, submitted_at FROM inspection_records WHERE corrects_record_id = ? ORDER BY id`).all(id);
+    return {
+      ...r,
+      photo_ids: parseJson<number[]>(r.photo_ids, []),
+      kind_label: CHECK_KIND_LABELS[r.kind as CheckKind],
+      device_sn: d?.serial_number, model_name: d?.model_name, location: this.locationText(d?.site_location_id),
+      terminal_customer_name: this.terminalName(r.terminal_customer_id), engineer_name: this.userName(r.engineer_id),
+      items: items.map((it) => {
+        const res = results.get(it.id);
+        return { ...it, result: res ? evaluateCheckItem(it, res) : 'OK', value: res?.value ?? null, text_value: res?.text_value ?? null, description: res?.description ?? null, action: res?.action ?? null, photo_ids: res?.photo_ids ?? [], transfer_to: res?.transfer_to ?? 'NONE', transfer_ref_id: res?.transfer_ref_id ?? null };
+      }),
+      confirmations: this.confirm.list('INSPECTION', id),
+      corrections,
+    };
+  }
+
+  /** 草稿逐项保存（默认正常，只需提交异常项与数值项） */
+  saveRecord(id: number, input: { results?: CheckResultInput[]; ref_tool_name?: string; ref_tool_no?: string; ref_tool_cert_no?: string; ref_tool_cert_expire?: string; note?: string; photo_ids?: number[] }) {
+    const r = this.record(id);
+    if (r.status !== 'DRAFT') throw new FlowError(409, '记录已提交，不能修改；如有录错请追加更正');
+    if (r.engineer_id !== this.me().id && this.me().id !== 0) throw new FlowError(403, '只有执行人可以填写');
+    const items = parseJson<any[]>(r.items_snapshot_json, []);
+    const ids = new Set(items.map((i) => i.id));
+    this.tx(() => {
+      for (const x of input.results ?? []) {
+        if (!ids.has(Number(x.check_item_id))) throw new FlowError(400, '检查项不属于本记录');
+        const item = items.find((i) => i.id === Number(x.check_item_id));
+        const result = evaluateCheckItem(item, x);
+        this.db.prepare(`
+          INSERT INTO inspection_results (record_id, check_item_id, result, value, text_value, description, action, photo_ids, transfer_to)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (record_id, check_item_id) DO UPDATE SET result = excluded.result, value = excluded.value, text_value = excluded.text_value,
+            description = excluded.description, action = excluded.action, photo_ids = excluded.photo_ids, transfer_to = excluded.transfer_to
+        `).run(id, Number(x.check_item_id), result, x.value === undefined || x.value === null || (x.value as any) === '' ? null : Number(x.value), x.text_value ?? null,
+          x.description ?? null, x.action ?? null, JSON.stringify(x.photo_ids ?? []), x.transfer_to ?? 'NONE');
+      }
+      this.db.prepare(`UPDATE inspection_records SET ref_tool_name = COALESCE(?, ref_tool_name), ref_tool_no = COALESCE(?, ref_tool_no), ref_tool_cert_no = COALESCE(?, ref_tool_cert_no),
+        ref_tool_cert_expire = COALESCE(?, ref_tool_cert_expire), note = COALESCE(?, note), photo_ids = COALESCE(?, photo_ids) WHERE id = ?`)
+        .run(input.ref_tool_name ?? null, input.ref_tool_no ?? null, input.ref_tool_cert_no ?? null, input.ref_tool_cert_expire ?? null, input.note ?? null, input.photo_ids ? JSON.stringify(input.photo_ids) : null, id);
+    });
+    return this.recordView(id);
+  }
+
+  /** 提交：校验异常与关键项去向；传感器比对证书有效；转异常跟踪 / 维修工单；计划完成；待院方确认 */
+  submitRecord(id: number, input: { results?: CheckResultInput[] } & Record<string, any> = {}) {
+    if (input.results || input.ref_tool_cert_expire || input.note) this.saveRecord(id, input);
+    const r = this.record(id);
+    if (r.status !== 'DRAFT') throw new FlowError(409, '记录已提交');
+    if (r.engineer_id !== this.me().id && this.me().id !== 0) throw new FlowError(403, '只有执行人可以提交');
+    const items = parseJson<any[]>(r.items_snapshot_json, []);
+    const results = (this.db.prepare('SELECT * FROM inspection_results WHERE record_id = ?').all(id) as any[]).map((x) => ({ ...x, photo_ids: parseJson<number[]>(x.photo_ids, []) }));
+    const v = validateCheckResults(items, results);
+    if (v.length) throw new FlowError(400, v[0].message, v);
+    if (r.kind === 'SENSOR') {
+      if (!r.ref_tool_name || !r.ref_tool_cert_expire) throw new FlowError(400, '请填写参考仪器及证书有效期');
+      if (String(r.ref_tool_cert_expire).slice(0, 10) < this.today()) throw new FlowError(409, `参考仪器证书已于 ${String(r.ref_tool_cert_expire).slice(0, 10)} 过期，请先送检`);
+    }
+    const d = this.device(r.device_id);
+    const ng = items.filter((it) => evaluateCheckItem(it, results.find((x) => x.check_item_id === it.id)) === 'NG');
+    this.tx(() => {
+      for (const it of ng) {
+        const res = results.find((x) => x.check_item_id === it.id)!;
+        if (res.transfer_to === 'ISSUE') {
+          const issueId = this.issues.createIssue({
+            source: 'INSPECTION', source_ref: r.record_no, device_id: d.id, terminal_customer_id: r.terminal_customer_id,
+            severity: it.is_key ? 'HIGH' : 'MEDIUM', description: `${it.name}：${res.description}`, workaround: res.action, owner_id: r.engineer_id,
+          }, { inTx: true }).id;
+          this.db.prepare('UPDATE inspection_results SET transfer_ref_id = ? WHERE record_id = ? AND check_item_id = ?').run(issueId, id, it.id);
+        } else if (res.transfer_to === 'REPAIR') {
+          const contract = d.sales_contract_id ? (this.db.prepare('SELECT customer_id, terminal_customer_id FROM sales_contracts WHERE id = ?').get(d.sales_contract_id) as any) : null;
+          if (!contract?.customer_id) throw new FlowError(400, `${d.serial_number} 没有关联销售合同，不能转维修工单，请转异常跟踪`);
+          const t = this.deps.repairs.create({
+            deviceSn: d.serial_number, issue: `${CHECK_KIND_LABELS[r.kind as CheckKind]}发现：${it.name}，${res.description}`, problem_category: 'HARDWARE',
+            customerId: contract.customer_id, terminalCustomerId: contract.terminal_customer_id, source: 'MOBILE', repair_mode: 'ONSITE',
+          });
+          this.db.prepare('UPDATE inspection_results SET transfer_ref_id = ? WHERE record_id = ? AND check_item_id = ?').run(t.id, id, it.id);
+        }
+      }
+      this.db.prepare(`UPDATE inspection_records SET status = 'PENDING_CONFIRM', submitted_at = ?, outcome = ? WHERE id = ?`).run(this.now(), ng.length ? 'HAS_ISSUE' : 'ALL_OK', id);
+      if (r.plan_id) this.db.prepare(`UPDATE maintenance_plans SET status = 'DONE', record_id = ? WHERE id = ?`).run(id, r.plan_id);
+      this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(this.now(), d.id);
+    });
+    return this.recordView(id);
+  }
+
+  /** 现场找不到设备：记录说明与照片，生成在用设备核对任务（S5 需求 13） */
+  notFound(input: { device_code?: string; device_id?: number; sn?: string; plan_id?: number; description?: string; photo_ids?: number[] }) {
+    if (!input.description || !String(input.description).trim()) throw new FlowError(400, '请说明现场情况');
+    const me = this.me();
+    const plan = input.plan_id ? this.plan(Number(input.plan_id)) : null;
+    const d = plan ? this.device(plan.device_id) : this.resolveDevice(input);
+    const kind = (plan?.kind ?? 'MONTHLY') as CheckKind;
+    const terminal = this.terminalOfDevice(d);
+    const year = Number(this.today().slice(0, 4));
+    let id = 0;
+    this.tx(() => {
+      id = Number(this.db.prepare(`
+        INSERT INTO inspection_records (record_no, kind, plan_id, device_id, terminal_customer_id, engineer_id, started_at, submitted_at, outcome, items_snapshot_json, note, photo_ids, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DEVICE_NOT_FOUND', '[]', ?, ?, 'CLOSED')
+      `).run(this.recordNo(kind), kind, plan?.id ?? null, d.id, terminal, me.id, this.now(), this.now(), String(input.description).trim(), JSON.stringify(input.photo_ids ?? [])).lastInsertRowid);
+      if (plan) this.db.prepare(`UPDATE maintenance_plans SET status = 'DONE', record_id = ? WHERE id = ?`).run(id, plan.id);
+      this.db.prepare(`
+        INSERT INTO asset_checks (year, terminal_customer_id, device_id, reason, handler_id, source_ref) VALUES (?, ?, ?, 'NOT_FOUND', ?, ?)
+        ON CONFLICT (year, device_id) DO UPDATE SET reason = 'NOT_FOUND', status = 'PENDING', handler_id = excluded.handler_id, source_ref = excluded.source_ref
+      `).run(year, terminal, d.id, this.engineerOf(terminal), `巡查 ${id}`);
+      this.deps.logDevice(d.id, `现场找不到设备：${String(input.description).trim()}`);
+      this.emit('DEVICE_NOT_FOUND', { bizType: 'DEVICE', bizId: d.id, receivers: [this.deps.opsLeadId() ?? 0, ...this.siteStaff(terminal)], payload: { sn: d.serial_number, model_name: d.model_name, terminal_customer_name: this.terminalName(terminal), description: input.description } });
+    });
+    return this.recordView(id);
+  }
+
+  /** 追加更正（Property 8）：原记录不改，新记录引用原记录 */
+  correctRecord(id: number, input: { reason?: string; results?: CheckResultInput[]; note?: string }) {
+    const r = this.record(id);
+    if (!['PENDING_CONFIRM', 'CONFIRMED', 'UNCONFIRMED_CLOSED'].includes(r.status)) throw new FlowError(409, '只有已提交的记录可以更正');
+    if (r.engineer_id !== this.me().id && !this.isOpsLead()) throw new FlowError(403, '只有执行人或运维负责人可以更正');
+    if (!input.reason || !String(input.reason).trim()) throw new FlowError(400, '请填写更正原因');
+    const items = parseJson<any[]>(r.items_snapshot_json, []);
+    const old = this.db.prepare('SELECT * FROM inspection_results WHERE record_id = ?').all(id) as any[];
+    const merged = new Map(old.map((x) => [x.check_item_id, { ...x, photo_ids: parseJson<number[]>(x.photo_ids, []) }]));
+    for (const x of input.results ?? []) merged.set(Number(x.check_item_id), { ...merged.get(Number(x.check_item_id)), ...x, check_item_id: Number(x.check_item_id) });
+    const v = validateCheckResults(items, Array.from(merged.values()).map((x) => ({ ...x, transfer_to: x.transfer_to === 'NONE' && items.find((i) => i.id === x.check_item_id)?.is_key ? 'ISSUE' : x.transfer_to })));
+    if (v.length) throw new FlowError(400, v[0].message, v);
+    let newId = 0;
+    this.tx(() => {
+      newId = Number(this.db.prepare(`
+        INSERT INTO inspection_records (record_no, kind, plan_id, device_id, terminal_customer_id, engineer_id, started_at, submitted_at, outcome, items_snapshot_json,
+          ref_tool_name, ref_tool_no, ref_tool_cert_no, ref_tool_cert_expire, note, photo_ids, status, corrects_record_id, correct_reason)
+        VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CORRECTION', ?, ?)
+      `).run(`${r.record_no}-G${Number((this.db.prepare('SELECT COUNT(*) AS n FROM inspection_records WHERE corrects_record_id = ?').get(id) as any).n) + 1}`,
+        r.kind, r.device_id, r.terminal_customer_id, this.me().id || r.engineer_id, this.now(), this.now(), r.outcome, r.items_snapshot_json,
+        r.ref_tool_name, r.ref_tool_no, r.ref_tool_cert_no, r.ref_tool_cert_expire, input.note ?? r.note, r.photo_ids, id, String(input.reason).trim()).lastInsertRowid);
+      for (const x of merged.values()) {
+        const item = items.find((i) => i.id === x.check_item_id);
+        this.db.prepare(`INSERT INTO inspection_results (record_id, check_item_id, result, value, text_value, description, action, photo_ids, transfer_to, transfer_ref_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(newId, x.check_item_id, item ? evaluateCheckItem(item, x) : x.result, x.value ?? null, x.text_value ?? null, x.description ?? null, x.action ?? null, JSON.stringify(x.photo_ids ?? []), x.transfer_to ?? 'NONE', x.transfer_ref_id ?? null);
+      }
+    });
+    return this.recordView(newId);
+  }
+
+  /** 运维负责人作废后重做：计划回到待执行（原因必填） */
+  voidRecord(id: number, reason: string) {
+    if (!this.isOpsLead()) throw new FlowError(403, '只有运维负责人可以作废记录');
+    if (!reason || !String(reason).trim()) throw new FlowError(400, '请填写作废原因');
+    const r = this.record(id);
+    if (['VOID', 'CORRECTION'].includes(r.status)) throw new FlowError(409, '记录已作废或为更正记录');
+    this.tx(() => {
+      this.db.prepare(`UPDATE inspection_records SET status = 'VOID', void_reason = ? WHERE id = ?`).run(String(reason).trim(), id);
+      this.db.prepare(`UPDATE site_confirmations SET status = 'EXPIRED', token_hash = NULL WHERE biz_type = 'INSPECTION' AND biz_id = ? AND status = 'SENT'`).run(id);
+      if (r.plan_id) this.db.prepare(`UPDATE maintenance_plans SET status = CASE WHEN due_date < ? THEN 'OVERDUE' ELSE 'PENDING' END, record_id = NULL WHERE id = ? AND record_id = ?`).run(this.today(), r.plan_id, id);
+    });
+    return this.recordView(id);
+  }
+
+  listRecords(filter: { device_id?: number | null; terminal_customer_id?: number | null; kind?: string | null; status?: string | null; mine?: boolean; month?: string | null }) {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.device_id) { where.push('r.device_id = ?'); params.push(filter.device_id); }
+    if (filter.terminal_customer_id) { where.push('r.terminal_customer_id = ?'); params.push(filter.terminal_customer_id); }
+    if (filter.kind) { where.push('r.kind = ?'); params.push(filter.kind); }
+    if (filter.status) { where.push('r.status = ?'); params.push(filter.status); }
+    if (filter.mine) { where.push('r.engineer_id = ?'); params.push(this.me().id); }
+    if (filter.month) { where.push("substr(COALESCE(r.submitted_at, r.started_at), 1, 7) = ?"); params.push(filter.month); }
+    return (this.db.prepare(`
+      SELECT r.id, r.record_no, r.kind, r.device_id, r.terminal_customer_id, r.engineer_id, r.started_at, r.submitted_at, r.outcome, r.status, r.corrects_record_id,
+        d.serial_number AS device_sn, d.model_name, c.name AS terminal_customer_name
+      FROM inspection_records r JOIN devices d ON d.id = r.device_id LEFT JOIN terminal_customers c ON c.id = r.terminal_customer_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY r.id DESC LIMIT 500
+    `).all(...params) as any[]).map((r) => ({ ...r, kind_label: CHECK_KIND_LABELS[r.kind as CheckKind], engineer_name: this.userName(r.engineer_id) }));
+  }
+
+  /** 打印版式（按 HW-BD-01～05、08）：浏览器打印为 PDF */
+  printRecord(id: number): string {
+    const v = this.recordView(id);
+    const d = this.device(v.device_id);
+    const form = FORM_OF(v.kind as CheckKind, this.categoryOf(d));
+    const signed = (v.confirmations as any[]).find((c) => c.status === 'CONFIRMED');
+    const rows = v.items.map((it: any, i: number) => `<tr><td>${i + 1}</td><td>${esc(it.item_group)}</td><td>${esc(it.name)}${it.result_type === 'NUMBER' ? `（${esc(it.range_min)}～${esc(it.range_max)}${esc(it.unit)}）` : ''}</td>
+      <td>${it.result === 'OK' ? '☑正常 □异常 □不适用' : it.result === 'NG' ? '□正常 ☑异常 □不适用' : '□正常 □异常 ☑不适用'}${it.value != null ? ` ${esc(it.value)}${esc(it.unit)}` : ''}</td>
+      <td>${esc([it.description, it.action, it.transfer_to !== 'NONE' ? `转${it.transfer_to === 'ISSUE' ? '异常跟踪' : '维修'}` : ''].filter(Boolean).join('；'))}</td></tr>`).join('');
+    return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(v.record_no)}</title><style>
+      body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;font-size:12px;margin:16px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #333;padding:4px 6px;vertical-align:top}
+      h2{text-align:center;margin:4px 0 8px}.meta td{border:none;padding:2px 6px}@media print{button{display:none}}</style></head><body>
+      <div style="display:flex;justify-content:space-between"><span>表单编号：${form}</span><span>记录编号：${esc(v.record_no)}</span></div>
+      <h2>${esc(v.terminal_customer_name)} ${esc(v.kind_label)}记录</h2>
+      <table class="meta"><tr><td>医院/项目：${esc(v.terminal_customer_name)}</td><td>科室/安装位置：${esc(v.location ?? '')}</td></tr>
+      <tr><td>设备：${esc(v.model_name)} ${esc(v.device_sn)}</td><td>执行时间：${esc(String(v.started_at).replace('T', ' ').slice(0, 16))} 至 ${esc(String(v.submitted_at ?? '').replace('T', ' ').slice(0, 16))}</td></tr>
+      ${v.kind === 'SENSOR' ? `<tr><td>参考仪器：${esc(v.ref_tool_name)} ${esc(v.ref_tool_no)}</td><td>证书：${esc(v.ref_tool_cert_no)} 有效期至 ${esc(v.ref_tool_cert_expire)}</td></tr>` : ''}</table>
+      <table><tr><th>序号</th><th>类别</th><th>检查项目及标准</th><th>检查结果</th><th>异常说明/处置</th></tr>${rows}</table>
+      <p>结论：${v.outcome === 'ALL_OK' ? '☑正常' : v.outcome === 'HAS_ISSUE' ? '☑存在问题（已转异常跟踪 / 维修）' : esc(v.outcome ?? '')}</p>
+      <table class="meta"><tr><td>执行人：${esc(v.engineer_name)}</td><td>医院设备责任人：${signed ? `${esc(signed.signer_name ?? '')}（${signed.mode === 'SMS' ? '短信确认' : '现场签字'} ${esc(String(signed.confirmed_at).slice(0, 10))}）` : '（待确认）'}</td></tr></table>
+      ${v.status === 'VOID' ? `<p style="color:#c00">已作废：${esc(v.void_reason)}</p>` : ''}${v.corrects_record_id ? `<p>更正记录（原记录 #${v.corrects_record_id}）：${esc(v.correct_reason)}</p>` : ''}
+      <button onclick="window.print()">打印 / 存为 PDF</button></body></html>`;
+  }
+
+  // ==========================================================
+  // 提醒：计划即将到期 / 逾期
+  // ==========================================================
+  runPlanReminders(now = new Date()) {
+    const today = localDate(now.getTime(), this.deps.calendar());
+    let warned = 0;
+    let overdue = 0;
+    this.tx(() => {
+      for (const p of this.db.prepare(`SELECT * FROM maintenance_plans WHERE status = 'PENDING' AND warned_at IS NULL AND due_date <= ?`).all(addDays(today, 5)) as any[]) {
+        if (p.due_date < today) continue;
+        this.db.prepare('UPDATE maintenance_plans SET warned_at = ? WHERE id = ?').run(now.toISOString(), p.id);
+        this.emit('PLAN_DUE_SOON', { bizType: 'MAINTENANCE_PLAN', bizId: p.id, receivers: [p.engineer_id ?? 0], payload: this.planPayload(p) });
+        warned++;
+      }
+      for (const p of this.db.prepare(`SELECT * FROM maintenance_plans WHERE status = 'PENDING' AND due_date < ?`).all(today) as any[]) {
+        this.db.prepare(`UPDATE maintenance_plans SET status = 'OVERDUE', overdue_notified_at = ? WHERE id = ?`).run(now.toISOString(), p.id);
+        this.emit('PLAN_OVERDUE', { bizType: 'MAINTENANCE_PLAN', bizId: p.id, receivers: [p.engineer_id ?? 0, this.deps.opsLeadId() ?? 0], payload: this.planPayload(p) });
+        overdue++;
+      }
+    });
+    return { warned, overdue };
+  }
+
+  private planPayload(p: any) {
+    const d = this.db.prepare('SELECT serial_number, model_name FROM devices WHERE id = ?').get(p.device_id) as any;
+    return { plan_id: p.id, plan_no: p.plan_no, kind_label: CHECK_KIND_LABELS[p.kind as CheckKind], due_date: p.due_date, sn: d?.serial_number, model_name: d?.model_name, terminal_customer_name: this.terminalName(p.terminal_customer_id) };
+  }
+
+  issues!: IssueService;
+}
+
+// ==========================================================
+// 异常跟踪（需求 9）
+// ==========================================================
+export class IssueService extends SiteCore {
+  private log(issueId: number, action: string, comment?: string | null) {
+    this.db.prepare('INSERT INTO site_issue_logs (issue_id, action, operator_id, operator, comment, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(issueId, action, this.actor().id, this.actor().name, comment ?? null, this.now());
+  }
+
+  private issue(id: number) {
+    const i = this.db.prepare('SELECT * FROM site_issues WHERE id = ?').get(id) as any;
+    if (!i) throw new FlowError(404, '异常不存在');
+    return i;
+  }
+
+  view(id: number) {
+    const i = this.issue(id);
+    const d = i.device_id ? (this.db.prepare('SELECT serial_number, model_name FROM devices WHERE id = ?').get(i.device_id) as any) : null;
+    return {
+      ...i, verify_photo_ids: parseJson<number[]>(i.verify_photo_ids, []), severity_label: SEVERITY_LABELS[i.severity as Severity],
+      device_sn: d?.serial_number ?? null, model_name: d?.model_name ?? null, terminal_customer_name: this.terminalName(i.terminal_customer_id),
+      owner_name: this.userName(i.owner_id), overdue: i.status === 'OPEN' && i.due_date < this.today(),
+      logs: this.db.prepare('SELECT * FROM site_issue_logs WHERE issue_id = ? ORDER BY id').all(id),
+    };
+  }
+
+  list(filter: { status?: string | null; mine?: boolean; terminal_customer_id?: number | null; device_id?: number | null }) {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.status) { where.push('status = ?'); params.push(filter.status); }
+    if (filter.mine) { where.push('owner_id = ?'); params.push(this.me().id); }
+    if (filter.terminal_customer_id) { where.push('terminal_customer_id = ?'); params.push(filter.terminal_customer_id); }
+    if (filter.device_id) { where.push('device_id = ?'); params.push(filter.device_id); }
+    return (this.db.prepare(`SELECT id FROM site_issues ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY CASE status WHEN 'OPEN' THEN 0 ELSE 1 END, due_date, id DESC LIMIT 500`).all(...params) as any[]).map((r) => this.view(r.id));
+  }
+
+  createIssue(input: { source?: string; source_ref?: string | null; device_id?: number | null; terminal_customer_id?: number | null; severity?: string; description?: string; workaround?: string | null; owner_id?: number | null; due_date?: string | null }, opts: { inTx?: boolean } = {}) {
+    const severity = (input.severity || 'MEDIUM') as Severity;
+    if (!SEVERITY_LABELS[severity]) throw new FlowError(400, '严重程度只能是高、中、低');
+    if (!input.description || !String(input.description).trim()) throw new FlowError(400, '请填写异常说明');
+    const owner = Number(input.owner_id || 0) || this.engineerOf(input.terminal_customer_id ?? null);
+    if (!owner) throw new FlowError(400, '请指定责任人');
+    let terminal = input.terminal_customer_id ?? null;
+    if (!terminal && input.device_id) terminal = this.terminalOfDevice(this.device(Number(input.device_id)));
+    const run = () => {
+      const no = this.dailyNo('site_issues', 'issue_no', 'YC');
+      const id = Number(this.db.prepare(`
+        INSERT INTO site_issues (issue_no, source, source_ref, device_id, terminal_customer_id, severity, description, workaround, owner_id, due_date, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(no, input.source || 'MANUAL', input.source_ref ?? null, input.device_id ?? null, terminal, severity, String(input.description).trim(), input.workaround ?? null,
+        owner, input.due_date || defaultIssueDue(severity, this.today()), this.actor().id, this.now()).lastInsertRowid);
+      this.log(id, 'CREATE', `${SEVERITY_LABELS[severity]}：${input.description}`);
+      this.emit('SITE_ISSUE_ASSIGNED', { bizType: 'SITE_ISSUE', bizId: id, receivers: [owner], urgent: severity === 'HIGH', payload: { issue_id: id, issue_no: no, severity, description: input.description, due_date: input.due_date || defaultIssueDue(severity, this.today()) } });
+      return id;
+    };
+    const id = opts.inTx ? run() : this.tx(run);
+    return this.view(id);
+  }
+
+  private assertOwner(i: any) {
+    if (i.owner_id !== this.me().id && !this.isOpsLead()) throw new FlowError(403, '只有责任人或运维负责人可以处理');
+    if (i.status !== 'OPEN') throw new FlowError(409, '异常已关闭');
+  }
+
+  close(id: number, input: { verify_result?: string; photo_ids?: number[] }) {
+    const i = this.issue(id);
+    this.assertOwner(i);
+    if (!input.verify_result || !String(input.verify_result).trim()) throw new FlowError(400, '请填写验证结果');
+    this.tx(() => {
+      this.db.prepare(`UPDATE site_issues SET status = 'DONE', verify_result = ?, verify_photo_ids = ?, closed_at = ?, closed_by = ? WHERE id = ?`).run(String(input.verify_result).trim(), JSON.stringify(input.photo_ids ?? []), this.now(), this.actor().id, id);
+      this.log(id, 'CLOSE', input.verify_result);
+    });
+    return this.view(id);
+  }
+
+  toRepair(id: number) {
+    const i = this.issue(id);
+    this.assertOwner(i);
+    if (!i.device_id) throw new FlowError(400, '异常没有关联设备，不能转维修工单');
+    const d = this.device(i.device_id);
+    const contract = d.sales_contract_id ? (this.db.prepare('SELECT customer_id, terminal_customer_id FROM sales_contracts WHERE id = ?').get(d.sales_contract_id) as any) : null;
+    if (!contract?.customer_id) throw new FlowError(400, '设备没有关联销售合同，不能转维修工单');
+    let ticketId = 0;
+    this.tx(() => {
+      ticketId = this.deps.repairs.create({ deviceSn: d.serial_number, issue: `异常 ${i.issue_no}：${i.description}`, problem_category: 'HARDWARE', customerId: contract.customer_id, terminalCustomerId: contract.terminal_customer_id, source: 'MOBILE', repair_mode: 'ONSITE' }).id;
+      this.db.prepare(`UPDATE site_issues SET status = 'TO_REPAIR', repair_ticket_id = ?, closed_at = ? WHERE id = ?`).run(ticketId, this.now(), id);
+      this.db.prepare('UPDATE repair_tickets SET site_issue_id = ? WHERE id = ?').run(id, ticketId);
+      this.log(id, 'TO_REPAIR', `转维修工单 #${ticketId}`);
+    });
+    return this.view(id);
+  }
+
+  transfer(id: number, toUserId: number, reason: string) {
+    const i = this.issue(id);
+    this.assertOwner(i);
+    if (!reason || !String(reason).trim()) throw new FlowError(400, '请填写转交原因');
+    if (!this.db.prepare(`SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'`).get(Number(toUserId))) throw new FlowError(400, '接手人需为在职用户');
+    this.tx(() => {
+      this.db.prepare('UPDATE site_issues SET owner_id = ?, reminded_on = NULL WHERE id = ?').run(Number(toUserId), id);
+      this.log(id, 'TRANSFER', `${this.userName(i.owner_id)} → ${this.userName(Number(toUserId))}：${reason}`);
+      this.emit('SITE_ISSUE_ASSIGNED', { bizType: 'SITE_ISSUE', bizId: id, receivers: [Number(toUserId)], payload: { issue_id: id, issue_no: i.issue_no, severity: i.severity, description: i.description, due_date: i.due_date, reason } });
+    });
+    return this.view(id);
+  }
+
+  adjustDue(id: number, dueDate: string, reason: string) {
+    const i = this.issue(id);
+    this.assertOwner(i);
+    if (!reason || !String(reason).trim()) throw new FlowError(400, '请填写调整期限的原因');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dueDate))) throw new FlowError(400, '请选择新的期限');
+    this.tx(() => {
+      this.db.prepare('UPDATE site_issues SET due_date = ?, adjust_reason = ?, reminded_on = NULL, lead_notified_at = NULL WHERE id = ?').run(dueDate, String(reason).trim(), id);
+      this.log(id, 'ADJUST_DUE', `${i.due_date} → ${dueDate}：${reason}`);
+    });
+    return this.view(id);
+  }
+
+  /** 到期前 1 天提醒；逾期每个工作日提醒；逾期 3 天提醒运维负责人 */
+  runReminders(now = new Date()) {
+    const cal = this.deps.calendar();
+    const today = localDate(now.getTime(), cal);
+    let n = 0;
+    this.tx(() => {
+      for (const i of this.db.prepare(`SELECT * FROM site_issues WHERE status = 'OPEN'`).all() as any[]) {
+        const payload = { issue_id: i.id, issue_no: i.issue_no, severity: i.severity, description: i.description, due_date: i.due_date };
+        if (i.due_date === addDays(today, 1) && i.reminded_on !== today) {
+          this.db.prepare('UPDATE site_issues SET reminded_on = ? WHERE id = ?').run(today, i.id);
+          this.emit('SITE_ISSUE_DUE', { bizType: 'SITE_ISSUE', bizId: i.id, receivers: [i.owner_id], payload });
+          n++;
+        } else if (i.due_date < today && isWorkday(today, cal) && i.reminded_on !== today) {
+          this.db.prepare('UPDATE site_issues SET reminded_on = ? WHERE id = ?').run(today, i.id);
+          const lead = !i.lead_notified_at && addDays(i.due_date, 3) <= today;
+          if (lead) this.db.prepare('UPDATE site_issues SET lead_notified_at = ? WHERE id = ?').run(now.toISOString(), i.id);
+          this.emit('SITE_ISSUE_OVERDUE', { bizType: 'SITE_ISSUE', bizId: i.id, receivers: [i.owner_id, ...(lead ? [this.deps.opsLeadId() ?? 0] : [])], payload: { ...payload, escalated: lead } });
+          n++;
+        }
+      }
+    });
+    return n;
+  }
+}

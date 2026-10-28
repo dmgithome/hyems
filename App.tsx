@@ -36,6 +36,16 @@ import { StocktakePage } from './components/warehouse/StocktakePage';
 import { MyConfirmPage } from './components/warehouse/MyConfirmPage';
 import { AssetCheckPage } from './components/warehouse/AssetCheckPage';
 import { WarehouseSettingsPage } from './components/warehouse/WarehouseSettingsPage';
+import { SiteProfilePage } from './components/site/SiteProfilePage';
+import { AcceptancePage } from './components/site/AcceptancePage';
+import { MaintenancePage } from './components/site/MaintenancePage';
+import { SiteIssuePage } from './components/site/SiteIssuePage';
+import { RepairOutPage } from './components/site/RepairOutPage';
+import { TrainingPage } from './components/site/TrainingPage';
+import { SpdCheckPage } from './components/site/SpdCheckPage';
+import { AssessmentPage } from './components/site/AssessmentPage';
+import { MonthlyReportPage } from './components/site/MonthlyReportPage';
+import { SiteSettingsPage } from './components/site/SiteSettingsPage';
 
 const THEME_STORAGE_KEY = 'ew-theme';
 type ThemeMode = 'light' | 'dark';
@@ -103,6 +113,17 @@ const App: React.FC = () => {
       case 'my-confirms': return <MyConfirmPage onNavigate={setActiveTab} />;
       case 'asset-checks': return <AssetCheckPage />;
       case 'warehouse-settings': return <WarehouseSettingsPage />;
+      // 现场运维（S6）
+      case 'site-profiles': return <SiteProfilePage />;
+      case 'acceptances': return <AcceptancePage />;
+      case 'maintenance': return <MaintenancePage />;
+      case 'site-issues': return <SiteIssuePage />;
+      case 'repair-outs': return <RepairOutPage />;
+      case 'trainings': return <TrainingPage />;
+      case 'spd-checks': return <SpdCheckPage />;
+      case 'assessment': return <AssessmentPage />;
+      case 'monthly-reports': return <MonthlyReportPage />;
+      case 'site-settings': return <SiteSettingsPage />;
       case 'partners': return <CompanyList />;
       case 'purchase-contracts': return <ContractList type="purchase" />;
       case 'sales-contracts': return <ContractList type="sales" />;

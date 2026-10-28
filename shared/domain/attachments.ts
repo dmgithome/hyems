@@ -15,6 +15,10 @@ export const ATTACHMENT_KINDS: Array<{ code: string; label: string }> = [
   { code: 'OFFLINE_APPROVAL', label: '线下签字页' },
   { code: 'SITE_PHOTO', label: '现场照片' },
   { code: 'SITE_SIGNATURE', label: '院方签名' },
+  { code: 'RESPONSIBILITY', label: '责任确认书' },
+  { code: 'SELF_CHECK', label: '配置适配性自查表' },
+  { code: 'EMERGENCY_PLAN', label: '应急制度' },
+  { code: 'SCREENSHOT', label: '系统截图 / 对账单' },
   { code: 'OTHER', label: '其他' },
 ];
 

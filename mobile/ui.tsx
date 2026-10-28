@@ -1,9 +1,9 @@
 // --------------------------------------------
 // 手机端通用组件：页头、卡片、按钮、底部弹层、提示、照片选择、人员选择、状态标签
 // --------------------------------------------
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, forwardRef, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Camera, X, Mic } from 'lucide-react';
-import { back, http, type ProductLite } from './lib';
+import { attachmentUrl, back, http, type ProductLite } from './lib';
 
 export interface MeUser {
   id: number;
@@ -258,3 +258,158 @@ export function AttachmentList({ items }: { items: Array<{ id: number; file_name
     </div>
   );
 }
+
+// ---------------- 现场运维（S6）：选好即上传的照片、已上传照片缩略图、院方手写签名 ----------------
+
+/** 已上传照片的缩略图（点开看原图）；onRemove 只从本次填写中去掉，不删除附件 */
+export function PhotoThumbs({ ids, onRemove, signature }: { ids: number[]; onRemove?: (id: number) => void; signature?: boolean }) {
+  if (!ids.length) return null;
+  return (
+    <div className="m-photos">
+      {ids.map((id, i) => (
+        <div key={id} style={{ position: 'relative' }}>
+          <a href={attachmentUrl(id)} target="_blank" rel="noreferrer"><img className={`m-photo ${signature ? 'sign' : ''}`} src={attachmentUrl(id)} alt={signature ? '院方签名' : `照片${i + 1}`} /></a>
+          {onRemove && (
+            <button type="button" className="m-icon-btn" style={{ position: 'absolute', top: -10, right: -10, width: 28, height: 28, background: 'var(--ew-surface)', borderRadius: 14 }} aria-label="移除照片" onClick={() => onRemove(id)}>
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 拍照 / 选照片，选好立即上传，返回附件 ID 列表（断网时提示重试，不丢已上传的） */
+export function UploadPhotos({ ids, onChange, upload, max = 4, disabled }: { ids: number[]; onChange: (ids: number[]) => void; upload: (f: File) => Promise<number>; max?: number; disabled?: boolean }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState(0);
+  const idsRef = useRef(ids);
+  idsRef.current = ids;
+  const pick = async (files: File[]) => {
+    const list = files.slice(0, Math.max(0, max - idsRef.current.length));
+    setPending(list.length);
+    const added: number[] = [];
+    for (const f of list) {
+      try {
+        added.push(await upload(f));
+      } catch (e: any) {
+        showToast(`照片上传失败：${e?.message ?? ''}`);
+      }
+      setPending((n) => n - 1);
+    }
+    if (added.length) onChange([...idsRef.current, ...added]);
+  };
+  return (
+    <div className="m-photos">
+      <PhotoThumbs ids={ids} onRemove={disabled ? undefined : (id) => onChange(ids.filter((x) => x !== id))} />
+      {pending > 0 && <div className="m-photo-add m-small">上传中…</div>}
+      {!disabled && ids.length + pending < max && (
+        <button type="button" className="m-photo-add" onClick={() => ref.current?.click()} aria-label="拍照">
+          <Camera size={22} />
+        </button>
+      )}
+      <input ref={ref} type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => {
+        const picked = Array.from(e.target.files ?? []) as File[];
+        e.target.value = '';
+        void pick(picked);
+      }} />
+    </div>
+  );
+}
+
+export interface SignaturePadHandle {
+  isEmpty(): boolean;
+  toBlob(): Promise<Blob | null>;
+  clear(): void;
+}
+
+/** 手写签名板：手指或鼠标书写，白底黑字，导出 PNG；屏幕宽度变化（横竖屏切换）时清空重签 */
+export const SignaturePad = forwardRef<SignaturePadHandle, { height?: number; onChange?: (empty: boolean) => void }>(function SignaturePad({ height = 200, onChange }, ref) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const last = useRef<{ x: number; y: number } | null>(null);
+  const inked = useRef(false);
+  const width = useRef(0);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const setup = () => {
+    const c = canvasRef.current;
+    if (!c?.parentElement) return;
+    const w = c.parentElement.clientWidth;
+    if (!w) return;
+    width.current = w;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(height * dpr);
+    c.style.width = `${w}px`;
+    c.style.height = `${height}px`;
+    const ctx = c.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, height);
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#111111';
+    inked.current = false;
+    onChangeRef.current?.(true);
+  };
+  useEffect(() => {
+    setup();
+    const onResize = () => {
+      if (canvasRef.current?.parentElement && canvasRef.current.parentElement.clientWidth !== width.current) setup();
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [height]);
+
+  useImperativeHandle(ref, () => ({
+    isEmpty: () => !inked.current,
+    toBlob: () => new Promise<Blob | null>((resolve) => (canvasRef.current ? canvasRef.current.toBlob(resolve, 'image/png') : resolve(null))),
+    clear: setup,
+  }));
+
+  const pos = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const line = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    const ctx = canvasRef.current?.getContext('2d');
+    if (!ctx) return;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+  };
+  return (
+    <div className="m-sign">
+      <canvas
+        ref={canvasRef}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const p = pos(e);
+          last.current = p;
+          line(p, { x: p.x + 0.1, y: p.y + 0.1 });
+          if (!inked.current) {
+            inked.current = true;
+            onChangeRef.current?.(false);
+          }
+        }}
+        onPointerMove={(e) => {
+          if (!last.current) return;
+          const p = pos(e);
+          line(last.current, p);
+          last.current = p;
+        }}
+        onPointerUp={() => {
+          last.current = null;
+        }}
+        onPointerCancel={() => {
+          last.current = null;
+        }}
+      />
+    </div>
+  );
+});

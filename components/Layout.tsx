@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { BellRing, CalendarDays, LogOut, Route, Settings, ShieldCheck, Smartphone, UserCog, Workflow } from 'lucide-react';
 import { ArrowLeftRight, ClipboardCheck, ClipboardList, ListChecks, PackageMinus, ScanSearch, Settings2, Trash2, Warehouse } from 'lucide-react';
+import { BadgeCheck, BarChart3, Building2, CalendarCheck, FileSearch, GraduationCap, LayoutGrid, Send, SlidersHorizontal, TriangleAlert } from 'lucide-react';
 import { api } from '../services/api';
 import { useStore } from '../store/useStore';
 import { ProfileModal } from './ProfileModal';
@@ -92,6 +93,22 @@ export const NAV_SECTIONS: NavSection[] = [
       { icon: FileText, label: '出借合同', id: 'loan-contracts', perm: 'loan_contract.view' },
       { icon: Briefcase, label: '借出管理 (Loan)', id: 'loans', perm: 'loan.view' },
       { icon: Lightbulb, label: '产品优化建议', id: 'improvements', perm: 'improvement.view' },
+    ],
+  },
+  {
+    // 现场运维（S6）：后端仍按记录细分（执行人、实施负责人、讲师、驻场、运维负责人、部门负责人）
+    title: '现场运维',
+    items: [
+      { icon: Building2, label: '运维档案', id: 'site-profiles', perm: ['site.view', 'site.manage'] },
+      { icon: BadgeCheck, label: '安装验收', id: 'acceptances', perm: ['site.view', 'site.acceptance'] },
+      { icon: CalendarCheck, label: '巡查养护', id: 'maintenance', perm: ['site.view', 'site.inspect'] },
+      { icon: TriangleAlert, label: '异常跟踪', id: 'site-issues', perm: ['site.view', 'site.inspect'] },
+      { icon: Send, label: '送修单', id: 'repair-outs', perm: 'repair.view' },
+      { icon: GraduationCap, label: '培训考核', id: 'trainings', perm: ['site.view', 'site.training'] },
+      { icon: FileSearch, label: 'SPD 核查', id: 'spd-checks', perm: 'site.view' },
+      { icon: LayoutGrid, label: '考核看板', id: 'assessment', perm: 'report.view' },
+      { icon: BarChart3, label: '运维月报', id: 'monthly-reports', perm: 'report.view' },
+      { icon: SlidersHorizontal, label: '检查项与计划规则', id: 'site-settings', perm: ['site.view', 'site.manage'] },
     ],
   },
   {

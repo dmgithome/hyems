@@ -37,6 +37,8 @@ export interface LedgerLine {
   to?: Place | null;
   /** 序列号离开库存后的状态（SOLD / ISSUED / SCRAP / LOST / REVERSED …），移入时恒为在库 */
   out_status?: string;
+  /** 离开库存时记下的“最后所在位置”（冲红还原用；缺省保持移出位置） */
+  out_place?: Place | null;
   contract_line_id?: number | null;
   /** 入库时序列号尚无设备档案：新建（已冲红的档案沿用） */
   create_devices?: { model_name: string; model_code: string | null; purchase_contract_id?: number | null; source: string };
@@ -302,7 +304,12 @@ export class Ledger {
             }
           } else {
             const status = line.out_status || 'SOLD';
-            this.db.prepare('UPDATE devices SET status_id = ?, status_name = ?, last_doc_no = ? WHERE id = ?').run(status, DEVICE_STATUS_LABELS[status] ?? status, docNo, d.id);
+            if (line.out_place) {
+              this.db.prepare('UPDATE devices SET status_id = ?, status_name = ?, warehouse_id = ?, bin_id = ?, last_doc_no = ? WHERE id = ?')
+                .run(status, DEVICE_STATUS_LABELS[status] ?? status, line.out_place.warehouse_id, line.out_place.bin_id ?? 0, docNo, d.id);
+            } else {
+              this.db.prepare('UPDATE devices SET status_id = ?, status_name = ?, last_doc_no = ? WHERE id = ?').run(status, DEVICE_STATUS_LABELS[status] ?? status, docNo, d.id);
+            }
           }
           insItem.run(lineId, sn);
         }
@@ -398,7 +405,7 @@ export class Ledger {
     const lineById = new Map(lines.map((l) => [l.id, l]));
     const revLines: LedgerLine[] = [];
     // 序列号：按原单据记下的“改动前”分组还原
-    const groups = new Map<string, { line: any; from: Place | null; to: Place | null; out: string; sns: string[] }>();
+    const groups = new Map<string, { line: any; from: Place | null; to: Place | null; out: string; outPlace: Place | null; sns: string[] }>();
     for (const it of pickedItems) {
       const move = this.db.prepare('SELECT * FROM stock_serial_moves WHERE serial_number = ? AND doc_no = ? ORDER BY id DESC LIMIT 1').get(it.serial_number, doc.doc_no) as any;
       const line = lineById.get(it.line_id);
@@ -407,14 +414,16 @@ export class Ledger {
       const from = nowIn ? { warehouse_id: move.to_warehouse_id, bin_id: move.to_bin_id ?? 0 } : null;
       const to = wasIn ? { warehouse_id: move.from_warehouse_id, bin_id: move.from_bin_id ?? 0 } : null;
       const out = move?.from_status && move.from_status !== 'STOCK' ? move.from_status : 'REVERSED';
-      const key = `${it.line_id}:${from?.warehouse_id}:${from?.bin_id}:${to?.warehouse_id}:${to?.bin_id}:${out}`;
-      const g = groups.get(key) ?? { line, from, to, out, sns: [] };
+      // 回到“不在库”状态时，位置也还原为原单据之前记下的位置
+      const outPlace = !to && move?.from_warehouse_id != null ? { warehouse_id: move.from_warehouse_id, bin_id: move.from_bin_id ?? 0 } : null;
+      const key = `${it.line_id}:${from?.warehouse_id}:${from?.bin_id}:${to?.warehouse_id}:${to?.bin_id}:${out}:${outPlace?.warehouse_id}:${outPlace?.bin_id}`;
+      const g = groups.get(key) ?? { line, from, to, out, outPlace, sns: [] };
       g.sns.push(it.serial_number);
       groups.set(key, g);
     }
     for (const g of groups.values()) {
       if (!g.from && !g.to) continue;
-      revLines.push({ product_id: g.line.product_model_id, serial_numbers: g.sns, from: g.from, to: g.to, out_status: g.out, contract_line_id: g.line.contract_line_id });
+      revLines.push({ product_id: g.line.product_model_id, serial_numbers: g.sns, from: g.from, to: g.to, out_status: g.out, out_place: g.outPlace, contract_line_id: g.line.contract_line_id });
     }
     for (const q of pickedQty) {
       const l = lineById.get(q.line_id);

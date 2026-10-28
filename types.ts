@@ -9,6 +9,9 @@ import type { TriggerEvent as TermTriggerEvent, InvoiceRule as TermInvoiceRule, 
 import type { WarehouseType, TrackMode, TransferStatus, OldPartDisposal, ScrapReason, ScrapStatus } from './shared/domain/inventory';
 import type { StocktakeKind, StocktakeStatus, StocktakeDiffType, DiffReasonCode, DiffAction } from './shared/domain/stocktake';
 import type { ConfirmBizType, ConfirmHandlerType, ConfirmStatus, ConfirmStepConfig } from './shared/domain/confirmFlow';
+import type { AcceptanceTest, CheckKind, DeptType, DeviceCategory, OpenItem, OperationStatus, ResultType, Severity } from './shared/domain/siteOps';
+import type { RepairMode, SlaPart } from './shared/domain/repairSla';
+import type { AssessmentCell, CellStatus, Metric } from './shared/domain/assessment';
 
 // Enum Types
 export enum StockMovementType {
@@ -50,6 +53,9 @@ export interface ProductModel {
   unit?: string | null;
   safety_qty?: number | null;
   max_qty?: number | null;
+
+  // 现场运维（S6）：设备类别，决定巡查检查项与计划规则
+  device_category?: DeviceCategory | null;
 }
 
 export interface Company {
@@ -269,6 +275,11 @@ export interface Device {
   warehouse_id?: number | null;
   bin_id?: number | null;
   inbound_at?: string | null;
+
+  // S6：运行状态（独立于库存状态）、安装位置、投用日期
+  operation_status?: OperationStatus | null;
+  site_location_id?: number | null;
+  commissioned_at?: string | null;
 
   // Dynamic Fields
   custom_fields?: Record<string, any>;
@@ -3129,4 +3140,659 @@ export interface AssetCheck {
   location: string | null;
   current_company_name: string | null;
   last_seen_at: string | null;
+}
+
+// ============================================
+// 现场运维（S6）：运维档案、安装位置、安装验收、巡查养护、院方确认、异常跟踪、维修时限、培训考核、SPD 核查、看板、月报
+// 结构与 backend/site/*.ts 的 view() / list() 返回一致
+// ============================================
+
+export interface SiteProfileRow {
+  terminal_customer_id: number;
+  terminal_customer_name: string;
+  has_profile: boolean;
+  hospital_owner_name: string | null;
+  engineer_id: number | null;
+  engineer_name: string | null;
+  site_staff_names: string[];
+  /** 缺的必填项（院内责任人、手机、默认工程师） */
+  gaps: string[];
+  /** 试运行 + 在用设备数 */
+  in_use: number;
+}
+
+export interface SiteLocation {
+  id: number;
+  terminal_customer_id: number;
+  campus: string | null;
+  building_floor: string | null;
+  dept_name: string;
+  dept_type: DeptType;
+  dept_type_label: string;
+  spot: string | null;
+  contact_name: string | null;
+  contact_phone: string | null;
+  status: 'ACTIVE' | 'DISABLED';
+  /** 院区 / 楼层 / 科室 / 具体位置 */
+  text: string | null;
+}
+
+export interface SiteLocationInput {
+  terminal_customer_id?: number;
+  campus?: string | null;
+  building_floor?: string | null;
+  dept_name: string;
+  dept_type: DeptType;
+  spot?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  status?: 'ACTIVE' | 'DISABLED';
+}
+
+export interface SiteProfile {
+  terminal_customer_id: number;
+  terminal_customer_name: string;
+  hospital_owner_name?: string | null;
+  hospital_owner_phone?: string | null;
+  site_staff_ids: number[];
+  engineer_id?: number | null;
+  dispatcher_id?: number | null;
+  service_phone?: string | null;
+  sales_scale?: string | null;
+  managed_scopes: string[];
+  responsibility_attachment_id?: number | null;
+  self_check_attachment_id?: number | null;
+  self_check_year?: number | null;
+  updated_at?: string | null;
+  engineer_name: string | null;
+  dispatcher_name: string | null;
+  site_staff_names: string[];
+  gaps: string[];
+  /** 运行状态 → 台数（NONE 为未投用） */
+  device_counts: Record<string, number>;
+  locations: SiteLocation[];
+}
+
+export interface SiteProfileInput {
+  hospital_owner_name?: string | null;
+  hospital_owner_phone?: string | null;
+  site_staff_ids?: number[];
+  engineer_id?: number | null;
+  dispatcher_id?: number | null;
+  service_phone?: string | null;
+  sales_scale?: string | null;
+  managed_scopes?: string[];
+  responsibility_attachment_id?: number | null;
+  self_check_attachment_id?: number | null;
+  /** 默认工程师变更时，把未完成的计划、工单、异常一并转给新工程师 */
+  transfer_open_work?: boolean;
+}
+
+export interface SiteOpenWork {
+  plans: number;
+  tickets: number;
+  issues: number;
+}
+
+export interface DeviceSiteView {
+  device_id: number;
+  serial_number: string;
+  operation_status: OperationStatus | null;
+  operation_status_label: string | null;
+  category: DeviceCategory;
+  site_location_id: number | null;
+  location_text: string | null;
+  terminal_customer_id: number | null;
+  terminal_customer_name: string;
+  commissioned_at: string | null;
+  suspended_at: string | null;
+  suspend_reason: string | null;
+  expected_resume_at: string | null;
+  /** 一级、二级未关闭工单：显示“维修中”标记，不改运行状态 */
+  repairing: boolean;
+  open_repair: { id: number; ticket_no: string; level: number | null } | null;
+  pending_plans: Array<{ id: number; plan_no: string; kind: CheckKind; due_date: string; status: string }>;
+  recent_records: Array<{ id: number; record_no: string; kind: CheckKind; submitted_at: string | null; status: string; outcome: string | null }>;
+}
+
+export interface CheckItem {
+  id: number;
+  device_category: string;
+  kind: CheckKind;
+  seq: number;
+  item_group: string | null;
+  name: string;
+  standard: string | null;
+  code: string | null;
+  is_key: number;
+  result_type: ResultType;
+  unit: string | null;
+  range_min: number | null;
+  range_max: number | null;
+  basis: string | null;
+  enabled: number;
+}
+
+export interface CheckItemInput {
+  device_category?: string;
+  kind?: CheckKind;
+  seq?: number;
+  item_group?: string | null;
+  name: string;
+  standard?: string | null;
+  is_key?: boolean;
+  result_type?: ResultType;
+  unit?: string | null;
+  range_min?: number | string | null;
+  range_max?: number | string | null;
+  basis?: string | null;
+  enabled?: boolean;
+}
+
+export interface PlanRule {
+  id?: number;
+  /** 设备类别，或 ALL（全部类别） */
+  device_category: string;
+  kind: CheckKind;
+  frequency: 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
+  generate_rule: string;
+  due_rule: string;
+  enabled: number | boolean;
+}
+
+export interface RepairLevelRule {
+  device_category: string;
+  symptom: string;
+  level: number;
+}
+
+export interface EmergencyPlanSetting {
+  attachment_id: number | null;
+  file_name: string | null;
+  uploaded_at: string | null;
+}
+
+export interface AnnualPlanView {
+  year: number;
+  /** 月份、巡查、维护保养 / 检查、培训、其他重点工作、责任人 */
+  rows: string[][];
+}
+
+export interface SiteConfirmation {
+  id: number;
+  biz_type: 'INSPECTION' | 'REPAIR' | 'ACCEPTANCE';
+  biz_id: number;
+  mode: 'SIGNATURE' | 'SMS';
+  phone: string | null;
+  expires_at: string | null;
+  status: 'SENT' | 'CONFIRMED' | 'OBJECTED' | 'EXPIRED' | 'UNCONFIRMED_CLOSED';
+  signer_name: string | null;
+  signature_attachment_id: number | null;
+  objection: string | null;
+  sent_at: string | null;
+  resent_at: string | null;
+  reminded_at: string | null;
+  confirmed_at: string | null;
+  closed_note: string | null;
+  created_by: number | null;
+  created_by_name: string | null;
+  created_at: string;
+  has_link: boolean;
+}
+
+export interface SiteConfirmRequest {
+  mode: 'SIGNATURE' | 'SMS';
+  signer_name?: string;
+  signature_attachment_id?: number;
+  /** 不填时发到运维档案的院内设备责任人手机 */
+  phone?: string;
+}
+
+export interface SiteLog {
+  id: number;
+  action: string;
+  operator_id: number | null;
+  operator: string | null;
+  comment: string | null;
+  created_at: string;
+  source?: string;
+}
+
+export type AcceptanceStatus = 'INSTALLING' | 'TRIAL' | 'PENDING_CONFIRM' | 'ACCEPTED' | 'CONDITIONAL' | 'FAILED';
+
+export interface AcceptanceDevice {
+  acceptance_id: number;
+  device_id: number;
+  site_location_id: number;
+  result: 'PASS' | 'FAIL';
+  serial_number: string;
+  model_name: string | null;
+  operation_status: OperationStatus | null;
+  commissioned_at: string | null;
+  warranty_end_date: string | null;
+  location: string | null;
+}
+
+export interface Acceptance {
+  id: number;
+  acceptance_no: string;
+  sales_contract_id: number;
+  terminal_customer_id: number;
+  terminal_customer_name: string;
+  lead_engineer_id: number;
+  lead_engineer_name: string | null;
+  round_no: number;
+  tests: AcceptanceTest[];
+  open_items: OpenItem[];
+  training_id: number | null;
+  conclusion: 'PASS' | 'CONDITIONAL' | 'FAIL' | null;
+  hospital_acceptor: string | null;
+  status: AcceptanceStatus;
+  status_label: string;
+  trial_at: string | null;
+  accepted_at: string | null;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+  created_at: string;
+  contract: { id: number; contract_no: string; project_name: string | null } | null;
+  devices: AcceptanceDevice[];
+  device_count?: number;
+  confirmations: SiteConfirmation[];
+  logs?: SiteLog[];
+  issues: Array<{ id: number; issue_no: string; description: string; status: string; due_date: string }>;
+}
+
+export interface AcceptanceCandidate {
+  id: number;
+  serial_number: string;
+  model_name: string | null;
+  operation_status: OperationStatus | null;
+  site_location_id: number | null;
+  location: string | null;
+}
+
+/** GET /api/acceptances/contracts：已审核、还有待验收设备的销售合同 */
+export interface AcceptanceContract {
+  id: number;
+  contract_no: string;
+  project_name: string | null;
+  terminal_customer_id: number;
+  terminal_customer_name: string;
+  pending_devices: number;
+}
+
+export interface AcceptanceCreateInput {
+  sales_contract_id: number;
+  lead_engineer_id?: number;
+  devices: Array<{ device_id: number; site_location_id: number }>;
+  training_id?: number;
+}
+
+export interface AcceptanceConfirmInput extends Partial<SiteConfirmRequest> {
+  conclusion: 'PASS' | 'CONDITIONAL' | 'FAIL';
+  open_items?: OpenItem[];
+  hospital_acceptor?: string;
+}
+
+export type PlanStatus = 'PENDING' | 'DONE' | 'OVERDUE' | 'CANCELLED';
+
+export interface MaintenancePlan {
+  id: number;
+  plan_no: string;
+  device_id: number;
+  terminal_customer_id: number | null;
+  terminal_customer_name: string | null;
+  kind: CheckKind;
+  kind_label: string;
+  period: string;
+  plan_date: string;
+  due_date: string;
+  engineer_id: number | null;
+  engineer_name: string | null;
+  status: PlanStatus;
+  record_id: number | null;
+  cancel_reason: string | null;
+  adjust_reason: string | null;
+  device_sn: string;
+  model_name: string | null;
+  location: string | null;
+}
+
+export type InspectionStatus = 'DRAFT' | 'PENDING_CONFIRM' | 'CONFIRMED' | 'UNCONFIRMED_CLOSED' | 'VOID' | 'CORRECTION' | 'CLOSED';
+
+export interface InspectionRecordRow {
+  id: number;
+  record_no: string;
+  kind: CheckKind;
+  kind_label: string;
+  device_id: number;
+  terminal_customer_id: number | null;
+  terminal_customer_name: string | null;
+  engineer_id: number;
+  engineer_name: string | null;
+  started_at: string;
+  submitted_at: string | null;
+  outcome: 'ALL_OK' | 'HAS_ISSUE' | 'DEVICE_NOT_FOUND' | null;
+  status: InspectionStatus;
+  corrects_record_id: number | null;
+  device_sn: string;
+  model_name: string | null;
+}
+
+export interface InspectionItemResult extends CheckItem {
+  result: 'OK' | 'NG' | 'NA';
+  value: number | null;
+  text_value: string | null;
+  description: string | null;
+  action: string | null;
+  photo_ids: number[];
+  transfer_to: 'NONE' | 'ISSUE' | 'REPAIR';
+  transfer_ref_id: number | null;
+}
+
+export interface InspectionRecord extends InspectionRecordRow {
+  plan_id: number | null;
+  geo: string | null;
+  ref_tool_name: string | null;
+  ref_tool_no: string | null;
+  ref_tool_cert_no: string | null;
+  ref_tool_cert_expire: string | null;
+  note: string | null;
+  photo_ids: number[];
+  correct_reason: string | null;
+  void_reason: string | null;
+  location: string | null;
+  items: InspectionItemResult[];
+  confirmations: SiteConfirmation[];
+  corrections: Array<{ id: number; record_no: string; correct_reason: string | null; submitted_at: string | null }>;
+}
+
+export type SiteIssueStatus = 'OPEN' | 'DONE' | 'TO_REPAIR' | 'CANCELLED';
+
+export interface SiteIssue {
+  id: number;
+  issue_no: string;
+  source: 'INSPECTION' | 'ACCEPTANCE' | 'SPD_CHECK' | 'MANUAL';
+  source_ref: string | null;
+  device_id: number | null;
+  terminal_customer_id: number | null;
+  terminal_customer_name: string;
+  severity: Severity;
+  severity_label: string;
+  description: string;
+  workaround: string | null;
+  owner_id: number;
+  owner_name: string | null;
+  due_date: string;
+  status: SiteIssueStatus;
+  verify_result: string | null;
+  verify_photo_ids: number[];
+  closed_at: string | null;
+  repair_ticket_id: number | null;
+  adjust_reason: string | null;
+  created_at: string;
+  device_sn: string | null;
+  model_name: string | null;
+  overdue: boolean;
+  logs: SiteLog[];
+}
+
+export interface SiteIssueInput {
+  device_id?: number | null;
+  terminal_customer_id?: number | null;
+  severity: Severity;
+  description: string;
+  workaround?: string | null;
+  owner_id?: number | null;
+  due_date?: string | null;
+}
+
+export interface RepairSlaView {
+  response: SlaPart;
+  onsite: SlaPart;
+  recovery_minutes: number;
+  close_due: string | null;
+  on_hold: boolean;
+  level: number;
+  level_label: string;
+  mode: RepairMode;
+  mode_label: string;
+  escalation_level: number;
+}
+
+export interface RepairOut {
+  id: number;
+  out_no: string;
+  ticket_id: number | null;
+  ticket_no: string | null;
+  device_id: number | null;
+  part_product_id: number | null;
+  part_sn: string | null;
+  supplier_id: number;
+  supplier_name: string | null;
+  /** 送修设备的序列号、型号（只送部件时为空） */
+  device_sn: string | null;
+  model_name: string | null;
+  in_supplier_warranty: number;
+  sent_at: string | null;
+  waybill: string | null;
+  eta: string | null;
+  returned_at: string | null;
+  result: string | null;
+  fee: number | null;
+  status: 'PENDING' | 'SENT' | 'RETURNED' | 'CLOSED';
+  created_at: string;
+  overdue: boolean;
+}
+
+/** GET /api/repairs/:id/site：工单原字段 + 时限、日志、确认、送修单 */
+export interface RepairSiteView {
+  id: number;
+  ticket_no: string;
+  device_sn: string;
+  product_name: string | null;
+  status_id: string;
+  status_name: string | null;
+  technician_id: number | null;
+  technician: string | null;
+  terminal_customer_id: number | null;
+  repair_mode: RepairMode | null;
+  level: number | null;
+  level_reason: string | null;
+  reported_at: string | null;
+  responded_at: string | null;
+  judgement: string | null;
+  workaround: string | null;
+  need_onsite: number | null;
+  onsite_at: string | null;
+  hold_reason: string | null;
+  hold_reason_label: string | null;
+  hold_started_at: string | null;
+  hold_minutes: number;
+  recovered_at: string | null;
+  cause_code: string | null;
+  cause_label: string | null;
+  measure: string | null;
+  recover_photo_ids: number[];
+  closed_at: string | null;
+  close_mode: string | null;
+  cancel_reason: string | null;
+  depot_pickup_at: string | null;
+  depot_destination: string | null;
+  depot_destination_label: string | null;
+  sla: RepairSlaView;
+  logs: SiteLog[];
+  confirmations: SiteConfirmation[];
+  repair_outs: RepairOut[];
+}
+
+export interface TrainingAttendee {
+  id: number;
+  training_id: number;
+  name: string;
+  dept_name: string;
+  post: string | null;
+  phone: string;
+  is_new: number;
+  signed_at: string;
+  source: 'SCAN' | 'TRAINER_ADDED';
+  void_reason: string | null;
+  voided_at: string | null;
+  exam_total: number | null;
+  exam_passed: number | null;
+  exam_at: string | null;
+  exam_round: number;
+  retest_due: string | null;
+  scores: Array<{ id: number; attendee_id: number; exam_round: number; item_code: string; score: number; corrects_score_id: number | null; correct_reason: string | null; created_at: string }>;
+}
+
+export interface Training {
+  id: number;
+  training_no: string;
+  terminal_customer_id: number;
+  terminal_customer_name: string;
+  dept_name: string | null;
+  device_categories: string[];
+  topic: string;
+  trainer_id: number;
+  trainer_name: string | null;
+  start_at: string;
+  minutes: number;
+  place: string | null;
+  material_version: string | null;
+  signin_token: string;
+  signin_url: string;
+  signin_open: boolean;
+  photo_ids: number[];
+  attendees?: TrainingAttendee[];
+  counts: { signed: number; examined: number; passed: number };
+  exam_items: Array<{ code: string; name: string; full_score: number; is_key: boolean }>;
+  created_at: string;
+}
+
+export interface TrainingInput {
+  terminal_customer_id: number;
+  dept_name?: string;
+  device_categories?: string[];
+  topic: string;
+  trainer_id?: number;
+  start_at: string;
+  minutes: number;
+  place?: string;
+  material_version?: string;
+}
+
+export interface AttendeeInput {
+  name: string;
+  dept_name: string;
+  post?: string;
+  phone: string;
+  is_new?: boolean;
+}
+
+export interface NewStaff {
+  id: number;
+  terminal_customer_id: number;
+  terminal_customer_name: string;
+  name: string;
+  dept_name: string | null;
+  phone: string | null;
+  registered_at: string;
+  passed_attendee_id: number | null;
+  passed: boolean;
+}
+
+export interface SpdCheck {
+  id: number;
+  terminal_customer_id: number;
+  terminal_customer_name: string;
+  month: string;
+  daily_diff_total: number | null;
+  daily_diff_same_day: number | null;
+  monthly_reconciled: number | null;
+  monthly_attachment_id: number | null;
+  push_expiry: number | null;
+  push_expiry_attachment_id: number | null;
+  push_low_stock: number | null;
+  push_low_stock_attachment_id: number | null;
+  push_offline: number | null;
+  push_offline_attachment_id: number | null;
+  note: string | null;
+  status: 'PENDING' | 'SUBMITTED';
+  checker_id: number | null;
+  checker_name: string | null;
+  submitted_at: string | null;
+}
+
+export interface SpdCheckInput {
+  daily_diff_total?: number | null;
+  daily_diff_same_day?: number | null;
+  monthly_reconciled?: boolean;
+  monthly_attachment_id?: number | null;
+  push_expiry?: boolean;
+  push_expiry_attachment_id?: number | null;
+  push_low_stock?: boolean;
+  push_low_stock_attachment_id?: number | null;
+  push_offline?: boolean;
+  push_offline_attachment_id?: number | null;
+  note?: string | null;
+}
+
+export interface AssessmentBoard {
+  period: { from: string; to: string };
+  items: Array<{ no: number; name: string }>;
+  status_labels: Record<CellStatus, string>;
+  rows: Array<{ terminal_customer_id: number; terminal_customer_name: string; cells: AssessmentCell[] }>;
+}
+
+export interface MonthlyMetric extends Metric {
+  /** 未达标原因及措施 */
+  reason?: string;
+}
+
+export interface MonthlyWork {
+  hospital?: string;
+  content: string;
+  category?: string;
+  ref_no?: string;
+  note?: string;
+  /** 补充条目（自动条目不可删，只能加备注） */
+  manual?: boolean;
+}
+
+export interface MonthlyPlanRow {
+  hospital?: string;
+  content: string;
+  category?: string;
+  owner?: string;
+  due_date?: string;
+  note?: string;
+  manual?: boolean;
+}
+
+export interface MonthlyReportListItem {
+  month: string;
+  status: 'DRAFT' | 'FINAL';
+  generated_at: string;
+  finalized_at: string | null;
+  finalized_by: number | null;
+  finalized_by_name: string | null;
+}
+
+export interface MonthlyReport extends MonthlyReportListItem {
+  metrics: MonthlyMetric[];
+  works: MonthlyWork[];
+  plan: MonthlyPlanRow[];
+  notes: string | null;
+  updated_by: number | null;
+  updated_by_name: string | null;
+  updated_at: string | null;
+}
+
+export interface MonthlyReportInput {
+  reasons?: Record<number, string>;
+  /** 自动条目传 { key: 自动条目序号, note }；补充条目传 { manual: true, ... } */
+  works?: Array<Partial<MonthlyWork> & { key?: number }>;
+  plan?: Array<Partial<MonthlyPlanRow> & { key?: number }>;
+  notes?: string;
 }

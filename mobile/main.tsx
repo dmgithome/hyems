@@ -1,6 +1,7 @@
 // --------------------------------------------
 // 手机端入口：登录态、微信自动登录、路由、底部导航
-// 未登录扫设备码（#/d/:sn?k=）直接打开公开简卡与报修，不要求登录
+// 未登录扫设备码（#/d/:sn?k=）直接打开公开简卡与报修，不要求登录；
+// 院方短信确认（#/c/:token）与培训签到（#/t/:token）始终免登录（S6）
 // --------------------------------------------
 import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -23,6 +24,15 @@ import { TransferListPage, TransferReceivePage } from './pages/Transfer';
 import { IssueListPage, IssueNewPage, IssuePage } from './pages/Issue';
 import { InspectionPage } from './pages/Inspection';
 import { ConfirmListPage, ConfirmTaskPage } from './pages/Confirm';
+import { InspectPage, PlansPage } from './pages/Plans';
+import { ConfirmSignPage, PublicConfirmPage, type SiteBiz } from './pages/SiteConfirm';
+import { AcceptanceListPage, AcceptancePage } from './pages/Acceptance';
+import { PublicSigninPage, TrainingListPage, TrainingPage } from './pages/Training';
+import { SiteIssuesPage } from './pages/SiteIssues';
+import { SpdCheckPage } from './pages/SpdCheck';
+
+/** 免登录页面（医院人员、参训人）：不走微信自动登录，不显示底部导航 */
+const PUBLIC_ROUTES = ['c', 't'];
 
 const NAV = [
   { hash: '#/', label: '首页', icon: HomeIcon, match: (p: string) => p === '/' },
@@ -64,6 +74,16 @@ function Routes({ route }: { route: Route }) {
     }
     case 'inspection': return <InspectionPage />;
     case 'confirm': return b ? <React.Fragment key={b}><ConfirmTaskPage id={Number(b)} /></React.Fragment> : <ConfirmListPage />;
+    // 现场运维（S6）
+    case 'plans': return <PlansPage />;
+    case 'inspect': return <React.Fragment key={b}><InspectPage id={Number(b)} /></React.Fragment>;
+    case 'confirm-sign': return <React.Fragment key={`${b}-${c}`}><ConfirmSignPage biz={String(b).toUpperCase() as SiteBiz} bizId={Number(c)} /></React.Fragment>;
+    case 'acceptances': return <AcceptanceListPage />;
+    case 'acceptance': return b ? <React.Fragment key={b}><AcceptancePage id={Number(b)} /></React.Fragment> : <AcceptanceListPage />;
+    case 'trainings': return <TrainingListPage />;
+    case 'training': return b ? <React.Fragment key={b}><TrainingPage id={Number(b)} /></React.Fragment> : <TrainingListPage />;
+    case 'issues': return <SiteIssuesPage />;
+    case 'spd-check': return <React.Fragment key={b ?? 'list'}><SpdCheckPage id={b ? Number(b) : null} /></React.Fragment>;
     default: return <HomePage />;
   }
 }
@@ -92,7 +112,7 @@ function App() {
 
   // 未登录且在微信内：走网页授权自动登录（已绑定直接进入；未绑定回到登录页绑定）
   useEffect(() => {
-    if (me !== null || route.parts[0] === 'login' || route.parts[0] === 'd' || !inWechat()) return;
+    if (me !== null || route.parts[0] === 'login' || route.parts[0] === 'd' || PUBLIC_ROUTES.includes(route.parts[0]) || !inWechat()) return;
     if (sessionStorage.getItem('ems-wx-tried')) return;
     http<{ enabled: boolean }>('/wechat/status').then((s) => {
       if (!s.enabled) return;
@@ -109,6 +129,16 @@ function App() {
     return () => window.clearInterval(t);
   }, [me, route.path]);
 
+  // 院方短信确认、培训签到：登录与否都按免登录页面打开
+  if (PUBLIC_ROUTES.includes(route.parts[0]) && route.parts[1]) {
+    const token = route.parts[1];
+    return (
+      <div className="m-app no-nav">
+        <React.Fragment key={`${route.parts[0]}-${token}`}>{route.parts[0] === 'c' ? <PublicConfirmPage token={token} /> : <PublicSigninPage token={token} />}</React.Fragment>
+        <ToastHost />
+      </div>
+    );
+  }
   if (me === undefined) return <div className="m-empty" style={{ paddingTop: 120 }}>加载中…</div>;
 
   // 医院人员扫码：未登录也能看简卡、报修

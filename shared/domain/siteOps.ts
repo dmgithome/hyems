@@ -1,0 +1,377 @@
+// --------------------------------------------
+// 现场运维规则（S6，纯函数，前后端与测试共用）
+// 依据：HW-MNT-01 巡查维护、HW-IMP-01 安装验收、HW-TRN-01 培训考核、HW-SOP-04～09
+// 所有记录追加式：已提交的不改，错了追加更正或作废重做。
+// --------------------------------------------
+import type { RuleViolation } from './org';
+import { addDays as addDaysToDate } from './paymentTerms';
+import { isWorkday, type WorkCalendar } from './workCalendar';
+
+// --------------------------------------------
+// 设备类别、运行状态、科室类型
+// --------------------------------------------
+export type DeviceCategory = 'GZ' | 'GW' | 'DW' | 'HJ' | 'SJ' | 'JQ' | 'OTHER';
+export const DEVICE_CATEGORY_LABELS: Record<DeviceCategory, string> = {
+  GZ: '高值智能柜',
+  GW: '高值耗材智能屋',
+  DW: '低值耗材智能屋',
+  HJ: '普通耗材智能货架',
+  SJ: '诊断试剂智能柜',
+  JQ: '耗材转运机器人',
+  OTHER: '其他',
+};
+
+export type OperationStatus = 'PENDING_INSTALL' | 'TRIAL' | 'IN_USE' | 'SUSPENDED' | 'WITHDRAWN';
+export const OPERATION_STATUS_LABELS: Record<OperationStatus, string> = {
+  PENDING_INSTALL: '待安装',
+  TRIAL: '试运行',
+  IN_USE: '在用',
+  SUSPENDED: '停用',
+  WITHDRAWN: '已撤出',
+};
+
+export type DeptType = 'OR' | 'INTERVENTION' | 'LAB' | 'WARD' | 'CENTRAL' | 'OTHER';
+export const DEPT_TYPE_LABELS: Record<DeptType, string> = {
+  OR: '手术室',
+  INTERVENTION: '介入',
+  LAB: '检验',
+  WARD: '普通病区',
+  CENTRAL: '中心库',
+  OTHER: '其他',
+};
+
+/** 运行状态由单据驱动（需求 3.3）：返回目标状态，不合法时返回错误 */
+export type OperationEvent = 'SHIPPED' | 'TRIAL' | 'ACCEPTED' | 'ACCEPT_REVOKED' | 'SUSPEND' | 'RESUME' | 'WITHDRAW' | 'SHIP_REVERSED';
+export function nextOperationStatus(current: OperationStatus | null | undefined, event: OperationEvent): { status: OperationStatus | null } | { error: string } {
+  const cur = current ?? null;
+  switch (event) {
+    case 'SHIPPED':
+      return { status: 'PENDING_INSTALL' };
+    case 'SHIP_REVERSED':
+      return cur === 'PENDING_INSTALL' || cur === null ? { status: null } : { error: '设备已安装，不能冲红出库，请走撤出' };
+    case 'TRIAL':
+      return cur === 'PENDING_INSTALL' || cur === 'TRIAL' || cur === null ? { status: 'TRIAL' } : { error: `设备当前为“${OPERATION_STATUS_LABELS[cur]}”，不能进入试运行` };
+    case 'ACCEPTED':
+      return cur === 'TRIAL' ? { status: 'IN_USE' } : { error: '设备须先进入试运行' };
+    case 'ACCEPT_REVOKED':
+      return cur === 'IN_USE' ? { status: 'TRIAL' } : { error: '设备不在用，不能撤销验收' };
+    case 'SUSPEND':
+      return cur === 'IN_USE' || cur === 'TRIAL' ? { status: 'SUSPENDED' } : { error: '只有试运行、在用的设备可以停用' };
+    case 'RESUME':
+      return cur === 'SUSPENDED' ? { status: 'IN_USE' } : { error: '设备未停用' };
+    case 'WITHDRAW':
+      return cur === 'WITHDRAWN' ? { error: '设备已撤出' } : { status: 'WITHDRAWN' };
+    default:
+      return { error: '操作无效' };
+  }
+}
+
+/** 会生成巡查计划的运行状态（需求 6.3） */
+export const PLANNABLE_STATUSES: OperationStatus[] = ['TRIAL', 'IN_USE'];
+
+/** 停用满 30 天恢复前须专项检查（需求 13.2） */
+export const SUSPEND_SPECIAL_CHECK_DAYS = 30;
+
+// --------------------------------------------
+// 运维档案
+// --------------------------------------------
+export const SALES_SCALE_OPTIONS = ['<3000万', '3000万～1亿', '>1亿'] as const;
+export type ManagedScope = 'HIGH' | 'LOW' | 'REAGENT' | 'GENERAL';
+export const MANAGED_SCOPE_LABELS: Record<ManagedScope, string> = { HIGH: '高值耗材', LOW: '低值耗材', REAGENT: '诊断试剂', GENERAL: '通用 / 转运' };
+/** 第 29 项：管理范围对应的设备类别 */
+export const SCOPE_CATEGORIES: Record<ManagedScope, DeviceCategory[]> = { HIGH: ['GZ', 'GW'], LOW: ['DW', 'HJ'], REAGENT: ['SJ'], GENERAL: ['JQ'] };
+
+/** 进入试运行、在用前档案须有院内责任人与默认工程师（需求 1.2） */
+export function profileGaps(p: { hospital_owner_name?: string | null; hospital_owner_phone?: string | null; engineer_id?: number | null } | null | undefined): string[] {
+  const gaps: string[] = [];
+  if (!p || !p.hospital_owner_name || !String(p.hospital_owner_name).trim()) gaps.push('院内设备责任人');
+  if (!p || !p.hospital_owner_phone || !/^1\d{10}$/.test(String(p.hospital_owner_phone).trim())) gaps.push('院内设备责任人手机');
+  if (!p || !p.engineer_id) gaps.push('默认运维工程师');
+  return gaps;
+}
+
+// --------------------------------------------
+// 检查项、计划规则
+// --------------------------------------------
+export type CheckKind = 'MONTHLY' | 'QUARTERLY' | 'ANNUAL' | 'SENSOR' | 'SPECIAL';
+export const CHECK_KIND_LABELS: Record<CheckKind, string> = {
+  MONTHLY: '月度巡查',
+  QUARTERLY: '季度养护',
+  ANNUAL: '年度检查',
+  SENSOR: '传感器比对',
+  SPECIAL: '专项检查',
+};
+/** 记录编号前缀（需求 7.6） */
+export const RECORD_PREFIX: Record<CheckKind, string> = { MONTHLY: 'XC', QUARTERLY: 'WH', ANNUAL: 'NJ', SENSOR: 'BD', SPECIAL: 'ZX' };
+
+export type ResultType = 'OK_NG' | 'NUMBER' | 'TEXT';
+
+export interface CheckItemLike {
+  id: number;
+  name: string;
+  is_key: boolean | number;
+  result_type: ResultType;
+  range_min?: number | null;
+  range_max?: number | null;
+  unit?: string | null;
+}
+
+export interface CheckResultInput {
+  check_item_id: number;
+  result?: 'OK' | 'NG' | 'NA' | null;
+  value?: number | null;
+  text_value?: string | null;
+  description?: string | null;
+  action?: string | null;
+  photo_ids?: number[] | null;
+  transfer_to?: 'NONE' | 'ISSUE' | 'REPAIR' | null;
+}
+
+/** 单项判定：默认正常；数值超出合格范围自动判为异常（需求 7.2） */
+export function evaluateCheckItem(item: CheckItemLike, input: CheckResultInput | undefined): 'OK' | 'NG' | 'NA' {
+  if (!input) return 'OK';
+  if (input.result === 'NA') return 'NA';
+  if (item.result_type === 'NUMBER' && input.value != null && input.value !== ('' as any)) {
+    const v = Number(input.value);
+    if (item.range_min != null && v < Number(item.range_min)) return 'NG';
+    if (item.range_max != null && v > Number(item.range_max)) return 'NG';
+    if (input.result === 'NG') return 'NG';
+    return 'OK';
+  }
+  return input.result === 'NG' ? 'NG' : 'OK';
+}
+
+/** 提交前校验：异常须说明、照片、现场处置；关键项异常须选去向；数值项须填写 */
+export function validateCheckResults(items: CheckItemLike[], inputs: CheckResultInput[]): RuleViolation[] {
+  const byId = new Map(inputs.map((i) => [i.check_item_id, i]));
+  const v: RuleViolation[] = [];
+  for (const item of items) {
+    const input = byId.get(item.id);
+    if (item.result_type === 'NUMBER' && (input?.result ?? 'OK') !== 'NA' && (input?.value == null || (input.value as any) === '')) {
+      v.push({ field: `items.${item.id}`, message: `“${item.name}”请填写数值` });
+      continue;
+    }
+    const result = evaluateCheckItem(item, input);
+    if (result !== 'NG') continue;
+    if (!input?.description || !String(input.description).trim()) v.push({ field: `items.${item.id}`, message: `“${item.name}”异常，请填写说明` });
+    else if (!input.photo_ids || input.photo_ids.length === 0) v.push({ field: `items.${item.id}`, message: `“${item.name}”异常，请拍照` });
+    else if (!input.action || !String(input.action).trim()) v.push({ field: `items.${item.id}`, message: `“${item.name}”异常，请填写现场处置` });
+    else if (item.is_key && (!input.transfer_to || input.transfer_to === 'NONE')) v.push({ field: `items.${item.id}`, message: `关键项“${item.name}”异常，请选择转异常跟踪或维修工单` });
+  }
+  return v;
+}
+
+/** 生成规则：M1 每月 1 日；QEND_M1 季末月（3、6、9、12 月）1 日；MM-DD 每年该日 */
+export function ruleGeneratesOn(rule: string, date: string): boolean {
+  const [, m, d] = date.split('-').map(Number);
+  let mm: RegExpExecArray | null;
+  if ((mm = /^M(\d{1,2})$/.exec(rule))) return d === Number(mm[1]);
+  if ((mm = /^QEND_M(\d{1,2})$/.exec(rule))) return m % 3 === 0 && d === Number(mm[1]);
+  if ((mm = /^(\d{2})-(\d{2})$/.exec(rule))) return m === Number(mm[1]) && d === Number(mm[2]);
+  return false;
+}
+
+/** 生成规则在某日期所属周期的生成日（用于停机后补生成：生成日 ≤ 今天 ≤ 截止日） */
+export function generateDateInPeriod(rule: string, date: string): string | null {
+  const [y, m] = date.split('-').map(Number);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  let mm: RegExpExecArray | null;
+  if ((mm = /^M(\d{1,2})$/.exec(rule))) return `${y}-${pad(m)}-${pad(Number(mm[1]))}`;
+  if ((mm = /^QEND_M(\d{1,2})$/.exec(rule))) return m % 3 === 0 ? `${y}-${pad(m)}-${pad(Number(mm[1]))}` : null;
+  if ((mm = /^(\d{2})-(\d{2})$/.exec(rule))) return `${y}-${mm[1]}-${mm[2]}`;
+  return null;
+}
+
+/** 周期键：每月 2026-10；每季 2026Q4；每年 2026 */
+export function periodKey(frequency: 'MONTHLY' | 'QUARTERLY' | 'YEARLY', date: string): string {
+  const [y, m] = date.split('-').map(Number);
+  if (frequency === 'MONTHLY') return `${y}-${String(m).padStart(2, '0')}`;
+  if (frequency === 'QUARTERLY') return `${y}Q${Math.ceil(m / 3)}`;
+  return String(y);
+}
+
+const lastDayOfMonth = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+/** 遇非工作日提前到前一个工作日 */
+function backToWorkday(date: string, cal: WorkCalendar): string {
+  let d = date;
+  for (let i = 0; i < 15 && !isWorkday(d, cal); i++) d = addDaysToDate(d, -1);
+  return d;
+}
+
+/**
+ * 截止日规则：M25 当月 25 日（遇非工作日提前）；MEND 当月最后一个工作日；
+ * QEND_LAST_WORKDAY 季末月最后一个工作日；MM-DD 当年该日（遇非工作日提前）
+ */
+export function resolveDueDate(rule: string, generateDate: string, cal: WorkCalendar): string {
+  const [y, m] = generateDate.split('-').map(Number);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  let mm: RegExpExecArray | null;
+  if ((mm = /^M(\d{1,2})$/.exec(rule))) return backToWorkday(`${y}-${pad(m)}-${pad(Math.min(Number(mm[1]), lastDayOfMonth(y, m)))}`, cal);
+  if (rule === 'MEND') return backToWorkday(`${y}-${pad(m)}-${pad(lastDayOfMonth(y, m))}`, cal);
+  if (rule === 'QEND_LAST_WORKDAY') {
+    const qm = Math.ceil(m / 3) * 3;
+    return backToWorkday(`${y}-${pad(qm)}-${pad(lastDayOfMonth(y, qm))}`, cal);
+  }
+  if ((mm = /^(\d{2})-(\d{2})$/.exec(rule))) return backToWorkday(`${y}-${mm[1]}-${mm[2]}`, cal);
+  return backToWorkday(`${y}-${pad(m)}-${pad(lastDayOfMonth(y, m))}`, cal);
+}
+
+export function validatePlanRule(r: { generate_rule?: unknown; due_rule?: unknown; frequency?: unknown; kind?: unknown }): RuleViolation[] {
+  const v: RuleViolation[] = [];
+  if (!['MONTHLY', 'QUARTERLY', 'YEARLY'].includes(String(r.frequency))) v.push({ field: 'frequency', message: '频率只能是每月、每季或每年' });
+  if (!Object.keys(CHECK_KIND_LABELS).includes(String(r.kind))) v.push({ field: 'kind', message: '检查类别不合法' });
+  if (!/^(M\d{1,2}|QEND_M\d{1,2}|\d{2}-\d{2})$/.test(String(r.generate_rule))) v.push({ field: 'generate_rule', message: '生成日格式：M1（每月 1 日）、QEND_M1（季末月 1 日）或 10-01' });
+  if (!/^(M\d{1,2}|MEND|QEND_LAST_WORKDAY|\d{2}-\d{2})$/.test(String(r.due_rule))) v.push({ field: 'due_rule', message: '截止日格式：M25、MEND、QEND_LAST_WORKDAY 或 12-15' });
+  return v;
+}
+
+/** 计划唯一键（Property 1） */
+export const planKey = (deviceId: number, kind: string, period: string) => `${deviceId}:${kind}:${period}`;
+
+// --------------------------------------------
+// 异常跟踪
+// --------------------------------------------
+export type Severity = 'HIGH' | 'MEDIUM' | 'LOW';
+export const SEVERITY_LABELS: Record<Severity, string> = { HIGH: '高', MEDIUM: '中', LOW: '低' };
+export const SEVERITY_DUE_DAYS: Record<Severity, number> = { HIGH: 3, MEDIUM: 7, LOW: 30 };
+
+export function defaultIssueDue(severity: Severity, from: string): string {
+  return addDaysToDate(from, SEVERITY_DUE_DAYS[severity] ?? 7);
+}
+
+// --------------------------------------------
+// 院方确认（Property 4）
+// --------------------------------------------
+export const CONFIRM_TOKEN_DAYS = 7;
+
+/** 链接能否使用：未使用、未过期、仍在等待确认 */
+export function tokenUsable(row: { status: string; expires_at: string | null; token_hash: string | null } | null | undefined, now: string): 'OK' | 'USED' | 'EXPIRED' | 'NOT_FOUND' {
+  if (!row || !row.token_hash) return 'NOT_FOUND';
+  if (row.status !== 'SENT') return 'USED';
+  if (!row.expires_at || row.expires_at <= now) return 'EXPIRED';
+  return 'OK';
+}
+
+// --------------------------------------------
+// 安装验收
+// --------------------------------------------
+export interface AcceptanceTest {
+  code: string;
+  name: string;
+  content?: string;
+  result?: 'PASS' | 'FAIL' | 'NA' | null;
+  note?: string | null;
+}
+
+/** 进入试运行：全部测试通过或不适用 */
+export function validateTrial(tests: AcceptanceTest[]): RuleViolation[] {
+  const pending = tests.filter((t) => !t.result);
+  if (pending.length) return [{ field: 'tests', message: `还有 ${pending.length} 项测试未填写结果` }];
+  const failed = tests.filter((t) => t.result === 'FAIL');
+  if (failed.length) return [{ field: 'tests', message: `测试未通过：${failed.map((t) => t.name).join('、')}` }];
+  return [];
+}
+
+export type AcceptanceConclusion = 'PASS' | 'CONDITIONAL' | 'FAIL';
+export interface OpenItem {
+  content: string;
+  owner_id: number | null;
+  due_date: string | null;
+}
+
+export function validateConclusion(conclusion: unknown, openItems: OpenItem[] | null | undefined): RuleViolation[] {
+  if (!['PASS', 'CONDITIONAL', 'FAIL'].includes(String(conclusion))) return [{ field: 'conclusion', message: '请选择验收结论' }];
+  if (conclusion === 'CONDITIONAL') {
+    const items = openItems ?? [];
+    if (items.length === 0) return [{ field: 'open_items', message: '有条件通过须填写遗留项' }];
+    const bad = items.findIndex((i) => !i.content || !String(i.content).trim() || !i.owner_id || !i.due_date);
+    if (bad >= 0) return [{ field: `open_items[${bad}]`, message: `第 ${bad + 1} 条遗留项须填写内容、责任人、期限` }];
+  }
+  return [];
+}
+
+/** 设备维保截止：投用日 + 合同维保月数；合同未设起止时用合同截止日 */
+export function deviceWarrantyEnd(commissioned: string, contract: { warranty_start_date?: string | null; warranty_end_date?: string | null }): string | null {
+  const s = contract.warranty_start_date ? String(contract.warranty_start_date).slice(0, 10) : null;
+  const e = contract.warranty_end_date ? String(contract.warranty_end_date).slice(0, 10) : null;
+  if (!s || !e) return e;
+  const [sy, sm, sd] = s.split('-').map(Number);
+  const [ey, em, ed] = e.split('-').map(Number);
+  const months = (ey - sy) * 12 + (em - sm) + (ed >= sd ? 0 : -1);
+  if (months <= 0) return e;
+  const [cy, cm, cd] = commissioned.split('-').map(Number);
+  const total = cm - 1 + months;
+  const y = cy + Math.floor(total / 12);
+  const m = (total % 12) + 1;
+  const d = Math.min(cd, lastDayOfMonth(y, m));
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+// --------------------------------------------
+// 培训考核（需求 14、15）
+// --------------------------------------------
+export interface ExamItem {
+  code: string;
+  name: string;
+  full_score: number;
+  is_key: boolean;
+}
+
+/** 合格：总分 ≥ 80 且关键项全部 ≥ 该项满分的 60% */
+export function examResult(items: ExamItem[], scores: Record<string, number>): { total: number; passed: boolean; failed_keys: string[]; violations: RuleViolation[] } {
+  const violations: RuleViolation[] = [];
+  for (const it of items) {
+    const s = scores[it.code];
+    if (s == null || Number.isNaN(Number(s))) violations.push({ field: it.code, message: `请填写“${it.name}”得分` });
+    else if (Number(s) < 0 || Number(s) > it.full_score) violations.push({ field: it.code, message: `“${it.name}”得分需在 0～${it.full_score} 之间` });
+  }
+  const total = Math.round(items.reduce((sum, it) => sum + Number(scores[it.code] || 0), 0) * 10) / 10;
+  const failedKeys = items.filter((it) => it.is_key && Number(scores[it.code] || 0) < it.full_score * 0.6).map((it) => it.name);
+  return { total, passed: violations.length === 0 && total >= 80 && failedKeys.length === 0, failed_keys: failedKeys, violations };
+}
+
+/** 签到时间窗：开始前 30 分钟至结束后 2 小时 */
+export function signinOpen(training: { start_at: string; minutes: number }, now: string): boolean {
+  const start = Date.parse(training.start_at);
+  const end = start + Number(training.minutes || 0) * 60_000;
+  const t = Date.parse(now);
+  return t >= start - 30 * 60_000 && t <= end + 2 * 3_600_000;
+}
+
+// --------------------------------------------
+// SPD 核查（需求 16）
+// --------------------------------------------
+export function validateSpdCheck(c: {
+  daily_diff_total?: number | null;
+  daily_diff_same_day?: number | null;
+  monthly_reconciled?: boolean | number | null;
+  monthly_attachment_id?: number | null;
+  push_expiry?: boolean | number | null;
+  push_expiry_attachment_id?: number | null;
+  push_low_stock?: boolean | number | null;
+  push_low_stock_attachment_id?: number | null;
+  push_offline?: boolean | number | null;
+  push_offline_attachment_id?: number | null;
+}, submitting: boolean): RuleViolation[] {
+  const v: RuleViolation[] = [];
+  const total = c.daily_diff_total;
+  const same = c.daily_diff_same_day;
+  if (total != null && !(Number(total) >= 0)) v.push({ field: 'daily_diff_total', message: '日清差异总数不能为负' });
+  if (same != null && !(Number(same) >= 0)) v.push({ field: 'daily_diff_same_day', message: '当日处理数不能为负' });
+  if (total != null && same != null && Number(same) > Number(total)) v.push({ field: 'daily_diff_same_day', message: '当日处理数不能大于差异总数' });
+  if (submitting) {
+    if (total == null || same == null) v.push({ field: 'daily_diff_total', message: '请填写日清差异总数与当日处理数' });
+    if (c.monthly_reconciled && !c.monthly_attachment_id) v.push({ field: 'monthly_attachment_id', message: '月结已完成须上传三方确认附件' });
+    if (c.push_expiry && !c.push_expiry_attachment_id) v.push({ field: 'push_expiry_attachment_id', message: '近效期预警已推送须上传截图' });
+    if (c.push_low_stock && !c.push_low_stock_attachment_id) v.push({ field: 'push_low_stock_attachment_id', message: '库存下限预警已推送须上传截图' });
+    if (c.push_offline && !c.push_offline_attachment_id) v.push({ field: 'push_offline_attachment_id', message: '离线故障预警已推送须上传截图' });
+  }
+  return v;
+}
+
+/** 上一个月 YYYY-MM */
+export function previousMonth(date: string): string {
+  const [y, m] = date.split('-').map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+}

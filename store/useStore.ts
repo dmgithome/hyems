@@ -14,6 +14,8 @@ export const REFRESH_DOMAINS = [
   'warehouse',
   'stocktake',
   'confirm',
+  // S6：现场运维（档案、位置、验收、计划、记录、异常、培训、核查、月报）
+  'site',
 ] as const;
 
 export type RefreshDomain = typeof REFRESH_DOMAINS[number];

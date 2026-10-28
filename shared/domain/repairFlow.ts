@@ -4,11 +4,11 @@
 // --------------------------------------------
 import type { RuleViolation } from './org';
 
-export type RepairStatusId = 'PENDING' | 'PROCESSING' | 'COMPLETED';
+export type RepairStatusId = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'CANCELLED';
 export type RepairSource = 'PC' | 'MOBILE' | 'PUBLIC_SCAN' | 'PROXY';
 export type RepairAction = 'ACCEPT' | 'COMPLETE' | 'REOPEN';
 
-export const REPAIR_STATUS_LABEL: Record<RepairStatusId, string> = { PENDING: '待处理', PROCESSING: '维修中', COMPLETED: '已完成' };
+export const REPAIR_STATUS_LABEL: Record<RepairStatusId, string> = { PENDING: '待处理', PROCESSING: '维修中', COMPLETED: '已完成', CANCELLED: '已取消' };
 export const REPAIR_SOURCE_LABEL: Record<RepairSource, string> = { PC: '电脑端', MOBILE: '手机', PUBLIC_SCAN: '扫码报修', PROXY: '代录' };
 export const REPAIR_CATEGORIES = ['HARDWARE', 'SOFTWARE', 'HUMAN_DAMAGE', 'OTHER'] as const;
 export const REPAIR_CATEGORY_LABEL: Record<(typeof REPAIR_CATEGORIES)[number], string> = {
@@ -16,7 +16,7 @@ export const REPAIR_CATEGORY_LABEL: Record<(typeof REPAIR_CATEGORIES)[number], s
 };
 
 /** 扫码报修可选的故障现象 */
-export const PUBLIC_SYMPTOMS = ['无法开机', '屏幕无显示', '无法识别 / 扫码失败', '柜门打不开', '网络断开', '异响 / 异味', '其他'] as const;
+export const PUBLIC_SYMPTOMS = ['无法开机', '屏幕无显示', '无法识别 / 扫码失败', '柜门打不开', '网络断开', '温度报警', '异响 / 异味', '冒烟 / 进水', '其他'] as const;
 
 const isCategory = (v: unknown) => REPAIR_CATEGORIES.includes(v as any);
 

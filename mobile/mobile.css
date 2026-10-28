@@ -154,3 +154,29 @@ textarea.m-input { min-height: 88px; resize: vertical; }
 .m-check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .m-check input[type='checkbox'] { width: 22px; height: 22px; flex: none; accent-color: var(--ew-primary); }
 .m-item.done { opacity: 0.55; }
+
+/* 现场运维（S6）：签名板、检查项、分段选择、签到二维码、首页计数 */
+.m-sign { width: 100%; border: 1px dashed var(--ew-text-muted); border-radius: 12px; overflow: hidden; background: #fff; }
+.m-sign canvas { display: block; touch-action: none; cursor: crosshair; }
+.m-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.m-seg.two { grid-template-columns: repeat(2, 1fr); }
+.m-seg button { min-height: 40px; border-radius: 10px; border: 1px solid var(--ew-outline-soft); background: var(--ew-surface); font-size: 14px; cursor: pointer; }
+.m-seg button.on { border-color: var(--ew-primary); color: var(--ew-primary); background: var(--ew-primary-tint); font-weight: 600; }
+.m-seg button.on.bad { border-color: var(--ew-error); color: var(--ew-error); background: var(--ew-error-tint); }
+.m-seg button.on.na { border-color: var(--ew-text-muted); color: var(--ew-text-secondary); background: var(--ew-surface-high); }
+.m-check-item { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--ew-outline-soft); scroll-margin-top: 64px; }
+.m-check-item:last-child { border-bottom: none; }
+.m-check-item.ng { margin: 0 -14px; padding: 12px 14px; background: var(--ew-error-tint); }
+.m-check-item.na { opacity: 0.7; }
+.m-chip.bad.on { border-color: var(--ew-error); color: var(--ew-error); background: var(--ew-error-tint); }
+.m-group-title { margin: 10px 0 0; font-size: 13px; font-weight: 600; color: var(--ew-text-muted); }
+.m-qr { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.m-qr img { width: 240px; height: 240px; background: #fff; padding: 8px; border-radius: 12px; }
+.m-shortcut { position: relative; color: inherit; }
+.m-shortcut .m-badge { top: 4px; left: auto; right: 16%; }
+.m-shortcut.alert .m-shortcut-icon { background: var(--ew-error-tint); color: var(--ew-error); }
+.m-countdown.bad { color: var(--ew-error); font-weight: 600; }
+.m-countdown.warn { color: var(--ew-tertiary); font-weight: 600; }
+.m-done { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 0; text-align: center; }
+.m-done svg { color: var(--ew-primary); }
+.m-photo.sign { width: 180px; height: 64px; object-fit: contain; background: #fff; border: 1px solid var(--ew-outline-soft); }

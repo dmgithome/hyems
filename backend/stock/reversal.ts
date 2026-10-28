@@ -153,6 +153,11 @@ export function registerStockReversalRoutes(app: Express, db: Database.Database,
         if (later && !['INSPECT_PASS', 'INSPECT_FAIL', 'CONCESSION_IN'].includes(later.business_type)) downstream.push(`库存单据 ${d.last_doc_no}`);
       }
       if (db.prepare(`SELECT 1 FROM return_orders WHERE (device_sn = ? OR replacement_sn = ?) AND COALESCE(created_at, '') >= ? LIMIT 1`).get(sn, sn, since)) downstream.push(DOWNSTREAM_LABEL.return);
+      // S6：已进入安装验收（验收单、试运行、在用、停用）的设备，须先撤销验收再冲红出库
+      if (doc.business_type === 'SALES_OUT') {
+        if (d.operation_status && !['PENDING_INSTALL', 'WITHDRAWN'].includes(d.operation_status)) downstream.push('已安装验收 / 试运行');
+        else if (db.prepare(`SELECT 1 FROM acceptance_devices ad JOIN acceptances a ON a.id = ad.acceptance_id WHERE ad.device_id = ? AND a.status NOT IN ('FAILED') LIMIT 1`).get(d.id)) downstream.push('安装验收单');
+      }
       if (db.prepare(`SELECT 1 FROM loan_orders WHERE device_sn_list LIKE ? AND COALESCE(start_date, '') >= ? LIMIT 1`).get(`%"${sn}"%`, since)) downstream.push(DOWNSTREAM_LABEL.loan);
       return { serial_number: sn, status_id: d.status_id, status_name: d.status_name, sales_contract_id: d.sales_contract_id ?? null, downstream };
     });
