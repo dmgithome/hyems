@@ -74,7 +74,7 @@ export const DynamicColumnRenderer: React.FC<DynamicColumnRendererProps> = ({
   const getBooleanStyle = (): string => {
     if (column.field_type !== 'BOOLEAN') return '';
     if (displayValue === '是') return 'text-green-600';
-    if (displayValue === '否') return 'text-slate-400';
+    if (displayValue === '否') return 'text-[var(--ew-text-muted)]';
     return '';
   };
 
@@ -92,7 +92,7 @@ export const DynamicColumnRenderer: React.FC<DynamicColumnRendererProps> = ({
       {/* Tooltip - 使用原生 title 属性，这里保留扩展空间 */}
       {showTooltip && isOverflow && (
         <span
-          className="absolute z-50 px-2 py-1 text-xs text-white bg-slate-800 rounded shadow-lg whitespace-normal max-w-xs"
+          className="absolute z-50 px-2 py-1 text-xs text-[var(--ew-on-primary)] bg-[var(--ew-text-primary)] rounded shadow-lg whitespace-normal max-w-xs"
           style={{
             bottom: '100%',
             left: '50%',
@@ -133,8 +133,8 @@ export const DynamicColumnHeader: React.FC<DynamicColumnHeaderProps> = ({
 
   return (
     <th
-      className={`px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider ${
-        column.sortable ? 'cursor-pointer hover:bg-slate-100 select-none' : ''
+      className={`px-4 py-3 text-left text-xs font-medium text-[var(--ew-text-muted)] uppercase tracking-wider ${
+        column.sortable ? 'cursor-pointer hover:bg-[var(--ew-surface-low)] select-none' : ''
       }`}
       style={{ width: column.width || 'auto', minWidth: column.width }}
       onClick={handleClick}
@@ -142,7 +142,7 @@ export const DynamicColumnHeader: React.FC<DynamicColumnHeaderProps> = ({
       <div className="flex items-center gap-1">
         <span>{column.label}</span>
         {column.sortable && (
-          <span className="text-slate-400">
+          <span className="text-[var(--ew-text-muted)]">
             {sortDirection === 'asc' ? (
               <SortAscIcon />
             ) : sortDirection === 'desc' ? (

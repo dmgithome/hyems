@@ -1,5 +1,6 @@
 
 import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { Can } from './Can';
 import { api } from '../services/api';
 import { Company, SortState, EnumItem, EntityType, TerminalCustomer, TerminalCustomerStats } from '../types';
 import { Building2, Phone, Search, Plus, Edit, Trash2, Filter, Eye } from 'lucide-react';
@@ -11,6 +12,7 @@ import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRende
 import { DynamicFilterPanel } from './DynamicFilterPanel';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
 import { CustomerLinkSelector } from './CustomerLinkSelector';
+import { ConfirmDialog } from './ConfirmDialog';
 import { toast } from 'sonner';
 import { getCompanyTypeLabel } from '../shared/domain/company';
 
@@ -42,9 +44,9 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
   return (
     <div 
       ref={containerRef}
-      className={`p-4 bg-slate-50 rounded-lg border border-slate-200 ${hasContent === null ? 'opacity-0' : ''}`}
+      className={`p-4 bg-[var(--ew-surface-low)] rounded-lg border border-[var(--ew-outline-soft)] ${hasContent === null ? 'opacity-0' : ''}`}
     >
-      <h4 className="text-sm font-bold text-slate-800 mb-3">扩展信息</h4>
+      <h4 className="text-sm font-bold text-[var(--ew-text-primary)] mb-3">扩展信息</h4>
       <DetailCustomFields
         entityType={entityType}
         record={record}
@@ -68,6 +70,9 @@ export const CompanyList: React.FC = () => {
   const [selectedCompany, setSelectedCompany] = useState<Company | null>(null);
   const [terminalCustomerStats, setTerminalCustomerStats] = useState<TerminalCustomerStats | null>(null);
   const [terminalCustomerStatsLoading, setTerminalCustomerStatsLoading] = useState(false);
+  const [confirmDeleteCompanyId, setConfirmDeleteCompanyId] = useState<number | null>(null);
+  const [confirmUnlinkTerminalCustomerId, setConfirmUnlinkTerminalCustomerId] = useState<number | null>(null);
+  const [confirmDeleteTerminal, setConfirmDeleteTerminal] = useState<TerminalCustomer | null>(null);
 
   // 终端客户维护
   const [terminalCustomers, setTerminalCustomers] = useState<TerminalCustomer[]>([]);
@@ -203,15 +208,19 @@ export const CompanyList: React.FC = () => {
       setIsModalOpen(true);
   };
 
-  const handleDelete = async (id: number) => {
-      if(window.confirm("确定删除该合作伙伴吗?")) {
-          try {
-              await api.deleteCompany(id);
-              toast.success("删除成功");
-              loadData();
-          } catch (err: any) {
-              toast.error(err.message || "删除失败");
-          }
+  const handleDelete = (id: number) => {
+      setConfirmDeleteCompanyId(id);
+  };
+
+  const confirmDeleteCompany = async () => {
+      if (confirmDeleteCompanyId === null) return;
+      try {
+          await api.deleteCompany(confirmDeleteCompanyId);
+          toast.success("删除成功");
+          loadData();
+      } catch (err: any) {
+          toast.error(err.message || "删除失败");
+          throw err;
       }
   };
 
@@ -294,13 +303,18 @@ export const CompanyList: React.FC = () => {
   // 解除终端客户关联 - Requirements: 5.4
   const handleUnlinkTerminalCustomer = async (terminalCustomerId: number) => {
     if (!selectedCompany) return;
-    if (!window.confirm('确定解除与该终端客户的关联吗？')) return;
+    setConfirmUnlinkTerminalCustomerId(terminalCustomerId);
+  };
+
+  const confirmUnlinkTerminalCustomer = async () => {
+    if (!selectedCompany || confirmUnlinkTerminalCustomerId === null) return;
     try {
-      await api.unlinkTerminalCustomer(selectedCompany.id, terminalCustomerId);
+      await api.unlinkTerminalCustomer(selectedCompany.id, confirmUnlinkTerminalCustomerId);
       toast.success('已解除关联');
       await loadLinkedTerminalCustomers(selectedCompany.id);
     } catch (e: any) {
       toast.error(e?.message || '解除关联失败');
+      throw e;
     }
   };
 
@@ -383,13 +397,18 @@ export const CompanyList: React.FC = () => {
 
   const deleteTerminal = async (tc: TerminalCustomer) => {
     if (!selectedCompany) return;
-    if (!window.confirm('确定删除该终端客户吗？')) return;
+    setConfirmDeleteTerminal(tc);
+  };
+
+  const confirmDeleteTerminalCustomer = async () => {
+    if (!selectedCompany || !confirmDeleteTerminal) return;
     try {
-      await api.deleteTerminalCustomer(selectedCompany.id, tc.id);
+      await api.deleteTerminalCustomer(selectedCompany.id, confirmDeleteTerminal.id);
       toast.success('删除成功');
       await loadTerminalCustomers(selectedCompany.id);
     } catch (e: any) {
       toast.error(e?.message || '删除失败');
+      throw e;
     }
   };
 
@@ -455,78 +474,54 @@ export const CompanyList: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">合作伙伴</h1>
-          <p className="text-slate-500">
+          <div className="ew-kicker">partner management</div>
+          <h1 className="ew-page-title">合作伙伴</h1>
+          <p className="ew-page-subtitle">
             {activeTab === 'TERMINAL_CUSTOMER'
               ? '独立维护终端客户资料，并与客户保持关联约束。'
               : '管理供应商、客户及物流服务商信息。'}
           </p>
 
-          {/* Tabs - Requirements: 1.1 */}
-          <div className="mt-3 inline-flex rounded-lg bg-slate-100 p-1 border border-slate-200">
-            <button
-              type="button"
-              onClick={() => setActiveTab('PARTNER')}
-              className={`px-3 py-1.5 text-sm rounded-md font-medium transition-colors ${
-                activeTab === 'PARTNER'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
+          <div className="mt-3 inline-flex rounded-[1rem] border p-1" style={{ background: 'var(--ew-surface-low)', borderColor: 'var(--ew-outline-soft)' }}>
+            <button type="button" onClick={() => setActiveTab('PARTNER')} className={activeTab === 'PARTNER' ? 'ew-btn-primary px-4 py-2' : 'ew-btn-outline px-4 py-2'}>
               合作伙伴
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('TERMINAL_CUSTOMER')}
-              className={`px-3 py-1.5 text-sm rounded-md font-medium transition-colors ${
-                activeTab === 'TERMINAL_CUSTOMER'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
+            <button type="button" onClick={() => setActiveTab('TERMINAL_CUSTOMER')} className={activeTab === 'TERMINAL_CUSTOMER' ? 'ew-btn-primary px-4 py-2' : 'ew-btn-outline px-4 py-2'}>
               终端客户
             </button>
           </div>
         </div>
-        <button 
-            onClick={openCreate}
-            className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm"
-        >
+        <Can perm="partner.edit">
+          <button onClick={openCreate} className="ew-btn-primary">
             <Plus size={18} />
             {activeTab === 'TERMINAL_CUSTOMER' ? '新增终端客户' : '新增伙伴'}
-        </button>
+          </button>
+        </Can>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center gap-4 justify-between">
+      <div className="ew-card p-0 overflow-hidden">
+        <div className="flex items-center justify-between gap-4 border-b p-4" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
             <div className="relative flex-1 max-w-md">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                <input 
-                    type="text" 
-                    placeholder={activeTab === 'TERMINAL_CUSTOMER' ? '搜索名称、联系人、地址...' : '搜索公司名称、联系人、电话...'} 
-                    className="w-full pl-10 pr-4 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900"
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2" size={16} style={{ color: 'var(--ew-text-muted)' }} />
+                <input
+                    type="text"
+                    placeholder={activeTab === 'TERMINAL_CUSTOMER' ? '搜索名称、联系人、地址...' : '搜索公司名称、联系人、电话...'}
+                    className="ew-input pl-10"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                 />
             </div>
-            {/* 动态筛选按钮 - Requirements: 4.2 */}
             {filters.length > 0 && (
               <button
                 onClick={() => setShowFilterPanel(!showFilterPanel)}
-                className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg border transition-colors ${
-                  showFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k])
-                    ? 'bg-blue-50 border-blue-300 text-blue-700'
-                    : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-                }`}
+                className={showFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k]) ? 'ew-btn-secondary px-4 py-2' : 'ew-btn-outline px-4 py-2'}
               >
                 <Filter size={16} />
                 <span>筛选</span>
                 {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length > 0 && (
-                  <span className="bg-blue-500 text-white text-xs px-1.5 py-0.5 rounded-full">
-                    {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length}
-                  </span>
+                  <span className="ew-pill ew-pill-info">{Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length}</span>
                 )}
               </button>
             )}
@@ -534,7 +529,7 @@ export const CompanyList: React.FC = () => {
         
         {/* 动态筛选面板 - Requirements: 4.2, 4.3, 4.4 */}
         {showFilterPanel && filters.length > 0 && (
-          <div className="px-4 pb-4 border-b border-slate-200">
+          <div className="px-4 pb-4 border-b" style={{ borderColor: 'var(--ew-outline-soft)' }}>
             <DynamicFilterPanel
               filters={filters}
               values={dynamicFilterValues}
@@ -546,8 +541,8 @@ export const CompanyList: React.FC = () => {
 
         {/* 表格容器 - 支持水平滚动 Requirements: 6.2 */}
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-	          <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+          <table className="ew-table w-full text-sm text-left">
+	          <thead className="bg-[var(--ew-surface-low)] text-[var(--ew-text-muted)] font-medium border-b border-[var(--ew-outline-soft)]">
 	            <tr>
 	              <th className="px-6 py-4">公司名称</th>
 	              <th className="px-6 py-4">类型</th>
@@ -566,28 +561,28 @@ export const CompanyList: React.FC = () => {
               <th className="px-6 py-4 text-right">操作</th>
             </tr>
           </thead>
-	          <tbody className="divide-y divide-slate-100">
+	          <tbody className="divide-y divide-[color-mix(in_srgb,var(--ew-surface-highest)_65%,transparent)]">
 	            {isLoading ? (
-	               <tr><td colSpan={6 + columns.length} className="px-6 py-8 text-center text-slate-400">加载数据中...</td></tr>
+	               <tr><td colSpan={6 + columns.length} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载数据中...</td></tr>
 	            ) : processedCompanies.length === 0 ? (
 	               <tr>
-                    <td colSpan={6 + columns.length} className="px-6 py-8 text-center text-slate-400">
+                    <td colSpan={6 + columns.length} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">
                       {activeTab === 'TERMINAL_CUSTOMER' ? '未找到匹配的终端客户。' : '未找到匹配的合作伙伴。'}
                     </td>
                   </tr>
 	            ) : (
 	              processedCompanies.map((company) => (
-                <tr key={company.id} className="hover:bg-slate-50 transition-colors">
+                <tr key={company.id}>
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500">
+                        <div className="w-8 h-8 rounded-full bg-[var(--ew-surface-container)] flex items-center justify-center text-[var(--ew-text-muted)]">
                             <Building2 size={16} />
                         </div>
                         <div className="flex flex-col">
-                          <span className="font-medium text-slate-900">{company.name}</span>
+                          <span className="font-medium text-[var(--ew-text-primary)]">{company.name}</span>
                           {/* 终端客户显示关联客户信息 - Requirements: 1.2 */}
                           {company.type_code === 'TERMINAL_CUSTOMER' && company.linked_customers && company.linked_customers.length > 0 && (
-                            <span className="text-xs text-slate-500">
+                            <span className="text-xs text-[var(--ew-text-muted)]">
                               关联: {company.linked_customers.map(c => c.customer_name).join(', ')}
                             </span>
                           )}
@@ -595,24 +590,24 @@ export const CompanyList: React.FC = () => {
                     </div>
                   </td>
                   <td className="px-6 py-4">
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700">
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)]">
                       {renderCompanyTypeLabel(company)}
                     </span>
                   </td>
 	                  <td className="px-6 py-4">
 	                    <div className="flex flex-col">
-	                        <span className="text-slate-900">{company.contact_name}</span>
+	                        <span className="text-[var(--ew-text-primary)]">{company.contact_name}</span>
 	                        {company.contact_phone && (
-	                             <span className="text-xs text-slate-500 flex items-center gap-1">
+	                             <span className="text-xs text-[var(--ew-text-muted)] flex items-center gap-1">
 	                                <Phone size={10} /> {company.contact_phone}
 	                             </span>
 	                        )}
 	                    </div>
 	                  </td>
-	                  <td className="px-6 py-4 text-slate-700">
+	                  <td className="px-6 py-4 text-[var(--ew-text-secondary)]">
 	                    <span className="max-w-[240px] truncate block">{company.address || '-'}</span>
 	                  </td>
-	                  <td className="px-6 py-4 font-mono text-slate-600">{company.unified_social_credit_code || '-'}</td>
+	                  <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{company.unified_social_credit_code || '-'}</td>
                   {/* 动态列单元格 - Requirements: 1.2, 2.1 */}
                   {columns.map(column => (
                     <td key={column.key} className="px-4 py-4">
@@ -626,13 +621,13 @@ export const CompanyList: React.FC = () => {
                   ))}
                   <td className="px-6 py-4 text-right">
                     <div className="flex items-center justify-end gap-2">
-                        <button onClick={() => openDetails(company)} className="p-1 text-slate-600 hover:bg-slate-50 rounded" title="查看详情">
+                        <button onClick={() => openDetails(company)} className="p-1 text-[var(--ew-text-secondary)] hover:bg-[var(--ew-surface-low)] rounded" title="查看详情">
                             <Eye size={16} />
                         </button>
-                        <button onClick={() => openEdit(company)} className="p-1 text-blue-600 hover:bg-blue-50 rounded" title="编辑">
+                        <button onClick={() => openEdit(company)} className="p-1 text-[var(--ew-secondary)] hover:bg-[var(--ew-secondary-tint)] rounded" title="编辑">
                             <Edit size={16} />
                         </button>
-                        <button onClick={() => handleDelete(company.id)} className="p-1 text-red-600 hover:bg-red-50 rounded" title="删除">
+                        <button onClick={() => handleDelete(company.id)} className="p-1 text-[var(--ew-error)] hover:bg-[var(--ew-error-tint)] rounded" title="删除">
                             <Trash2 size={16} />
                         </button>
                     </div>
@@ -656,17 +651,17 @@ export const CompanyList: React.FC = () => {
       >
         <form id="companyForm" onSubmit={handleSubmit} className="space-y-4">
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">公司名称</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">公司名称</label>
                 <input 
                     required
                     type="text" 
                     value={formData.name}
                     onChange={e => setFormData({...formData, name: e.target.value})}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                    className="ew-input"
                 />
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">伙伴类型</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">伙伴类型</label>
                 <EnumSelect 
                     typeCode="COMPANY_TYPE"
                     value={formData.type_code}
@@ -674,7 +669,7 @@ export const CompanyList: React.FC = () => {
                     required
                     disabled={activeTab === 'TERMINAL_CUSTOMER'}
                     placeholder="选择伙伴类型..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900"
+                    className="ew-input"
                 />
             </div>
             
@@ -692,31 +687,31 @@ export const CompanyList: React.FC = () => {
             )}
             
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">统一社会信用代码</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">统一社会信用代码</label>
                 <input 
                     type="text" 
                     value={formData.unified_social_credit_code}
                     onChange={e => setFormData({...formData, unified_social_credit_code: e.target.value})}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                    className="ew-input"
                 />
             </div>
             <div className="grid grid-cols-2 gap-4">
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">联系人</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">联系人</label>
                     <input 
                         type="text" 
                         value={formData.contact_name}
                         onChange={e => setFormData({...formData, contact_name: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                        className="ew-input"
                     />
                 </div>
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">联系电话</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">联系电话</label>
                     <input 
                         type="text" 
                         value={formData.contact_phone}
                         onChange={e => setFormData({...formData, contact_phone: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                        className="ew-input"
                     />
                 </div>
             </div>
@@ -724,44 +719,44 @@ export const CompanyList: React.FC = () => {
             {/* 终端客户地址 - Requirements: 1.2 */}
             {formData.type_code === 'TERMINAL_CUSTOMER' && (
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">地址</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">地址</label>
                 <input
                   type="text"
                   value={formData.address}
                   onChange={e => setFormData({ ...formData, address: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                  className="ew-input"
                   placeholder="例如：XX市XX区XX路..."
                 />
               </div>
             )}
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">开票信息 (Invoice Info)</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">开票信息 (Invoice Info)</label>
                 <textarea 
                     rows={2}
                     value={formData.invoice_info}
                     onChange={e => setFormData({...formData, invoice_info: e.target.value})}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm bg-white text-slate-900"
+                    className="ew-input"
                     placeholder="税号、地址、电话、开户行及账号..."
                 />
             </div>
              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">付款信息 (Payment Info)</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">付款信息 (Payment Info)</label>
                 <textarea 
                     rows={2}
                     value={formData.payment_info}
                     onChange={e => setFormData({...formData, payment_info: e.target.value})}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm bg-white text-slate-900"
+                    className="ew-input"
                     placeholder="收款账号、户名..."
                 />
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">备注</label>
+              <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">备注</label>
               <textarea
                 rows={2}
                 value={formData.notes}
                 onChange={e => setFormData({ ...formData, notes: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm bg-white text-slate-900"
+                className="ew-input"
                 placeholder="补充说明..."
               />
             </div>
@@ -776,8 +771,8 @@ export const CompanyList: React.FC = () => {
             />
         </form>
         <div className="mt-6 flex justify-end gap-3">
-             <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm">取消</button>
-             <button type="submit" form="companyForm" className="px-4 py-2 bg-blue-600 text-white rounded-lg font-medium text-sm hover:bg-blue-700">保存</button>
+             <button type="button" onClick={() => setIsModalOpen(false)} className="ew-btn-outline">取消</button>
+             <button type="submit" form="companyForm" className="ew-btn-primary">保存</button>
         </div>
       </Modal>
 
@@ -786,22 +781,22 @@ export const CompanyList: React.FC = () => {
         {selectedCompany && (
           <div className="space-y-6">
             {/* 基本信息区块 */}
-            <div className="bg-slate-50 rounded-xl p-4 border border-slate-200">
+            <div className="ew-card" style={{ background: 'var(--ew-surface-low)' }}>
               <div className="flex justify-between items-start mb-4">
                 <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-full bg-blue-100 flex items-center justify-center text-blue-600">
+                  <div className="w-12 h-12 rounded-full bg-[var(--ew-secondary-tint)] flex items-center justify-center text-[var(--ew-secondary)]">
                     <Building2 size={24} />
                   </div>
                   <div>
-                    <h3 className="font-bold text-lg text-slate-800">{selectedCompany.name}</h3>
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 mt-1">
+                    <h3 className="font-bold text-lg text-[var(--ew-text-primary)]">{selectedCompany.name}</h3>
+                    <span className="ew-pill ew-pill-info mt-1">
                       {renderCompanyTypeLabel(selectedCompany)}
                     </span>
                   </div>
                 </div>
-                <button 
+                <button
                   onClick={() => { setIsDetailOpen(false); openEdit(selectedCompany); }}
-                  className="p-2 text-blue-600 hover:bg-blue-100 rounded"
+                  className="ew-btn-outline ew-btn-icon-sm"
                   title="编辑"
                 >
                   <Edit size={16} />
@@ -811,46 +806,46 @@ export const CompanyList: React.FC = () => {
               {/* 基础字段信息 */}
               <div className="grid grid-cols-2 gap-4 text-sm">
                 <div>
-                  <span className="text-slate-400 block text-xs uppercase tracking-wide">联系人</span>
-                  <span className="text-slate-700 font-medium">{selectedCompany.contact_name || '-'}</span>
+                  <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">联系人</span>
+                  <span className="text-[var(--ew-text-secondary)] font-medium">{selectedCompany.contact_name || '-'}</span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-xs uppercase tracking-wide">联系电话</span>
-                  <span className="text-slate-700 font-medium flex items-center gap-1">
+                  <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">联系电话</span>
+                  <span className="text-[var(--ew-text-secondary)] font-medium flex items-center gap-1">
                     {selectedCompany.contact_phone ? (
                       <>
-                        <Phone size={12} className="text-slate-400" />
+                        <Phone size={12} className="text-[var(--ew-text-muted)]" />
                         {selectedCompany.contact_phone}
                       </>
                     ) : '-'}
                   </span>
                 </div>
 	                <div className="col-span-2">
-	                  <span className="text-slate-400 block text-xs uppercase tracking-wide">统一社会信用代码</span>
-	                  <span className="text-slate-700 font-medium font-mono">{selectedCompany.unified_social_credit_code || '-'}</span>
+	                  <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">统一社会信用代码</span>
+	                  <span className="text-[var(--ew-text-secondary)] font-medium font-mono">{selectedCompany.unified_social_credit_code || '-'}</span>
 	                </div>
 	                {selectedCompany.address && (
 	                  <div className="col-span-2">
-	                    <span className="text-slate-400 block text-xs uppercase tracking-wide">地址</span>
-	                    <span className="text-slate-700 font-medium whitespace-pre-wrap">{selectedCompany.address}</span>
+	                    <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">地址</span>
+	                    <span className="text-[var(--ew-text-secondary)] font-medium whitespace-pre-wrap">{selectedCompany.address}</span>
 	                  </div>
 	                )}
 	                {selectedCompany.notes && (
 	                  <div className="col-span-2">
-	                    <span className="text-slate-400 block text-xs uppercase tracking-wide">备注</span>
-	                    <span className="text-slate-700 font-medium whitespace-pre-wrap">{selectedCompany.notes}</span>
+	                    <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">备注</span>
+	                    <span className="text-[var(--ew-text-secondary)] font-medium whitespace-pre-wrap">{selectedCompany.notes}</span>
 	                  </div>
 	                )}
 	                {selectedCompany.invoice_info && (
 	                  <div className="col-span-2">
-	                    <span className="text-slate-400 block text-xs uppercase tracking-wide">开票信息</span>
-	                    <span className="text-slate-700 font-medium whitespace-pre-wrap">{selectedCompany.invoice_info}</span>
+	                    <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">开票信息</span>
+	                    <span className="text-[var(--ew-text-secondary)] font-medium whitespace-pre-wrap">{selectedCompany.invoice_info}</span>
 	                  </div>
 	                )}
                 {selectedCompany.payment_info && (
                   <div className="col-span-2">
-                    <span className="text-slate-400 block text-xs uppercase tracking-wide">付款信息</span>
-                    <span className="text-slate-700 font-medium whitespace-pre-wrap">{selectedCompany.payment_info}</span>
+                    <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">付款信息</span>
+                    <span className="text-[var(--ew-text-secondary)] font-medium whitespace-pre-wrap">{selectedCompany.payment_info}</span>
                   </div>
                 )}
               </div>
@@ -872,59 +867,59 @@ export const CompanyList: React.FC = () => {
 
             {/* 终端客户业务统计 - Requirements: 7.1 - 7.4 */}
             {selectedCompany.type_code === 'TERMINAL_CUSTOMER' && (
-              <div className="p-4 bg-white rounded-lg border border-slate-200">
+              <div className="ew-card" style={{ background: 'var(--ew-surface)' }}>
                 <div className="flex items-center justify-between mb-2">
                   <div>
-                    <h4 className="text-sm font-bold text-slate-800">业务统计</h4>
-                    <p className="text-xs text-slate-500 mt-1">用于快速判断终端客户业务活跃度。</p>
+                    <h4 className="text-sm font-bold text-[var(--ew-text-primary)]">业务统计</h4>
+                    <p className="text-xs text-[var(--ew-text-muted)] mt-1">用于快速判断终端客户业务活跃度。</p>
                   </div>
                 </div>
 
                 {terminalCustomerStatsLoading ? (
-                  <div className="text-sm text-slate-400 py-4 text-center">加载统计中...</div>
+                  <div className="text-sm text-[var(--ew-text-muted)] py-4 text-center">加载统计中...</div>
                 ) : !terminalCustomerStats ? (
-                  <div className="text-sm text-slate-400 py-4 text-center">暂无统计数据</div>
+                  <div className="text-sm text-[var(--ew-text-muted)] py-4 text-center">暂无统计数据</div>
                 ) : (
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-sm">
-                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-                      <div className="text-xs text-slate-500">销售合同</div>
-                      <div className="mt-1 font-semibold text-slate-800">
+                    <div className="ew-card p-3" style={{ background: 'var(--ew-surface-low)' }}>
+                      <div className="text-xs text-[var(--ew-text-muted)]">销售合同</div>
+                      <div className="mt-1 font-semibold text-[var(--ew-text-primary)]">
                         {terminalCustomerStats.sales_contracts.count} 单
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5">
+                      <div className="text-xs text-[var(--ew-text-muted)] mt-0.5">
                         合计金额：{terminalCustomerStats.sales_contracts.amount}
                       </div>
                     </div>
-                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-                      <div className="text-xs text-slate-500">维修工单</div>
-                      <div className="mt-1 font-semibold text-slate-800">
+                    <div className="ew-card p-3" style={{ background: 'var(--ew-surface-low)' }}>
+                      <div className="text-xs text-[var(--ew-text-muted)]">维修工单</div>
+                      <div className="mt-1 font-semibold text-[var(--ew-text-primary)]">
                         {terminalCustomerStats.repair_tickets.count} 单
                       </div>
                     </div>
-                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-                      <div className="text-xs text-slate-500">退货单</div>
-                      <div className="mt-1 font-semibold text-slate-800">
+                    <div className="ew-card p-3" style={{ background: 'var(--ew-surface-low)' }}>
+                      <div className="text-xs text-[var(--ew-text-muted)]">退货单</div>
+                      <div className="mt-1 font-semibold text-[var(--ew-text-primary)]">
                         {terminalCustomerStats.return_orders.count} 单
                       </div>
                     </div>
-                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-                      <div className="text-xs text-slate-500">借出单</div>
-                      <div className="mt-1 font-semibold text-slate-800">
+                    <div className="ew-card p-3" style={{ background: 'var(--ew-surface-low)' }}>
+                      <div className="text-xs text-[var(--ew-text-muted)]">借出单</div>
+                      <div className="mt-1 font-semibold text-[var(--ew-text-primary)]">
                         {terminalCustomerStats.loan_orders.count} 单
                       </div>
                     </div>
-                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-                      <div className="text-xs text-slate-500">改进建议</div>
-                      <div className="mt-1 font-semibold text-slate-800">
+                    <div className="ew-card p-3" style={{ background: 'var(--ew-surface-low)' }}>
+                      <div className="text-xs text-[var(--ew-text-muted)]">改进建议</div>
+                      <div className="mt-1 font-semibold text-[var(--ew-text-primary)]">
                         {terminalCustomerStats.improvement_suggestions.count} 条
                       </div>
                     </div>
-                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-                      <div className="text-xs text-slate-500">库存(终端客户维度)</div>
-                      <div className="mt-1 font-semibold text-slate-800">
+                    <div className="ew-card p-3" style={{ background: 'var(--ew-surface-low)' }}>
+                      <div className="text-xs text-[var(--ew-text-muted)]">库存(终端客户维度)</div>
+                      <div className="mt-1 font-semibold text-[var(--ew-text-primary)]">
                         {terminalCustomerStats.inventory.total_quantity}
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5">
+                      <div className="text-xs text-[var(--ew-text-muted)] mt-0.5">
                         覆盖型号：{terminalCustomerStats.inventory.product_models}
                       </div>
                     </div>
@@ -935,16 +930,16 @@ export const CompanyList: React.FC = () => {
 
             {/* 关联终端客户列表（仅客户）- Requirements: 5.1, 5.3, 5.4 */}
             {selectedCompany.type_code === 'CUSTOMER' && (
-              <div className="p-4 bg-white rounded-lg border border-slate-200">
+              <div className="ew-card" style={{ background: 'var(--ew-surface)' }}>
                 <div className="flex items-center justify-between mb-3">
                   <div>
-                    <h4 className="text-sm font-bold text-slate-800">关联终端客户</h4>
-                    <p className="text-xs text-slate-500 mt-1">该客户关联的终端客户，可在合同/出库/售后单据中选择。</p>
+                    <h4 className="text-sm font-bold text-[var(--ew-text-primary)]">关联终端客户</h4>
+                    <p className="text-xs text-[var(--ew-text-muted)] mt-1">该客户关联的终端客户，可在合同/出库/售后单据中选择。</p>
                   </div>
                   <button
                     type="button"
                     onClick={openLinkSelector}
-                    className="px-3 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 flex items-center gap-1"
+                    className="ew-btn-primary ew-btn-sm"
                   >
                     <Plus size={14} />
                     关联终端客户
@@ -953,23 +948,23 @@ export const CompanyList: React.FC = () => {
                 
                 {/* 关联终端客户列表 - Requirements: 5.1 */}
                 {linkedTerminalLoading ? (
-                  <div className="text-sm text-slate-400 py-4 text-center">加载中...</div>
+                  <div className="text-sm text-[var(--ew-text-muted)] py-4 text-center">加载中...</div>
                 ) : linkedTerminalCustomers.length === 0 ? (
-                  <div className="text-sm text-slate-400 py-4 text-center border border-dashed border-slate-200 rounded-lg">
+                  <div className="text-sm text-[var(--ew-text-muted)] py-4 text-center border border-dashed border-[var(--ew-outline-soft)] rounded-lg">
                     暂无关联终端客户，点击上方按钮添加关联
                   </div>
                 ) : (
                   <div className="space-y-2 max-h-64 overflow-y-auto">
 	                    {linkedTerminalCustomers.map(tc => (
-	                      <div key={tc.id} className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-lg">
+	                      <div key={tc.id} className="flex items-center justify-between p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg">
 	                        <div className="flex-1 min-w-0">
 	                          <div className="flex items-center gap-2">
-	                            <span className="text-sm font-medium text-slate-800 truncate">{tc.name}</span>
+	                            <span className="text-sm font-medium text-[var(--ew-text-primary)] truncate">{tc.name}</span>
 	                            {tc.is_primary && (
-	                              <span className="px-1.5 py-0.5 text-xs bg-blue-100 text-blue-700 rounded">主关联</span>
+	                              <span className="px-1.5 py-0.5 text-xs bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] rounded">主关联</span>
 	                            )}
 	                          </div>
-	                          <div className="text-xs text-slate-500 mt-0.5">
+	                          <div className="text-xs text-[var(--ew-text-muted)] mt-0.5">
 	                            {tc.contact_name || '-'} / {tc.contact_phone || '-'}
 	                            {tc.address && <span className="ml-2">{tc.address}</span>}
 	                          </div>
@@ -978,7 +973,7 @@ export const CompanyList: React.FC = () => {
 	                          <button
 	                            type="button"
 	                            onClick={() => openLinkedTerminalCustomerDetails(tc.id)}
-	                            className="px-2 py-1 text-xs text-slate-700 hover:bg-slate-100 rounded border border-slate-200"
+	                            className="ew-btn-outline ew-btn-sm"
 	                            title="查看终端客户详情"
 	                          >
 	                            查看
@@ -986,7 +981,7 @@ export const CompanyList: React.FC = () => {
 	                          <button
 	                            type="button"
 	                            onClick={() => handleUnlinkTerminalCustomer(tc.id)}
-	                            className="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded border border-red-200"
+	                            className="ew-btn-danger ew-btn-sm"
 	                            title="解除关联"
 	                          >
 	                            解除关联
@@ -1013,52 +1008,52 @@ export const CompanyList: React.FC = () => {
         title={selectedCompany ? `终端客户维护 - ${selectedCompany.name}` : '终端客户维护'}
       >
         {!selectedCompany ? (
-          <div className="text-sm text-slate-500">请先选择客户</div>
+          <div className="text-sm text-[var(--ew-text-muted)]">请先选择客户</div>
         ) : (
           <div className="space-y-4">
             <form onSubmit={submitTerminal} className="space-y-3">
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">终端客户名称</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户名称</label>
                 <input
                   value={terminalForm.name}
                   onChange={e => setTerminalForm({ ...terminalForm, name: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900"
+                  className="ew-input"
                   placeholder="例如：XX医院 / XX工厂 / XX门店"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">联系人</label>
+                  <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">联系人</label>
                   <input
                     value={terminalForm.contact_name}
                     onChange={e => setTerminalForm({ ...terminalForm, contact_name: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900"
+                    className="ew-input"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">联系电话</label>
+                  <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">联系电话</label>
                   <input
                     value={terminalForm.contact_phone}
                     onChange={e => setTerminalForm({ ...terminalForm, contact_phone: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900"
+                    className="ew-input"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">地址</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">地址</label>
                 <input
                   value={terminalForm.address}
                   onChange={e => setTerminalForm({ ...terminalForm, address: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900"
+                  className="ew-input"
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">备注</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">备注</label>
                 <textarea
                   rows={2}
                   value={terminalForm.notes}
                   onChange={e => setTerminalForm({ ...terminalForm, notes: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900"
+                  className="ew-input"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
@@ -1069,43 +1064,43 @@ export const CompanyList: React.FC = () => {
                       setTerminalEditId(null);
                       setTerminalForm({ name: '', contact_name: '', contact_phone: '', address: '', notes: '' });
                     }}
-                    className="px-3 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm"
+                    className="px-3 py-2 bg-[var(--ew-surface-container)] text-[var(--ew-text-secondary)] rounded-lg text-sm"
                   >
                     取消编辑
                   </button>
                 )}
-                <button type="submit" className="px-3 py-2 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700">
+                <button type="submit" className="px-3 py-2 bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg text-sm hover:brightness-110">
                   {terminalEditId ? '保存修改' : '新增终端客户'}
                 </button>
               </div>
             </form>
 
-            <div className="border-t border-slate-200 pt-4">
-              <div className="text-sm font-bold text-slate-800 mb-2">终端客户列表</div>
+            <div className="border-t border-[var(--ew-outline-soft)] pt-4">
+              <div className="text-sm font-bold text-[var(--ew-text-primary)] mb-2">终端客户列表</div>
               {terminalCustomersLoading ? (
-                <div className="text-sm text-slate-400">加载中...</div>
+                <div className="text-sm text-[var(--ew-text-muted)]">加载中...</div>
               ) : terminalCustomers.length === 0 ? (
-                <div className="text-sm text-slate-400">暂无终端客户</div>
+                <div className="text-sm text-[var(--ew-text-muted)]">暂无终端客户</div>
               ) : (
                 <div className="space-y-2">
                   {terminalCustomers.map(tc => (
-                    <div key={tc.id} className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                    <div key={tc.id} className="flex items-center justify-between p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg">
                       <div>
-                        <div className="text-sm font-medium text-slate-800">{tc.name}</div>
-                        <div className="text-xs text-slate-500">{(tc.contact_name || '-') + ' / ' + (tc.contact_phone || '-')}</div>
+                        <div className="text-sm font-medium text-[var(--ew-text-primary)]">{tc.name}</div>
+                        <div className="text-xs text-[var(--ew-text-muted)]">{(tc.contact_name || '-') + ' / ' + (tc.contact_phone || '-')}</div>
                       </div>
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => openTerminalEdit(tc)}
-                          className="px-2 py-1 text-xs bg-white border border-slate-200 rounded hover:bg-slate-100"
+                          className="px-2 py-1 text-xs bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded hover:bg-[var(--ew-surface-low)]"
                         >
                           编辑
                         </button>
                         <button
                           type="button"
                           onClick={() => deleteTerminal(tc)}
-                          className="px-2 py-1 text-xs bg-white border border-slate-200 rounded hover:bg-slate-100 text-red-600"
+                          className="px-2 py-1 text-xs bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded hover:bg-[var(--ew-surface-low)] text-[var(--ew-error)]"
                         >
                           删除
                         </button>
@@ -1126,14 +1121,14 @@ export const CompanyList: React.FC = () => {
         title="关联终端客户"
       >
         <div className="space-y-4">
-          <p className="text-sm text-slate-600">
-            选择要关联到 <span className="font-medium text-slate-800">{selectedCompany?.name}</span> 的终端客户：
+          <p className="text-sm text-[var(--ew-text-secondary)]">
+            选择要关联到 <span className="font-medium text-[var(--ew-text-primary)]">{selectedCompany?.name}</span> 的终端客户：
           </p>
           
           {allTerminalLoading ? (
-            <div className="text-sm text-slate-400 py-8 text-center">加载终端客户列表中...</div>
+            <div className="text-sm text-[var(--ew-text-muted)] py-8 text-center">加载终端客户列表中...</div>
           ) : allTerminalCustomers.length === 0 ? (
-            <div className="text-sm text-slate-400 py-8 text-center border border-dashed border-slate-200 rounded-lg">
+            <div className="text-sm text-[var(--ew-text-muted)] py-8 text-center border border-dashed border-[var(--ew-outline-soft)] rounded-lg">
               暂无可关联的终端客户，请先在合作伙伴模块中创建终端客户
             </div>
           ) : (
@@ -1143,43 +1138,70 @@ export const CompanyList: React.FC = () => {
                 .map(tc => (
                   <div 
                     key={tc.id} 
-                    className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 cursor-pointer transition-colors"
+                    className="flex items-center justify-between p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg hover:bg-[var(--ew-surface-low)] cursor-pointer transition-colors"
                     onClick={() => handleLinkTerminalCustomer(tc.id)}
                   >
                     <div className="flex-1 min-w-0">
-                      <div className="text-sm font-medium text-slate-800 truncate">{tc.name}</div>
-                      <div className="text-xs text-slate-500">
+                      <div className="text-sm font-medium text-[var(--ew-text-primary)] truncate">{tc.name}</div>
+                      <div className="text-xs text-[var(--ew-text-muted)]">
                         {tc.contact_name || '-'} / {tc.contact_phone || '-'}
                         {tc.address && <span className="ml-2">{tc.address}</span>}
                       </div>
                     </div>
                     <button
                       type="button"
-                      className="ml-2 px-3 py-1.5 text-xs bg-blue-600 text-white rounded hover:bg-blue-700"
+                      className="ml-2 px-3 py-1.5 text-xs bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded hover:brightness-110"
                     >
                       关联
                     </button>
                   </div>
                 ))}
               {allTerminalCustomers.filter(tc => !linkedTerminalCustomers.some(ltc => ltc.id === tc.id)).length === 0 && (
-                <div className="text-sm text-slate-400 py-4 text-center">
+                <div className="text-sm text-[var(--ew-text-muted)] py-4 text-center">
                   所有终端客户都已关联到此客户
                 </div>
               )}
             </div>
           )}
           
-          <div className="flex justify-end pt-2 border-t border-slate-200">
+          <div className="flex justify-end pt-2 border-t border-[var(--ew-outline-soft)]">
             <button
               type="button"
               onClick={() => setLinkSelectorOpen(false)}
-              className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm"
+              className="px-4 py-2 text-[var(--ew-text-secondary)] hover:bg-[var(--ew-surface-low)] rounded-lg font-medium text-sm"
             >
               关闭
             </button>
           </div>
         </div>
       </Modal>
+      <ConfirmDialog
+        isOpen={confirmDeleteCompanyId !== null}
+        onClose={() => setConfirmDeleteCompanyId(null)}
+        onConfirm={confirmDeleteCompany}
+        title="删除合作伙伴"
+        message="删除后将无法恢复，确定继续吗？"
+        confirmText="确认删除"
+        isDestructive
+      />
+      <ConfirmDialog
+        isOpen={confirmUnlinkTerminalCustomerId !== null}
+        onClose={() => setConfirmUnlinkTerminalCustomerId(null)}
+        onConfirm={confirmUnlinkTerminalCustomer}
+        title="解除终端客户关联"
+        message="解除后该终端客户将不再关联到当前客户，确定继续吗？"
+        confirmText="确认解除"
+        isDestructive
+      />
+      <ConfirmDialog
+        isOpen={confirmDeleteTerminal !== null}
+        onClose={() => setConfirmDeleteTerminal(null)}
+        onConfirm={confirmDeleteTerminalCustomer}
+        title="删除终端客户"
+        message={confirmDeleteTerminal ? `确定删除终端客户“${confirmDeleteTerminal.name}”吗？` : '确定删除该终端客户吗？'}
+        confirmText="确认删除"
+        isDestructive
+      />
     </div>
   );
 };

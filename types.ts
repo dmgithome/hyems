@@ -150,6 +150,12 @@ export interface PurchaseContract {
   audit_status?: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'VOID';
   approved_at?: string | null;
   approved_by?: string | null;
+  approved_by_id?: number | null;
+  // 发起人与合同负责人（S1）
+  created_by_id?: number | null;
+  created_by_name?: string | null;
+  owner_id?: number | null;
+  owner_name?: string | null;
   
   // Financial Fields
   paid_amount?: number; // 已付款
@@ -187,6 +193,12 @@ export interface SalesContract {
   audit_status?: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'VOID';
   approved_at?: string | null;
   approved_by?: string | null;
+  approved_by_id?: number | null;
+  // 发起人与合同负责人（S1）
+  created_by_id?: number | null;
+  created_by_name?: string | null;
+  owner_id?: number | null;
+  owner_name?: string | null;
   
   // Enterprise Fields
   project_name?: string;
@@ -1843,10 +1855,10 @@ export function validateSingleField(
  * Requirements: 4.1
  */
 export const LOAN_CONTRACT_STATUS = {
-  DRAFT: { id: 'DRAFT', label: '草稿', color: 'slate' },
-  ACTIVE: { id: 'ACTIVE', label: '生效中', color: 'emerald' },
-  COMPLETED: { id: 'COMPLETED', label: '已结束', color: 'blue' },
-  CANCELLED: { id: 'CANCELLED', label: '已取消', color: 'red' }
+  DRAFT: { id: 'DRAFT', label: '草稿', color: 'neutral' },
+  ACTIVE: { id: 'ACTIVE', label: '生效中', color: 'success' },
+  COMPLETED: { id: 'COMPLETED', label: '已结束', color: 'info' },
+  CANCELLED: { id: 'CANCELLED', label: '已取消', color: 'danger' }
 } as const;
 
 export type LoanContractStatus = keyof typeof LOAN_CONTRACT_STATUS;
@@ -1856,10 +1868,10 @@ export type LoanContractStatus = keyof typeof LOAN_CONTRACT_STATUS;
  * Requirements: 6.1
  */
 export const DEPOSIT_STATUS = {
-  NONE: { id: 'NONE', label: '免押金', color: 'slate' },
-  PENDING: { id: 'PENDING', label: '待收取', color: 'amber' },
-  RECEIVED: { id: 'RECEIVED', label: '已收取', color: 'emerald' },
-  RETURNED: { id: 'RETURNED', label: '已退还', color: 'blue' }
+  NONE: { id: 'NONE', label: '免押金', color: 'neutral' },
+  PENDING: { id: 'PENDING', label: '待收取', color: 'warning' },
+  RECEIVED: { id: 'RECEIVED', label: '已收取', color: 'success' },
+  RETURNED: { id: 'RETURNED', label: '已退还', color: 'info' }
 } as const;
 
 export type DepositStatus = keyof typeof DEPOSIT_STATUS;
@@ -2097,3 +2109,109 @@ export function isReplacementDeviceModelMatch(
 ): boolean {
   return returnDeviceModelId === replacementDeviceModelId;
 }
+
+// --------------------------------------------
+// 用户体系（S1 user-role-foundation）
+// --------------------------------------------
+export type DataScopeType = 'ALL' | 'DEPT' | 'DEPT_TREE' | 'SELF' | 'CUSTOMER' | 'TERMINAL_CUSTOMER';
+
+export interface DataScope {
+  scope_type: DataScopeType;
+  ref_id?: number | null;
+  ref_name?: string;
+}
+
+export interface CurrentUser {
+  id: number;
+  display_name: string;
+  mobile: string;
+  department_id: number | null;
+  department_name: string | null;
+  title?: string | null;
+  manager_id?: number | null;
+  roles: string[];
+  permissions: string[];
+  data_scopes: DataScope[];
+  must_change_password: boolean;
+  acting_delegation?: { delegate_user_id: number; delegate_name: string; end_at: string } | null;
+  auth_mode: 'on' | 'off';
+}
+
+export interface UserSummary {
+  id: number;
+  display_name: string;
+  department_id: number;
+  department_name: string;
+  title?: string | null;
+  status: 'ACTIVE' | 'DISABLED';
+  roles: string[];
+}
+
+export interface UserDetail extends UserSummary {
+  mobile: string;
+  email?: string | null;
+  manager_id?: number | null;
+  manager_name?: string | null;
+  must_change_password: boolean;
+  locked_until?: string | null;
+  last_login_at?: string | null;
+  data_scopes: DataScope[];
+}
+
+export interface UserInput {
+  display_name: string;
+  mobile: string;
+  email?: string | null;
+  department_id: number;
+  title?: string | null;
+  manager_id?: number | null;
+  roles: string[];
+  data_scopes?: DataScope[];
+}
+
+export interface Department {
+  id: number;
+  name: string;
+  parent_id: number | null;
+  sort_order: number;
+  status: 'ACTIVE' | 'DISABLED';
+  user_count: number;
+}
+
+export interface Role {
+  code: string;
+  name: string;
+  description?: string | null;
+  builtin: boolean;
+  default_scope?: DataScopeType | null;
+  permissions: string[];
+  user_count: number;
+}
+
+export interface Delegation {
+  id: number;
+  user_id: number;
+  user_name: string;
+  delegate_user_id: number;
+  delegate_name: string;
+  start_at: string;
+  end_at: string;
+  reason?: string | null;
+  status: 'ACTIVE' | 'CANCELLED';
+}
+
+export interface HandoverPreview {
+  pending_task_count: number;
+  contracts: Array<{ contract_type: 'PURCHASE' | 'SALES'; id: number; contract_no: string; partner_name?: string; audit_status?: string }>;
+  subordinates: Array<{ id: number; display_name: string; title?: string | null }>;
+  delegations: Array<{ id: number; user_name: string; delegate_name: string; start_at: string; end_at: string }>;
+}
+
+export const DATA_SCOPE_LABELS: Record<DataScopeType, string> = {
+  ALL: '全部',
+  DEPT: '本部门',
+  DEPT_TREE: '本部门及下级',
+  SELF: '仅本人',
+  CUSTOMER: '指定客户',
+  TERMINAL_CUSTOMER: '指定终端客户',
+};

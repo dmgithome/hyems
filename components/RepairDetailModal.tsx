@@ -46,9 +46,10 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
   return (
     <div 
       ref={containerRef}
-      className={`p-4 bg-slate-50 rounded-lg border border-slate-200 ${hasContent === null ? 'opacity-0' : ''}`}
+      className={`ew-card ${hasContent === null ? 'opacity-0' : ''}`}
+      style={{ background: 'var(--ew-surface-low)' }}
     >
-      <h4 className="text-sm font-bold text-slate-800 mb-3">扩展信息</h4>
+      <h4 className="text-sm font-bold mb-3" style={{ color: 'var(--ew-text-primary)' }}>扩展信息</h4>
       <DetailCustomFields
         entityType={entityType}
         record={record}
@@ -145,7 +146,6 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         parts_replaced: formData.parts_replaced || undefined,
         repair_cost: formData.repair_cost !== '' ? Number(formData.repair_cost) : undefined,
         result_notes: formData.result_notes || undefined,
-        operator: 'CurrentUser',
       } as any);
       setCurrentTicket(updated);
       onUpdate();
@@ -173,7 +173,6 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         status_name: '维修中',
         technician,
         issue_description: issueDescription,
-        operator: 'CurrentUser',
       } as any);
       setCurrentTicket(updated);
       onUpdate();
@@ -221,7 +220,6 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         parts_replaced: formData.parts_replaced || undefined,
         repair_cost: formData.repair_cost !== '' ? Number(formData.repair_cost) : undefined,
         result_notes: resultNotes,
-        operator: 'CurrentUser',
       } as any);
 
       setCurrentTicket(updated);
@@ -240,25 +238,25 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
     <Modal isOpen={isOpen} onClose={onClose} title="维修工单详情">
       <div className="space-y-6">
         {/* 基本信息 - Requirements: 6.3, 6.6 */}
-        <div className="bg-slate-50 p-4 rounded-lg space-y-2 text-sm border border-slate-200">
+        <div className="ew-card space-y-2" style={{ background: 'var(--ew-surface-low)' }}>
           <div className="flex justify-between">
-            <span className="text-slate-500">工单号:</span>
+            <span className="text-[var(--ew-text-muted)]">工单号:</span>
             <span className="font-mono font-medium">{activeTicket.ticket_no}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">设备:</span>
+            <span className="text-[var(--ew-text-muted)]">设备:</span>
             <span>{activeTicket.product_name} ({activeTicket.device_sn})</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">客户:</span>
+            <span className="text-[var(--ew-text-muted)]">客户:</span>
             <span>{activeTicket.customer_name || 'N/A'}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">创建日期:</span>
+            <span className="text-[var(--ew-text-muted)]">创建日期:</span>
             <span>{activeTicket.created_at || 'N/A'}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">当前状态:</span>
+            <span className="text-[var(--ew-text-muted)]">当前状态:</span>
             <span className="font-medium">{activeTicket.status_name}</span>
           </div>
           {/* 基本信息区块自定义字段 - Requirements: 6.3, 6.6 */}
@@ -266,7 +264,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
             entityType="REPAIR"
             record={activeTicket}
             location="DETAIL_BASIC"
-            className="mt-4 pt-4 border-t border-slate-200"
+            className="mt-4 pt-4 border-t border-[var(--ew-outline-soft)]"
           />
         </div>
 
@@ -280,33 +278,33 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         <div className="space-y-4">
           {/* 技术员 */}
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">技术员</label>
+            <label className="ew-label">技术员</label>
             <input
               type="text"
               value={formData.technician}
               onChange={e => setFormData({ ...formData, technician: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+              className="ew-input"
               placeholder="例如：张三"
             />
           </div>
 
           {/* 故障描述 */}
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              <span className="text-red-500">*</span> 故障描述
+            <label className="ew-label">
+              <span className="text-[var(--ew-error)]">*</span> 故障描述
             </label>
             <textarea
               value={formData.issue_description}
               onChange={e => setFormData({ ...formData, issue_description: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none h-20 bg-white text-slate-900"
+              className="w-full ew-input h-20"
               placeholder="请详细描述故障现象..."
             />
           </div>
 
           {/* 问题分类 */}
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-2">
-              <span className="text-red-500">*</span> 问题分类
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2">
+              <span className="text-[var(--ew-error)]">*</span> 问题分类
             </label>
             <div className="grid grid-cols-2 gap-2">
               {PROBLEM_CATEGORIES.map(({ value, label, icon: Icon }) => (
@@ -314,11 +312,11 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
                   key={value}
                   type="button"
                   onClick={() => setFormData({ ...formData, problem_category: value })}
-                  className={`flex items-center gap-2 p-3 border-2 rounded-lg transition-all text-sm
-                    ${formData.problem_category === value
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
-                      : 'border-slate-200 hover:border-slate-300 text-slate-600'
-                    }`}
+                  className={`flex items-center gap-2 p-3 border-2 rounded-[1rem] transition-all text-sm ${
+                    formData.problem_category === value
+                      ? 'border-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)]'
+                      : 'border-[var(--ew-outline-soft)] text-[var(--ew-text-secondary)]'
+                  }`}
                 >
                   <Icon size={18} />
                   <span>{label}</span>
@@ -330,35 +328,35 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
 
           {/* 故障原因 */}
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label className="ew-label">
               <FileText size={14} className="inline mr-1" />
               故障原因
             </label>
             <textarea
               value={formData.fault_reason}
               onChange={e => setFormData({ ...formData, fault_reason: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none h-20 bg-white text-slate-900"
+              className="w-full ew-input h-20"
               placeholder="请描述故障原因..."
             />
           </div>
 
           {/* 处理方案 */}
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label className="ew-label">
               <Wrench size={14} className="inline mr-1" />
               处理方案
             </label>
             <textarea
               value={formData.solution}
               onChange={e => setFormData({ ...formData, solution: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none h-20 bg-white text-slate-900"
+              className="w-full ew-input h-20"
               placeholder="请描述处理方案..."
             />
           </div>
 
           {/* 更换配件 */}
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label className="ew-label">
               <Package size={14} className="inline mr-1" />
               更换配件
             </label>
@@ -366,14 +364,14 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
               type="text"
               value={formData.parts_replaced}
               onChange={e => setFormData({ ...formData, parts_replaced: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+              className="ew-input"
               placeholder="如有更换配件，请填写配件名称..."
             />
           </div>
 
           {/* 维修费用 */}
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label className="ew-label">
               <DollarSign size={14} className="inline mr-1" />
               维修费用 (元)
             </label>
@@ -383,36 +381,35 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
               step="0.01"
               value={formData.repair_cost}
               onChange={e => setFormData({ ...formData, repair_cost: e.target.value === '' ? '' : Number(e.target.value) })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+              className="ew-input"
               placeholder="0.00"
             />
           </div>
 
           {/* 维修结果说明 */}
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label className="ew-label">
               <FileCheck size={14} className="inline mr-1" />
               维修结果说明
             </label>
             <textarea
               value={formData.result_notes}
               onChange={e => setFormData({ ...formData, result_notes: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none h-20 bg-white text-slate-900"
+              className="w-full ew-input h-20"
               placeholder="请填写维修结果说明..."
             />
           </div>
         </div>
 
         {/* 状态操作按钮 */}
-        <div className="grid grid-cols-2 gap-4 pt-4 border-t border-slate-100">
+        <div className="grid grid-cols-2 gap-4 pt-4 border-t" style={{ borderColor: 'var(--ew-outline-soft)' }}>
           <button
             onClick={handleStartRepair}
             disabled={isUpdatingStatus || activeTicket.status_name === '维修中' || activeTicket.status_name === '已完成'}
-            className={`flex flex-col items-center justify-center p-4 border-2 rounded-xl transition-all
-              ${activeTicket.status_name === '维修中'
-                ? 'border-amber-500 bg-amber-50 text-amber-700 cursor-default ring-2 ring-amber-200'
-                : 'border-slate-200 hover:border-amber-400 hover:bg-amber-50 text-slate-600 hover:text-amber-700'
-              }`}
+            className="flex flex-col items-center justify-center p-4 border-2 rounded-[1rem] transition-all"
+            style={activeTicket.status_name === '维修中'
+              ? { borderColor: 'var(--ew-tertiary)', background: 'var(--ew-tertiary-tint)', color: 'var(--ew-tertiary)' }
+              : { borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-secondary)' }}
           >
             <Wrench size={24} className="mb-1" />
             <span className="font-bold text-sm">开始维修</span>
@@ -421,7 +418,8 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
           <button
             onClick={handleCompleteRepair}
             disabled={isUpdatingStatus || activeTicket.status_name === '已完成'}
-            className="flex flex-col items-center justify-center p-4 border-2 border-slate-200 rounded-xl hover:border-emerald-400 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 transition-all"
+            className="flex flex-col items-center justify-center p-4 border-2 rounded-[1rem] transition-all"
+            style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-secondary)' }}
           >
             <FileCheck size={24} className="mb-1" />
             <span className="font-bold text-sm">维修完成</span>
@@ -429,18 +427,18 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         </div>
 
         {/* 保存按钮 */}
-        <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
+        <div className="flex justify-end gap-3 pt-4 border-t" style={{ borderColor: 'var(--ew-outline-soft)' }}>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm transition-colors"
+            className="ew-btn-outline"
           >
             取消
           </button>
           <button
             onClick={handleSave}
             disabled={isSaving}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg font-medium text-sm hover:bg-indigo-700 transition-colors shadow-sm disabled:opacity-50"
+            className="ew-btn-primary disabled:opacity-50"
           >
             <Save size={16} />
             {isSaving ? '保存中...' : '保存详情'}

@@ -1,7 +1,7 @@
 /**
  * DynamicFilterPanel 组件
  * 渲染动态筛选控件，支持文本输入、下拉选择、日期范围
- * 
+ *
  * Requirements: 4.2, 4.3, 4.4
  */
 
@@ -22,12 +22,8 @@ interface DynamicFilterPanelProps {
   collapsed?: boolean;
 }
 
-// 防抖延迟（毫秒）
 const DEBOUNCE_DELAY = 300;
 
-/**
- * 动态筛选面板组件
- */
 export const DynamicFilterPanel: React.FC<DynamicFilterPanelProps> = ({
   filters,
   values,
@@ -38,7 +34,6 @@ export const DynamicFilterPanel: React.FC<DynamicFilterPanelProps> = ({
   const [enums, setEnums] = useState<EnumType[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // 加载枚举数据
   useEffect(() => {
     let isMounted = true;
     api.getEnums()
@@ -56,7 +51,6 @@ export const DynamicFilterPanel: React.FC<DynamicFilterPanelProps> = ({
     };
   }, []);
 
-  // 获取枚举项
   const getEnumItems = useCallback(
     (optionsCode?: string): EnumItem[] => {
       if (!optionsCode) return [];
@@ -66,7 +60,6 @@ export const DynamicFilterPanel: React.FC<DynamicFilterPanelProps> = ({
     [enums]
   );
 
-  // 检查是否有活跃的筛选
   const hasActiveFilters = Object.values(values).some(
     (v) => v !== null && v !== undefined && v !== ''
   );
@@ -75,27 +68,31 @@ export const DynamicFilterPanel: React.FC<DynamicFilterPanelProps> = ({
 
   if (collapsed && !hasActiveFilters) {
     return (
-      <div className="text-sm text-slate-400 py-2">
+      <div className="py-2 text-sm" style={{ color: 'var(--ew-text-muted)' }}>
         暂无可用筛选条件
       </div>
     );
   }
 
   return (
-    <div className="bg-slate-50 rounded-lg p-4 mb-4">
-      <div className="flex items-center justify-between mb-3">
-        <h4 className="text-sm font-medium text-slate-600">动态筛选</h4>
+    <div className="rounded-[1rem] p-4" style={{ background: 'var(--ew-surface-low)' }}>
+      <div className="mb-3 flex items-center justify-between">
+        <div>
+          <div className="ew-kicker">filters</div>
+          <h4 className="mt-1 text-sm font-semibold" style={{ color: 'var(--ew-text-primary)' }}>动态筛选</h4>
+        </div>
         {hasActiveFilters && (
           <button
+            type="button"
             onClick={onClear}
-            className="text-xs text-blue-600 hover:text-blue-800"
+            className="ew-btn-outline px-4 py-2 text-xs"
           >
             清空筛选
           </button>
         )}
       </div>
-      
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         {filters.map((filter) => (
           <FilterField
             key={filter.key}
@@ -113,9 +110,6 @@ export const DynamicFilterPanel: React.FC<DynamicFilterPanelProps> = ({
   );
 };
 
-/**
- * 单个筛选字段组件
- */
 interface FilterFieldProps {
   filter: DynamicFilter;
   value: any;
@@ -135,30 +129,26 @@ const FilterField: React.FC<FilterFieldProps> = ({
   onChange,
   onDateRangeChange
 }) => {
-  // 文本输入防抖
   const [localValue, setLocalValue] = useState(value ?? '');
   const debounceRef = useRef<NodeJS.Timeout | null>(null);
 
-  // 同步外部值变化
   useEffect(() => {
     setLocalValue(value ?? '');
   }, [value]);
 
-  // 处理文本输入（带防抖）
   const handleTextChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newValue = e.target.value;
     setLocalValue(newValue);
-    
+
     if (debounceRef.current) {
       clearTimeout(debounceRef.current);
     }
-    
+
     debounceRef.current = setTimeout(() => {
       onChange(newValue);
     }, DEBOUNCE_DELAY);
   };
 
-  // 清理防抖定时器
   useEffect(() => {
     return () => {
       if (debounceRef.current) {
@@ -167,41 +157,35 @@ const FilterField: React.FC<FilterFieldProps> = ({
     };
   }, []);
 
-  const inputClassName = 
-    'w-full px-3 py-2 text-sm border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900';
-
   return (
     <div>
-      <label className="block text-xs font-medium text-slate-500 mb-1">
+      <label className="mb-1 block text-xs font-semibold uppercase tracking-[0.12em]" style={{ color: 'var(--ew-text-muted)' }}>
         {filter.label}
       </label>
-      
-      {/* TEXT - 文本输入框，支持模糊匹配 */}
+
       {filter.field_type === 'TEXT' && (
         <input
           type="text"
-          className={inputClassName}
+          className="ew-input"
           value={localValue}
           onChange={handleTextChange}
           placeholder={`搜索 ${filter.label}...`}
         />
       )}
 
-      {/* NUMBER - 数字输入框 */}
       {filter.field_type === 'NUMBER' && (
         <input
           type="number"
-          className={inputClassName}
+          className="ew-input"
           value={value ?? ''}
           onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
           placeholder={`输入 ${filter.label}...`}
         />
       )}
 
-      {/* SELECT - 下拉选择器 */}
       {filter.field_type === 'SELECT' && (
         <select
-          className={inputClassName}
+          className="ew-input"
           value={value ?? ''}
           onChange={(e) => onChange(e.target.value || null)}
           disabled={loading}
@@ -215,10 +199,9 @@ const FilterField: React.FC<FilterFieldProps> = ({
         </select>
       )}
 
-      {/* BOOLEAN - 布尔选择器 */}
       {filter.field_type === 'BOOLEAN' && (
         <select
-          className={inputClassName}
+          className="ew-input"
           value={value === true ? 'true' : value === false ? 'false' : ''}
           onChange={(e) => {
             if (e.target.value === '') onChange(null);
@@ -231,12 +214,11 @@ const FilterField: React.FC<FilterFieldProps> = ({
         </select>
       )}
 
-      {/* DATE - 日期范围选择器 */}
       {filter.field_type === 'DATE' && (
         <div className="flex gap-2">
           <input
             type="date"
-            className={`${inputClassName} flex-1`}
+            className="ew-input flex-1"
             value={dateRange?.start ?? ''}
             onChange={(e) =>
               onDateRangeChange({
@@ -246,10 +228,10 @@ const FilterField: React.FC<FilterFieldProps> = ({
             }
             placeholder="开始日期"
           />
-          <span className="self-center text-slate-400">-</span>
+          <span className="self-center" style={{ color: 'var(--ew-text-muted)' }}>-</span>
           <input
             type="date"
-            className={`${inputClassName} flex-1`}
+            className="ew-input flex-1"
             value={dateRange?.end ?? ''}
             onChange={(e) =>
               onDateRangeChange({

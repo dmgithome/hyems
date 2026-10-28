@@ -4,6 +4,8 @@ import { api } from '../services/api';
 import { CustomFieldDefinition, EntityType, EnumType, DisplayLocation, ValueSource, ConditionRule, CompareOperator } from '../types';
 import { Settings, Plus, Trash2, Sliders, Type, Calendar, Hash, CheckSquare, List, AlertCircle, ExternalLink, ChevronDown, Edit, Eye, FileText, Calculator, GitBranch } from 'lucide-react';
 import { Modal } from './Modal';
+import { ConfirmDialog } from './ConfirmDialog';
+import { toast } from 'sonner';
 
 const ENTITY_TYPES: { code: EntityType, label: string }[] = [
     { code: 'SALES_CONTRACT', label: '销售合同 (Sales Contract)' },
@@ -187,6 +189,7 @@ export const CustomFieldManager: React.FC = () => {
     
     // State for Editing
     const [editingFieldId, setEditingFieldId] = useState<number | null>(null);
+    const [confirmDeleteFieldId, setConfirmDeleteFieldId] = useState<number | null>(null);
     
     const [newField, setNewField] = useState<Partial<CustomFieldDefinition>>({
         entity_type: 'SALES_CONTRACT',
@@ -286,7 +289,7 @@ export const CustomFieldManager: React.FC = () => {
         
         // Validation
         if (newField.field_type === 'SELECT' && !newField.options_code) {
-            alert("请选择关联的数据字典类型");
+            toast.error('请选择关联的数据字典类型');
             return;
         }
 
@@ -356,35 +359,39 @@ export const CustomFieldManager: React.FC = () => {
             }
             setIsModalOpen(false);
         } catch (err) {
-            alert("操作失败，请重试");
+            toast.error('操作失败，请重试');
         }
     };
 
     const handleDelete = async (id: number) => {
-        if(window.confirm("确定删除该字段吗？该操作不可恢复，已录入的数据将不再显示。")) {
-            await api.deleteCustomField(id);
-            loadFields();
-        }
+        setConfirmDeleteFieldId(id);
+    };
+
+    const confirmDeleteField = async () => {
+        if (confirmDeleteFieldId === null) return;
+        await api.deleteCustomField(confirmDeleteFieldId);
+        loadFields();
     };
 
     return (
-        <div className="h-full flex flex-col bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="h-full flex flex-col ew-card overflow-hidden">
             {/* Header / Toolbar */}
-            <div className="p-6 border-b border-slate-200 bg-slate-50">
+            <div className="p-6 border-b" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div>
-                        <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-                            <Sliders size={24} className="text-blue-600"/>
+                        <div className="ew-kicker">field configuration</div>
+                        <h2 className="ew-page-title flex items-center gap-2">
+                            <Sliders size={24} style={{ color: 'var(--ew-secondary)' }}/>
                             业务字段配置
                         </h2>
-                        <p className="text-sm text-slate-500 mt-1">选择业务单据对象，为其扩展自定义属性。</p>
+                        <p className="ew-page-subtitle mt-1">选择业务单据对象，为其扩展自定义属性。</p>
                     </div>
 
-                    <div className="flex items-center gap-4 bg-white p-1.5 rounded-lg border border-slate-200 shadow-sm">
-                        <span className="text-sm font-medium text-slate-500 pl-3">配置对象:</span>
+                    <div className="flex items-center gap-4 rounded-[1rem] border p-1.5" style={{ background: 'var(--ew-surface)', borderColor: 'var(--ew-outline-soft)' }}>
+                        <span className="text-sm font-medium pl-3" style={{ color: 'var(--ew-text-muted)' }}>配置对象:</span>
                         <div className="relative">
-                            <select 
-                                className="appearance-none bg-blue-50 border border-blue-200 text-blue-700 font-bold text-sm rounded-md py-2 pl-3 pr-10 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer hover:bg-blue-100 transition-colors min-w-[200px]"
+                            <select
+                                className="ew-input min-w-[200px] appearance-none pr-10 font-semibold"
                                 value={activeEntity}
                                 onChange={(e) => setActiveEntity(e.target.value as EntityType)}
                             >
@@ -392,13 +399,13 @@ export const CustomFieldManager: React.FC = () => {
                                     <option key={type.code} value={type.code}>{type.label}</option>
                                 ))}
                             </select>
-                            <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 text-blue-500 pointer-events-none" size={16} />
+                            <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--ew-text-muted)' }} size={16} />
                         </div>
                     </div>
 
-                    <button 
+                    <button
                         onClick={handleOpenCreate}
-                        className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700 shadow-sm font-medium transition-all"
+                        className="ew-btn-primary"
                     >
                         <Plus size={18} />
                         添加字段
@@ -408,8 +415,8 @@ export const CustomFieldManager: React.FC = () => {
 
             {/* Field List Table */}
             <div className="flex-1 overflow-auto">
-                <table className="w-full text-sm text-left">
-                    <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+                <table className="ew-table w-full text-sm text-left">
+                    <thead>
                         <tr>
                             <th className="px-6 py-4">字段名称 (Label)</th>
                             <th className="px-6 py-4">数据库标识 (Key)</th>
@@ -421,20 +428,20 @@ export const CustomFieldManager: React.FC = () => {
                             <th className="px-6 py-4 text-right">操作</th>
                         </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody>
                         {isLoading ? (
-                            <tr><td colSpan={8} className="text-center py-12 text-slate-400">加载配置中...</td></tr>
+                            <tr><td colSpan={8} className="text-center py-12 text-[var(--ew-text-muted)]">加载配置中...</td></tr>
                         ) : fields.length === 0 ? (
-                            <tr><td colSpan={8} className="text-center py-12 text-slate-400">暂无自定义字段，请点击右上角添加。</td></tr>
+                            <tr><td colSpan={8} className="text-center py-12 text-[var(--ew-text-muted)]">暂无自定义字段，请点击右上角添加。</td></tr>
                         ) : (
                             fields.map(field => {
                                 const linkedEnum = enumTypes.find(e => e.code === field.options_code);
                                 return (
-                                    <tr key={field.id} className="hover:bg-slate-50 group">
-                                        <td className="px-6 py-4 font-medium text-slate-900">{field.label}</td>
-                                        <td className="px-6 py-4 font-mono text-slate-600">{field.key}</td>
+                                    <tr key={field.id}>
+                                        <td className="px-6 py-4 font-medium text-[var(--ew-text-primary)]">{field.label}</td>
+                                        <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{field.key}</td>
                                         <td className="px-6 py-4">
-                                            <span className="inline-flex items-center gap-2 bg-slate-100 px-2.5 py-1 rounded text-xs font-medium text-slate-700 border border-slate-200">
+                                                <span className="ew-pill ew-pill-neutral">
                                                 {(() => {
                                                     const TypeIcon = FIELD_TYPES.find(t => t.code === field.field_type)?.icon || Type;
                                                     return <TypeIcon size={12} />;
@@ -442,48 +449,48 @@ export const CustomFieldManager: React.FC = () => {
                                                 {FIELD_TYPES.find(t => t.code === field.field_type)?.label || field.field_type}
                                             </span>
                                         </td>
-                                        <td className="px-6 py-4 text-slate-500 font-mono text-xs">
+                                        <td className="px-6 py-4 text-[var(--ew-text-muted)] font-mono text-xs">
                                             {field.field_type === 'SELECT' ? (
                                                 linkedEnum ? (
-                                                    <span className="text-blue-600 font-medium bg-blue-50 px-2 py-0.5 rounded border border-blue-100 flex items-center gap-1 w-fit">
+                                                    <span className="ew-pill ew-pill-info flex items-center gap-1 w-fit">
                                                         <List size={10} /> {linkedEnum.name}
                                                     </span>
-                                                ) : <span className="text-red-400 flex items-center gap-1"><AlertCircle size={10}/> 无效引用 ({field.options_code})</span>
+                                                ) : <span style={{ color: 'var(--ew-error)' }} className="flex items-center gap-1"><AlertCircle size={10}/> 无效引用 ({field.options_code})</span>
                                             ) : '-'}
                                         </td>
                                         <td className="px-6 py-4 text-center">
-                                            {field.required ? <span className="text-red-500 font-bold bg-red-50 px-2 py-0.5 rounded text-xs">必填</span> : <span className="text-slate-400">-</span>}
+                                            {field.required ? <span className="ew-pill ew-pill-danger">必填</span> : <span style={{ color: 'var(--ew-text-muted)' }}>-</span>}
                                         </td>
                                         <td className="px-6 py-4 text-center">
                                             {field.show_in_list ? (
-                                                <span className="text-green-600 font-medium bg-green-50 px-2 py-0.5 rounded text-xs border border-green-100">
+                                                <span className="ew-pill ew-pill-success">
                                                     显示 {field.display_order !== undefined && field.display_order > 0 ? `(#${field.display_order})` : ''}
                                                 </span>
-                                            ) : <span className="text-slate-400">-</span>}
+                                            ) : <span style={{ color: 'var(--ew-text-muted)' }}>-</span>}
                                         </td>
                                         <td className="px-6 py-4 text-center">
                                             <div className="flex items-center justify-center gap-1">
                                                 {field.sortable && (
-                                                    <span className="text-purple-600 bg-purple-50 px-1.5 py-0.5 rounded text-xs border border-purple-100" title="可排序">排序</span>
+                                                    <span className="text-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] px-1.5 py-0.5 rounded text-xs border border-[var(--ew-outline-soft)]" title="可排序">排序</span>
                                                 )}
                                                 {field.filterable && (
-                                                    <span className="text-orange-600 bg-orange-50 px-1.5 py-0.5 rounded text-xs border border-orange-100" title="可筛选">筛选</span>
+                                                    <span className="text-[var(--ew-tertiary)] bg-[var(--ew-tertiary-tint)] px-1.5 py-0.5 rounded text-xs border border-[var(--ew-outline-soft)]" title="可筛选">筛选</span>
                                                 )}
-                                                {!field.sortable && !field.filterable && <span className="text-slate-400">-</span>}
+                                                {!field.sortable && !field.filterable && <span className="text-[var(--ew-text-muted)]">-</span>}
                                             </div>
                                         </td>
                                         <td className="px-6 py-4 text-right">
                                             <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                                                 <button 
                                                     onClick={() => handleOpenEdit(field)}
-                                                    className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                                                    className="p-1.5 text-[var(--ew-text-muted)] hover:text-[var(--ew-secondary)] hover:bg-[var(--ew-secondary-tint)] rounded transition-colors"
                                                     title="编辑属性"
                                                 >
                                                     <Edit size={16} />
                                                 </button>
                                                 <button 
                                                     onClick={() => handleDelete(field.id)}
-                                                    className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                                                    className="p-1.5 text-[var(--ew-text-muted)] hover:text-[var(--ew-error)] hover:bg-[var(--ew-error-tint)] rounded transition-colors"
                                                     title="删除字段"
                                                 >
                                                     <Trash2 size={16} />
@@ -504,9 +511,9 @@ export const CustomFieldManager: React.FC = () => {
                     
                     {/* Entity Type - Locked if editing */}
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-1">所属业务对象</label>
+                        <label className="ew-label">所属业务对象</label>
                         <select 
-                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 disabled:text-slate-500"
+                            className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface-low)] disabled:text-[var(--ew-text-muted)]"
                             value={newField.entity_type}
                             onChange={(e) => setNewField({...newField, entity_type: e.target.value as EntityType})}
                             disabled={!!editingFieldId}
@@ -518,11 +525,11 @@ export const CustomFieldManager: React.FC = () => {
                     </div>
 
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-1">字段名称 (显示名)</label>
+                        <label className="ew-label">字段名称 (显示名)</label>
                         <input 
                             required
                             type="text" 
-                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900"
+                            className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)]"
                             placeholder="例如：验收风险等级"
                             value={newField.label}
                             onChange={e => setNewField({...newField, label: e.target.value})}
@@ -531,22 +538,22 @@ export const CustomFieldManager: React.FC = () => {
                     
                     {/* Key - Locked if editing to prevent data loss */}
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-1">字段标识 (Key)</label>
+                        <label className="ew-label">字段标识 (Key)</label>
                         <input 
                             required
                             type="text" 
-                            className={`w-full px-3 py-2 border border-slate-300 rounded-lg outline-none font-mono focus:ring-2 focus:ring-blue-500 ${editingFieldId ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white text-slate-900'}`}
+                            className={`w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none font-mono focus:ring-2 focus:ring-[var(--ew-secondary)] ${editingFieldId ? 'bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed' : 'bg-[var(--ew-surface)] text-[var(--ew-text-primary)]'}`}
                             placeholder="例如：risk_level"
                             value={newField.key}
                             onChange={e => setNewField({...newField, key: e.target.value})}
                             disabled={!!editingFieldId}
                         />
                         {editingFieldId ? (
-                            <p className="text-xs text-slate-400 mt-1 flex items-center gap-1">
+                            <p className="text-xs text-[var(--ew-text-muted)] mt-1 flex items-center gap-1">
                                 <AlertCircle size={12}/> 为了保证历史数据一致性，字段创建后Key不可修改。
                             </p>
                         ) : (
-                            <p className="text-xs text-slate-400 mt-1 flex items-center gap-1">
+                            <p className="text-xs text-[var(--ew-text-muted)] mt-1 flex items-center gap-1">
                                 <AlertCircle size={12}/> 系统内部使用的唯一标识，建议使用小写英文 (如 purchase_date)。
                             </p>
                         )}
@@ -554,7 +561,7 @@ export const CustomFieldManager: React.FC = () => {
 
                     {/* Field Type - Locked if editing to prevent data format issues */}
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-2">录入数据类型</label>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2">录入数据类型</label>
                         <div className={`grid grid-cols-2 gap-3 ${editingFieldId ? 'opacity-60 pointer-events-none' : ''}`}>
                             {FIELD_TYPES.map(t => {
                                 const Icon = t.icon;
@@ -562,7 +569,7 @@ export const CustomFieldManager: React.FC = () => {
                                 return (
                                     <label key={t.code} className={`
                                         flex items-center gap-3 p-3 border rounded-lg cursor-pointer transition-all
-                                        ${isSelected ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500' : 'border-slate-200 hover:bg-slate-50'}
+                                        ${isSelected ? 'border-[var(--ew-outline-soft)] bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] ring-1 ring-[var(--ew-secondary)]' : 'border-[var(--ew-outline-soft)] hover:bg-[var(--ew-surface-low)]'}
                                     `}>
                                         <input 
                                             type="radio" name="ftype" className="hidden" 
@@ -576,7 +583,7 @@ export const CustomFieldManager: React.FC = () => {
                                             }}
                                             disabled={!!editingFieldId}
                                         />
-                                        <div className={`p-2 rounded-full ${isSelected ? 'bg-white' : 'bg-slate-100'}`}>
+                                        <div className={`p-2 rounded-full ${isSelected ? 'bg-[var(--ew-surface)]' : 'bg-[var(--ew-surface-container)]'}`}>
                                             <Icon size={16} />
                                         </div>
                                         <span className="text-sm font-medium">{t.label}</span>
@@ -585,20 +592,20 @@ export const CustomFieldManager: React.FC = () => {
                             })}
                         </div>
                          {editingFieldId && (
-                            <p className="text-xs text-slate-400 mt-1">数据类型不可变更，如需更改请删除后重建。</p>
+                            <p className="text-xs text-[var(--ew-text-muted)] mt-1">数据类型不可变更，如需更改请删除后重建。</p>
                         )}
                     </div>
 
                     {/* DYNAMIC ENUM SELECTOR - Always editable if type is SELECT */}
                     {newField.field_type === 'SELECT' && (
-                        <div className="animate-in fade-in slide-in-from-top-2 duration-200 bg-slate-50 p-4 rounded-lg border border-slate-200">
-                            <label className="block text-sm font-medium text-slate-700 mb-1">选择关联的数据字典</label>
+                        <div className="animate-in fade-in slide-in-from-top-2 duration-200 bg-[var(--ew-surface-low)] p-4 rounded-lg border border-[var(--ew-outline-soft)]">
+                            <label className="ew-label">选择关联的数据字典</label>
                             <div className="flex gap-2">
                                 <div className="relative flex-1">
-                                    <List className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                                    <List className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" size={16} />
                                     <select 
                                         required
-                                        className="w-full pl-10 pr-4 py-2 border border-blue-300 bg-white rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-slate-700"
+                                        className="w-full pl-10 pr-4 py-2 border border-[var(--ew-outline-soft)] bg-[var(--ew-surface)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] text-[var(--ew-text-secondary)]"
                                         value={newField.options_code}
                                         onChange={e => setNewField({...newField, options_code: e.target.value})}
                                     >
@@ -612,35 +619,35 @@ export const CustomFieldManager: React.FC = () => {
                                 </div>
                                 <button 
                                     type="button"
-                                    className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-500 hover:text-blue-600 hover:border-blue-400"
+                                    className="px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-[var(--ew-text-muted)] hover:text-[var(--ew-secondary)] hover:border-[var(--ew-outline-soft)]"
                                     title="管理数据字典"
-                                    onClick={() => alert("请前往'数据字典'模块添加新的枚举类型")}
+                                    onClick={() => toast.info('请前往“通用枚举字典”模块添加新的枚举类型')}
                                 >
                                     <ExternalLink size={18} />
                                 </button>
                             </div>
-                            <p className="text-xs text-slate-500 mt-2">
+                            <p className="text-xs text-[var(--ew-text-muted)] mt-2">
                                 提示: 修改关联字典可能会导致旧数据在前端显示不一致。
                             </p>
                         </div>
                     )}
 
-                    <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                    <div className="flex items-center gap-2 pt-2 border-t border-[var(--ew-outline-soft)]">
                         <input 
-                            type="checkbox" id="req" className="w-4 h-4 text-blue-600 rounded cursor-pointer"
+                            type="checkbox" id="req" className="w-4 h-4 text-[var(--ew-secondary)] rounded cursor-pointer"
                             checked={newField.required}
                             onChange={e => setNewField({...newField, required: e.target.checked})}
                         />
-                        <label htmlFor="req" className="text-sm text-slate-700 select-none cursor-pointer">将此字段设为必填项</label>
+                        <label htmlFor="req" className="text-sm text-[var(--ew-text-secondary)] select-none cursor-pointer">将此字段设为必填项</label>
                     </div>
 
                     {/* 展示位置配置 - Requirements: 1.1 */}
-                    <div className="mt-4 pt-4 border-t border-slate-200">
-                        <h4 className="text-sm font-medium text-slate-700 mb-3 flex items-center gap-2">
-                            <Eye size={14} className="text-slate-500" />
+                    <div className="mt-4 pt-4 border-t border-[var(--ew-outline-soft)]">
+                        <h4 className="text-sm font-medium text-[var(--ew-text-secondary)] mb-3 flex items-center gap-2">
+                            <Eye size={14} className="text-[var(--ew-text-muted)]" />
                             展示位置配置
                         </h4>
-                        <p className="text-xs text-slate-500 mb-3">
+                        <p className="text-xs text-[var(--ew-text-muted)] mb-3">
                             选择此字段在哪些位置显示（可多选）
                         </p>
                         <div className="grid grid-cols-2 gap-2">
@@ -651,12 +658,12 @@ export const CustomFieldManager: React.FC = () => {
                                         key={loc.code}
                                         className={`
                                             flex items-start gap-2 p-3 border rounded-lg cursor-pointer transition-all
-                                            ${isChecked ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:bg-slate-50'}
+                                            ${isChecked ? 'border-[var(--ew-outline-soft)] bg-[var(--ew-secondary-tint)]' : 'border-[var(--ew-outline-soft)] hover:bg-[var(--ew-surface-low)]'}
                                         `}
                                     >
                                         <input 
                                             type="checkbox"
-                                            className="w-4 h-4 text-blue-600 rounded cursor-pointer mt-0.5"
+                                            className="w-4 h-4 text-[var(--ew-secondary)] rounded cursor-pointer mt-0.5"
                                             checked={isChecked}
                                             onChange={e => {
                                                 const currentLocations = newField.display_locations || [];
@@ -676,17 +683,17 @@ export const CustomFieldManager: React.FC = () => {
                                             }}
                                         />
                                         <div>
-                                            <span className={`text-sm font-medium ${isChecked ? 'text-blue-700' : 'text-slate-700'}`}>
+                                            <span className={`text-sm font-medium ${isChecked ? 'text-[var(--ew-secondary)]' : 'text-[var(--ew-text-secondary)]'}`}>
                                                 {loc.label}
                                             </span>
-                                            <p className="text-xs text-slate-500 mt-0.5">{loc.description}</p>
+                                            <p className="text-xs text-[var(--ew-text-muted)] mt-0.5">{loc.description}</p>
                                         </div>
                                     </label>
                                 );
                             })}
                         </div>
                         {(newField.display_locations || []).length === 0 && (
-                            <p className="text-xs text-amber-600 mt-2 bg-amber-50 p-2 rounded border border-amber-100">
+                            <p className="text-xs text-[var(--ew-tertiary)] mt-2 bg-[var(--ew-tertiary-tint)] p-2 rounded border border-[var(--ew-outline-soft)]">
                                 提示：未选择任何展示位置，此字段将不会在任何界面显示
                             </p>
                         )}
@@ -695,34 +702,34 @@ export const CustomFieldManager: React.FC = () => {
                     {/* 动态列增强配置 - Requirements: 1.1, 3.1, 4.1, 6.1 */}
                     {/* 列表显示相关配置 - 仅在选择了列表页展示位置时显示 */}
                     {(newField.display_locations || []).includes('LIST') && (
-                    <div className="mt-4 pt-4 border-t border-slate-200">
-                        <h4 className="text-sm font-medium text-slate-700 mb-3 flex items-center gap-2">
-                            <Settings size={14} className="text-slate-500" />
+                    <div className="mt-4 pt-4 border-t border-[var(--ew-outline-soft)]">
+                        <h4 className="text-sm font-medium text-[var(--ew-text-secondary)] mb-3 flex items-center gap-2">
+                            <Settings size={14} className="text-[var(--ew-text-muted)]" />
                             列表显示配置
                         </h4>
                         
-                        <div className="animate-in fade-in slide-in-from-top-2 duration-200 bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-4">
+                        <div className="animate-in fade-in slide-in-from-top-2 duration-200 bg-[var(--ew-surface-low)] p-4 rounded-lg border border-[var(--ew-outline-soft)] space-y-4">
                             {/* 显示顺序 */}
                             <div className="grid grid-cols-2 gap-4">
                                 <div>
-                                    <label className="block text-xs font-medium text-slate-600 mb-1">显示顺序</label>
+                                    <label className="block text-xs font-medium text-[var(--ew-text-secondary)] mb-1">显示顺序</label>
                                     <input 
                                         type="number"
                                         min="0"
-                                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900 text-sm"
+                                        className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)] text-sm"
                                         placeholder="0"
                                         value={newField.display_order ?? 0}
                                         onChange={e => setNewField({...newField, display_order: parseInt(e.target.value) || 0})}
                                     />
-                                    <p className="text-xs text-slate-400 mt-1">数字越小越靠前</p>
+                                    <p className="text-xs text-[var(--ew-text-muted)] mt-1">数字越小越靠前</p>
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-medium text-slate-600 mb-1">列宽 (px)</label>
+                                    <label className="block text-xs font-medium text-[var(--ew-text-secondary)] mb-1">列宽 (px)</label>
                                     <input 
                                         type="number"
                                         min="50"
                                         max="500"
-                                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900 text-sm"
+                                        className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)] text-sm"
                                         placeholder="自动"
                                         value={newField.column_width ?? ''}
                                         onChange={e => {
@@ -730,7 +737,7 @@ export const CustomFieldManager: React.FC = () => {
                                             setNewField({...newField, column_width: val});
                                         }}
                                     />
-                                    <p className="text-xs text-slate-400 mt-1">留空使用默认宽度</p>
+                                    <p className="text-xs text-[var(--ew-text-muted)] mt-1">留空使用默认宽度</p>
                                 </div>
                             </div>
 
@@ -740,11 +747,11 @@ export const CustomFieldManager: React.FC = () => {
                                     <input 
                                         type="checkbox" 
                                         id="sortable" 
-                                        className="w-4 h-4 text-purple-600 rounded cursor-pointer"
+                                        className="w-4 h-4 text-[var(--ew-secondary)] rounded cursor-pointer"
                                         checked={newField.sortable ?? false}
                                         onChange={e => setNewField({...newField, sortable: e.target.checked})}
                                     />
-                                    <label htmlFor="sortable" className="text-sm text-slate-700 select-none cursor-pointer">
+                                    <label htmlFor="sortable" className="text-sm text-[var(--ew-text-secondary)] select-none cursor-pointer">
                                         可排序
                                     </label>
                                 </div>
@@ -752,11 +759,11 @@ export const CustomFieldManager: React.FC = () => {
                                     <input 
                                         type="checkbox" 
                                         id="filterable" 
-                                        className="w-4 h-4 text-orange-600 rounded cursor-pointer"
+                                        className="w-4 h-4 text-[var(--ew-tertiary)] rounded cursor-pointer"
                                         checked={newField.filterable ?? false}
                                         onChange={e => setNewField({...newField, filterable: e.target.checked})}
                                     />
-                                    <label htmlFor="filterable" className="text-sm text-slate-700 select-none cursor-pointer">
+                                    <label htmlFor="filterable" className="text-sm text-[var(--ew-text-secondary)] select-none cursor-pointer">
                                         可筛选
                                     </label>
                                 </div>
@@ -766,12 +773,12 @@ export const CustomFieldManager: React.FC = () => {
                     )}
 
                     {/* 取值方式配置 - Requirements: 3.1 */}
-                    <div className="mt-4 pt-4 border-t border-slate-200">
-                        <h4 className="text-sm font-medium text-slate-700 mb-3 flex items-center gap-2">
-                            <Calculator size={14} className="text-slate-500" />
+                    <div className="mt-4 pt-4 border-t border-[var(--ew-outline-soft)]">
+                        <h4 className="text-sm font-medium text-[var(--ew-text-secondary)] mb-3 flex items-center gap-2">
+                            <Calculator size={14} className="text-[var(--ew-text-muted)]" />
                             取值方式配置
                         </h4>
-                        <p className="text-xs text-slate-500 mb-3">
+                        <p className="text-xs text-[var(--ew-text-muted)] mb-3">
                             选择此字段值的来源方式
                         </p>
                         <div className="grid grid-cols-3 gap-3">
@@ -783,7 +790,7 @@ export const CustomFieldManager: React.FC = () => {
                                         key={vs.code}
                                         className={`
                                             flex flex-col items-center gap-2 p-3 border rounded-lg cursor-pointer transition-all text-center
-                                            ${isSelected ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500' : 'border-slate-200 hover:bg-slate-50'}
+                                            ${isSelected ? 'border-[var(--ew-outline-soft)] bg-[var(--ew-secondary-tint)] ring-1 ring-[var(--ew-secondary)]' : 'border-[var(--ew-outline-soft)] hover:bg-[var(--ew-surface-low)]'}
                                         `}
                                     >
                                         <input 
@@ -799,13 +806,13 @@ export const CustomFieldManager: React.FC = () => {
                                                 formula: vs.code === 'FORMULA' ? (newField.formula || '') : ''
                                             })}
                                         />
-                                        <div className={`p-2 rounded-full ${isSelected ? 'bg-white' : 'bg-slate-100'}`}>
-                                            <Icon size={18} className={isSelected ? 'text-blue-600' : 'text-slate-500'} />
+                                        <div className={`p-2 rounded-full ${isSelected ? 'bg-[var(--ew-surface)]' : 'bg-[var(--ew-surface-container)]'}`}>
+                                            <Icon size={18} className={isSelected ? 'text-[var(--ew-secondary)]' : 'text-[var(--ew-text-muted)]'} />
                                         </div>
-                                        <span className={`text-sm font-medium ${isSelected ? 'text-blue-700' : 'text-slate-700'}`}>
+                                        <span className={`text-sm font-medium ${isSelected ? 'text-[var(--ew-secondary)]' : 'text-[var(--ew-text-secondary)]'}`}>
                                             {vs.label}
                                         </span>
-                                        <p className="text-xs text-slate-500">{vs.description}</p>
+                                        <p className="text-xs text-[var(--ew-text-muted)]">{vs.description}</p>
                                     </label>
                                 );
                             })}
@@ -814,10 +821,10 @@ export const CustomFieldManager: React.FC = () => {
                         {/* 默认值配置 - 仅手动输入时显示 */}
                         {newField.value_source === 'INPUT' && (
                             <div className="mt-4 animate-in fade-in slide-in-from-top-2 duration-200">
-                                <label className="block text-xs font-medium text-slate-600 mb-1">默认值</label>
+                                <label className="block text-xs font-medium text-[var(--ew-text-secondary)] mb-1">默认值</label>
                                 <input 
                                     type="text"
-                                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900 text-sm"
+                                    className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)] text-sm"
                                     placeholder="留空则无默认值"
                                     value={newField.default_value ?? ''}
                                     onChange={e => setNewField({...newField, default_value: e.target.value || undefined})}
@@ -827,12 +834,12 @@ export const CustomFieldManager: React.FC = () => {
 
                         {/* 条件规则配置面板 - Requirements: 4.1, 4.2, 4.3 */}
                         {newField.value_source === 'CONDITION' && (
-                            <div className="mt-4 animate-in fade-in slide-in-from-top-2 duration-200 bg-slate-50 p-4 rounded-lg border border-slate-200">
+                            <div className="mt-4 animate-in fade-in slide-in-from-top-2 duration-200 bg-[var(--ew-surface-low)] p-4 rounded-lg border border-[var(--ew-outline-soft)]">
                                 <div className="flex items-center justify-between mb-3">
-                                    <label className="text-xs font-medium text-slate-600">条件规则</label>
+                                    <label className="text-xs font-medium text-[var(--ew-text-secondary)]">条件规则</label>
                                     <button
                                         type="button"
-                                        className="flex items-center gap-1 px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                                        className="flex items-center gap-1 px-2 py-1 text-xs text-[var(--ew-secondary)] hover:bg-[var(--ew-secondary-tint)] rounded transition-colors"
                                         onClick={() => {
                                             const newRule: ConditionRule = {
                                                 condition_field: '',
@@ -852,7 +859,7 @@ export const CustomFieldManager: React.FC = () => {
                                 </div>
                                 
                                 {(newField.condition_rules || []).length === 0 ? (
-                                    <p className="text-xs text-slate-400 text-center py-4">
+                                    <p className="text-xs text-[var(--ew-text-muted)] text-center py-4">
                                         暂无条件规则，点击"添加规则"开始配置
                                     </p>
                                 ) : (
@@ -863,12 +870,12 @@ export const CustomFieldManager: React.FC = () => {
                                             const customFields = fields.filter(f => f.key !== newField.key);
                                             
                                             return (
-                                                <div key={index} className="bg-white p-3 rounded-lg border border-slate-200 space-y-2">
+                                                <div key={index} className="bg-[var(--ew-surface)] p-3 rounded-lg border border-[var(--ew-outline-soft)] space-y-2">
                                                     <div className="flex items-center justify-between">
-                                                        <span className="text-xs font-medium text-slate-500">规则 {index + 1}</span>
+                                                        <span className="text-xs font-medium text-[var(--ew-text-muted)]">规则 {index + 1}</span>
                                                         <button
                                                             type="button"
-                                                            className="p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded transition-colors"
+                                                            className="p-1 text-[var(--ew-text-muted)] hover:text-[var(--ew-error)] hover:bg-[var(--ew-error-tint)] rounded transition-colors"
                                                             onClick={() => {
                                                                 const newRules = [...(newField.condition_rules || [])];
                                                                 newRules.splice(index, 1);
@@ -882,7 +889,7 @@ export const CustomFieldManager: React.FC = () => {
                                                     <div className="grid grid-cols-4 gap-2">
                                                         {/* 条件字段 */}
                                                         <select
-                                                            className="px-2 py-1.5 border border-slate-300 rounded text-xs outline-none focus:ring-1 focus:ring-blue-500"
+                                                            className="px-2 py-1.5 border border-[var(--ew-outline-soft)] rounded text-xs outline-none focus:ring-1 focus:ring-[var(--ew-secondary)]"
                                                             value={rule.condition_field}
                                                             onChange={e => {
                                                                 const newRules = [...(newField.condition_rules || [])];
@@ -909,7 +916,7 @@ export const CustomFieldManager: React.FC = () => {
                                                         
                                                         {/* 运算符 */}
                                                         <select
-                                                            className="px-2 py-1.5 border border-slate-300 rounded text-xs outline-none focus:ring-1 focus:ring-blue-500"
+                                                            className="px-2 py-1.5 border border-[var(--ew-outline-soft)] rounded text-xs outline-none focus:ring-1 focus:ring-[var(--ew-secondary)]"
                                                             value={rule.operator}
                                                             onChange={e => {
                                                                 const newRules = [...(newField.condition_rules || [])];
@@ -925,7 +932,7 @@ export const CustomFieldManager: React.FC = () => {
                                                         {/* 条件值 */}
                                                         <input
                                                             type="text"
-                                                            className="px-2 py-1.5 border border-slate-300 rounded text-xs outline-none focus:ring-1 focus:ring-blue-500"
+                                                            className="px-2 py-1.5 border border-[var(--ew-outline-soft)] rounded text-xs outline-none focus:ring-1 focus:ring-[var(--ew-secondary)]"
                                                             placeholder="条件值"
                                                             value={rule.condition_value}
                                                             onChange={e => {
@@ -938,7 +945,7 @@ export const CustomFieldManager: React.FC = () => {
                                                         {/* 结果值 */}
                                                         <input
                                                             type="text"
-                                                            className="px-2 py-1.5 border border-slate-300 rounded text-xs outline-none focus:ring-1 focus:ring-blue-500"
+                                                            className="px-2 py-1.5 border border-[var(--ew-outline-soft)] rounded text-xs outline-none focus:ring-1 focus:ring-[var(--ew-secondary)]"
                                                             placeholder="结果值"
                                                             value={rule.result_value}
                                                             onChange={e => {
@@ -955,11 +962,11 @@ export const CustomFieldManager: React.FC = () => {
                                 )}
                                 
                                 {/* 默认值 */}
-                                <div className="mt-3 pt-3 border-t border-slate-200">
-                                    <label className="block text-xs font-medium text-slate-600 mb-1">默认值（所有规则都不匹配时）</label>
+                                <div className="mt-3 pt-3 border-t border-[var(--ew-outline-soft)]">
+                                    <label className="block text-xs font-medium text-[var(--ew-text-secondary)] mb-1">默认值（所有规则都不匹配时）</label>
                                     <input 
                                         type="text"
-                                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900 text-sm"
+                                        className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)] text-sm"
                                         placeholder="留空则显示为空"
                                         value={newField.default_value ?? ''}
                                         onChange={e => setNewField({...newField, default_value: e.target.value || undefined})}
@@ -970,22 +977,22 @@ export const CustomFieldManager: React.FC = () => {
 
                         {/* 公式配置面板 - Requirements: 5.1 */}
                         {newField.value_source === 'FORMULA' && (
-                            <div className="mt-4 animate-in fade-in slide-in-from-top-2 duration-200 bg-slate-50 p-4 rounded-lg border border-slate-200">
-                                <label className="block text-xs font-medium text-slate-600 mb-1">计算公式</label>
+                            <div className="mt-4 animate-in fade-in slide-in-from-top-2 duration-200 bg-[var(--ew-surface-low)] p-4 rounded-lg border border-[var(--ew-outline-soft)]">
+                                <label className="block text-xs font-medium text-[var(--ew-text-secondary)] mb-1">计算公式</label>
                                 <input 
                                     type="text"
-                                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900 text-sm font-mono"
+                                    className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)] text-sm font-mono"
                                     placeholder="例如：total_amount - paid_amount"
                                     value={newField.formula ?? ''}
                                     onChange={e => setNewField({...newField, formula: e.target.value})}
                                 />
-                                <p className="text-xs text-slate-500 mt-2">
+                                <p className="text-xs text-[var(--ew-text-muted)] mt-2">
                                     支持运算符：+ - * / 和括号 ( )
                                 </p>
                                 
                                 {/* 可用字段列表 */}
-                                <div className="mt-3 pt-3 border-t border-slate-200">
-                                    <label className="block text-xs font-medium text-slate-600 mb-2">可用字段参考</label>
+                                <div className="mt-3 pt-3 border-t border-[var(--ew-outline-soft)]">
+                                    <label className="block text-xs font-medium text-[var(--ew-text-secondary)] mb-2">可用字段参考</label>
                                     <div className="max-h-32 overflow-y-auto">
                                         {(() => {
                                             const entityType = newField.entity_type || activeEntity;
@@ -999,13 +1006,13 @@ export const CustomFieldManager: React.FC = () => {
                                                 <div className="space-y-2">
                                                     {numericBaseFields.length > 0 && (
                                                         <div>
-                                                            <span className="text-xs text-slate-400">基础字段：</span>
+                                                            <span className="text-xs text-[var(--ew-text-muted)]">基础字段：</span>
                                                             <div className="flex flex-wrap gap-1 mt-1">
                                                                 {numericBaseFields.map(f => (
                                                                     <button
                                                                         key={f.key}
                                                                         type="button"
-                                                                        className="px-2 py-0.5 text-xs bg-blue-50 text-blue-600 rounded border border-blue-100 hover:bg-blue-100 transition-colors font-mono"
+                                                                        className="px-2 py-0.5 text-xs bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] rounded border border-[var(--ew-outline-soft)] hover:bg-[var(--ew-secondary-tint)] transition-colors font-mono"
                                                                         onClick={() => {
                                                                             const currentFormula = newField.formula || '';
                                                                             setNewField({
@@ -1023,7 +1030,7 @@ export const CustomFieldManager: React.FC = () => {
                                                     )}
                                                     {numericCustomFields.length > 0 && (
                                                         <div>
-                                                            <span className="text-xs text-slate-400">自定义字段：</span>
+                                                            <span className="text-xs text-[var(--ew-text-muted)]">自定义字段：</span>
                                                             <div className="flex flex-wrap gap-1 mt-1">
                                                                 {numericCustomFields.map(f => (
                                                                     <button
@@ -1046,7 +1053,7 @@ export const CustomFieldManager: React.FC = () => {
                                                         </div>
                                                     )}
                                                     {numericBaseFields.length === 0 && numericCustomFields.length === 0 && (
-                                                        <p className="text-xs text-slate-400">暂无可用的数字类型字段</p>
+                                                        <p className="text-xs text-[var(--ew-text-muted)]">暂无可用的数字类型字段</p>
                                                     )}
                                                 </div>
                                             );
@@ -1058,19 +1065,19 @@ export const CustomFieldManager: React.FC = () => {
                     </div>
 
                     {/* 条件显示配置 - Requirements: 5.1 */}
-                    <div className="mt-4 pt-4 border-t border-slate-200">
-                        <h4 className="text-sm font-medium text-slate-700 mb-3 flex items-center gap-2">
-                            <AlertCircle size={14} className="text-slate-500" />
+                    <div className="mt-4 pt-4 border-t border-[var(--ew-outline-soft)]">
+                        <h4 className="text-sm font-medium text-[var(--ew-text-secondary)] mb-3 flex items-center gap-2">
+                            <AlertCircle size={14} className="text-[var(--ew-text-muted)]" />
                             条件显示配置
                         </h4>
-                        <p className="text-xs text-slate-500 mb-3">
+                        <p className="text-xs text-[var(--ew-text-muted)] mb-3">
                             配置此字段仅在特定条件下显示（例如：当"设备类型"等于"服务器"时才显示"机架位置"字段）
                         </p>
                         
                         <div className="grid grid-cols-2 gap-4">
                             {/* 条件字段选择器 */}
                             <div>
-                                <label className="block text-xs font-medium text-slate-600 mb-1">条件字段</label>
+                                <label className="block text-xs font-medium text-[var(--ew-text-secondary)] mb-1">条件字段</label>
                                 {(() => {
                                     const entityType = newField.entity_type || activeEntity;
                                     const baseFields = ENTITY_BASE_FIELDS[entityType] || [];
@@ -1078,7 +1085,7 @@ export const CustomFieldManager: React.FC = () => {
                                     
                                     return (
                                         <select 
-                                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900 text-sm"
+                                            className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)] text-sm"
                                             value={newField.condition_field ?? ''}
                                             onChange={e => setNewField({...newField, condition_field: e.target.value || undefined, condition_value: undefined})}
                                         >
@@ -1108,7 +1115,7 @@ export const CustomFieldManager: React.FC = () => {
                             
                             {/* 条件值输入 */}
                             <div>
-                                <label className="block text-xs font-medium text-slate-600 mb-1">条件值</label>
+                                <label className="block text-xs font-medium text-[var(--ew-text-secondary)] mb-1">条件值</label>
                                 {(() => {
                                     // 根据条件字段类型显示不同的输入控件
                                     // 先从自定义字段查找，再从基础字段查找
@@ -1123,7 +1130,7 @@ export const CustomFieldManager: React.FC = () => {
                                             <input 
                                                 type="text"
                                                 disabled
-                                                className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-slate-100 text-slate-400 text-sm cursor-not-allowed"
+                                                className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] text-sm cursor-not-allowed"
                                                 placeholder="请先选择条件字段"
                                             />
                                         );
@@ -1133,7 +1140,7 @@ export const CustomFieldManager: React.FC = () => {
                                         const linkedEnum = enumTypes.find(e => e.code === conditionFieldDef.options_code);
                                         return (
                                             <select 
-                                                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900 text-sm"
+                                                className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)] text-sm"
                                                 value={newField.condition_value ?? ''}
                                                 onChange={e => setNewField({...newField, condition_value: e.target.value || undefined})}
                                             >
@@ -1150,7 +1157,7 @@ export const CustomFieldManager: React.FC = () => {
                                     if (conditionFieldDef?.field_type === 'BOOLEAN') {
                                         return (
                                             <select 
-                                                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900 text-sm"
+                                                className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)] text-sm"
                                                 value={newField.condition_value ?? ''}
                                                 onChange={e => setNewField({...newField, condition_value: e.target.value || undefined})}
                                             >
@@ -1165,7 +1172,7 @@ export const CustomFieldManager: React.FC = () => {
                                     return (
                                         <input 
                                             type="text"
-                                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900 text-sm"
+                                            className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)] text-sm"
                                             placeholder="输入条件值"
                                             value={newField.condition_value ?? ''}
                                             onChange={e => setNewField({...newField, condition_value: e.target.value || undefined})}
@@ -1176,7 +1183,7 @@ export const CustomFieldManager: React.FC = () => {
                         </div>
                         
                         {newField.condition_field && (
-                            <p className="text-xs text-blue-600 mt-2 bg-blue-50 p-2 rounded border border-blue-100">
+                            <p className="text-xs text-[var(--ew-secondary)] mt-2 bg-[var(--ew-secondary-tint)] p-2 rounded border border-[var(--ew-outline-soft)]">
                                 {(() => {
                                     const entityType = newField.entity_type || activeEntity;
                                     const baseFields = ENTITY_BASE_FIELDS[entityType] || [];
@@ -1190,12 +1197,21 @@ export const CustomFieldManager: React.FC = () => {
                     </div>
                 </form>
                 <div className="mt-6 flex justify-end gap-3">
-                     <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg text-sm font-medium">取消</button>
-                     <button type="submit" form="fieldForm" className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 shadow-sm">
+                     <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-[var(--ew-text-secondary)] hover:bg-[var(--ew-surface-low)] rounded-lg text-sm font-medium">取消</button>
+                     <button type="submit" form="fieldForm" className="px-4 py-2 bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg text-sm font-medium hover:brightness-110 shadow-sm">
                          {editingFieldId ? '保存更改' : '确认添加'}
                      </button>
                 </div>
             </Modal>
+            <ConfirmDialog
+                isOpen={confirmDeleteFieldId !== null}
+                onClose={() => setConfirmDeleteFieldId(null)}
+                onConfirm={confirmDeleteField}
+                title="删除自定义字段"
+                message="确定删除该字段吗？该操作不可恢复，已录入的数据将不再显示。"
+                confirmText="确认删除"
+                isDestructive
+            />
         </div>
     );
 };

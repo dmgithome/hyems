@@ -42,19 +42,19 @@ export const RepairLogsModal: React.FC<RepairLogsModalProps> = ({ isOpen, onClos
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="维修工单操作记录">
       <div className="space-y-4">
-        <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 text-sm">
+        <div className="bg-[var(--ew-surface-low)] p-4 rounded-lg border border-[var(--ew-outline-soft)] text-sm">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-slate-700">
+            <div className="flex items-center gap-2 text-[var(--ew-text-secondary)]">
               <History size={16} />
               <span className="font-medium">{ticket.ticket_no}</span>
-              <span className="text-slate-400">·</span>
-              <span className="font-mono text-xs text-slate-500">SN: {ticket.device_sn || '-'}</span>
+              <span className="text-[var(--ew-text-muted)]">·</span>
+              <span className="font-mono text-xs text-[var(--ew-text-muted)]">SN: {ticket.device_sn || '-'}</span>
             </div>
             <button
               type="button"
               onClick={loadLogs}
               disabled={loading}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 text-slate-600 bg-white hover:bg-slate-50 disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-[var(--ew-outline-soft)] text-[var(--ew-text-secondary)] bg-[var(--ew-surface)] hover:bg-[var(--ew-surface-low)] disabled:opacity-50"
             >
               <RefreshCw size={14} />
               {loading ? '加载中...' : '刷新'}

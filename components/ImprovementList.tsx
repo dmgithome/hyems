@@ -1,10 +1,12 @@
 
 import React, { useEffect, useState } from 'react';
+import { Can } from './Can';
 import { api } from '../services/api';
 import { ImprovementSuggestion, ProductModel, Company, EnumItem, TerminalCustomer } from '../types';
 import { Lightbulb, Plus, MessageSquare } from 'lucide-react';
 import { Modal } from './Modal';
 import { getColorMap } from './colorUtils';
+import { toast } from 'sonner';
 
 export const ImprovementList: React.FC = () => {
     const [list, setList] = useState<ImprovementSuggestion[]>([]);
@@ -59,18 +61,20 @@ export const ImprovementList: React.FC = () => {
         e.preventDefault();
         try {
             if (!form.customer_id) {
-                alert('请选择客户');
+                toast.error('请选择客户');
                 return;
             }
             if (!form.terminal_customer_id) {
-                alert('请选择终端客户');
+                toast.error('请选择终端客户');
                 return;
             }
             await api.createImprovement(form);
             setIsModalOpen(false);
             setForm({ product_model_id: 0, customer_id: 0, terminal_customer_id: 0, reporter: '', defect_desc: '', suggestion: '' });
             loadData();
-        } catch (e) { alert("Error"); }
+        } catch (e) {
+            toast.error('提交失败');
+        }
     };
 
     useEffect(() => {
@@ -90,45 +94,48 @@ export const ImprovementList: React.FC = () => {
         <div className="space-y-6">
             <div className="flex justify-between items-center">
                 <div>
-                    <h1 className="text-2xl font-bold text-slate-900">产品优化建议</h1>
-                    <p className="text-slate-500">收集客户对产品型号的缺陷反馈与改进建议。</p>
+                    <div className="ew-kicker">improvement suggestions</div>
+                    <h1 className="ew-page-title">产品优化建议</h1>
+                    <p className="ew-page-subtitle">收集客户对产品型号的缺陷反馈与改进建议。</p>
                 </div>
-                <button onClick={() => setIsModalOpen(true)} className="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors shadow-sm">
-                    <Plus size={18} /> 新增建议
-                </button>
+                <Can perm="improvement.edit">
+                  <button onClick={() => setIsModalOpen(true)} className="ew-btn-primary">
+                      <Plus size={18} /> 新增建议
+                  </button>
+                </Can>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {list.length === 0 && !isLoading && <div className="col-span-3 text-center text-slate-400 py-10">暂无建议记录</div>}
+                {list.length === 0 && !isLoading && <div className="col-span-3 text-center text-[var(--ew-text-muted)] py-10">暂无建议记录</div>}
 	                {list.map(item => {
 	                    const status = improvementStatusMap[item.status_id] || improvementStatusMap['PENDING'];
 	                    let statusLabel = 'Pending';
-	                    let statusClasses = 'text-xs font-bold text-purple-600 bg-purple-50 px-2 py-1 rounded uppercase';
+	                    let statusClasses = 'text-xs font-bold text-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] px-2 py-1 rounded uppercase';
 	                    let statusStyle: React.CSSProperties | undefined;
 	                    if (status) {
-	                        const base = status.color || 'slate';
+	                        const base = status.color || 'neutral';
 	                        statusLabel = status.label;
 	                        const c = getColorMap(base);
 	                        statusClasses = 'text-xs font-bold border px-2 py-1 rounded';
 	                        statusStyle = { backgroundColor: c.bg50, color: c.text700, borderColor: c.border100 };
 	                    }
 	                    return (
-	                    <div key={item.id} className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow">
+	                    <div key={item.id} className="ew-card hover:-translate-y-[2px] transition-all duration-200">
 	                        <div className="flex justify-between items-start mb-3">
 	                            <span className={statusClasses} style={statusStyle}>{statusLabel}</span>
-	                            <span className="text-xs text-slate-400">{item.created_at}</span>
+	                            <span className="text-xs text-[var(--ew-text-muted)]">{item.created_at}</span>
 	                        </div>
-                        <h3 className="font-bold text-slate-800 mb-1">{item.product_model_name}</h3>
-                        <p className="text-sm text-slate-500 mb-4">来自: {item.customer_name} ({item.reporter})</p>
+                        <h3 className="font-bold text-[var(--ew-text-primary)] mb-1">{item.product_model_name}</h3>
+                        <p className="text-sm text-[var(--ew-text-muted)] mb-4">来自: {item.customer_name} ({item.reporter})</p>
                         
                         <div className="space-y-3">
-                            <div className="bg-red-50 p-3 rounded-lg border border-red-100">
-                                <h4 className="text-xs font-bold text-red-700 mb-1">缺陷描述</h4>
-                                <p className="text-xs text-slate-700">{item.defect_desc}</p>
+                            <div className="bg-[var(--ew-error-tint)] p-3 rounded-lg border border-[var(--ew-outline-soft)]">
+                                <h4 className="text-xs font-bold text-[var(--ew-error)] mb-1">缺陷描述</h4>
+                                <p className="text-xs text-[var(--ew-text-secondary)]">{item.defect_desc}</p>
                             </div>
-                            <div className="bg-emerald-50 p-3 rounded-lg border border-emerald-100">
-                                <h4 className="text-xs font-bold text-emerald-700 mb-1">改进建议</h4>
-                                <p className="text-xs text-slate-700">{item.suggestion}</p>
+                            <div className="bg-[var(--ew-primary-tint)] p-3 rounded-lg border border-[var(--ew-outline-soft)]">
+                                <h4 className="text-xs font-bold text-[var(--ew-primary)] mb-1">改进建议</h4>
+                                <p className="text-xs text-[var(--ew-text-secondary)]">{item.suggestion}</p>
                             </div>
                         </div>
                     </div>
@@ -139,24 +146,24 @@ export const ImprovementList: React.FC = () => {
             <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="登记优化建议">
                 <form id="impForm" onSubmit={handleSubmit} className="space-y-4">
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-1">涉及产品型号</label>
-                        <select required className="w-full px-3 py-2 border rounded-lg bg-white text-slate-900" value={form.product_model_id} onChange={e => setForm({...form, product_model_id: Number(e.target.value)})}>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">涉及产品型号</label>
+                        <select required className="ew-input" value={form.product_model_id} onChange={e => setForm({...form, product_model_id: Number(e.target.value)})}>
                             <option value={0}>选择产品...</option>
                             {products.map(p => <option key={p.id} value={p.id}>{p.model_name}</option>)}
                         </select>
                     </div>
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-1">提出客户</label>
-                        <select required className="w-full px-3 py-2 border rounded-lg bg-white text-slate-900" value={form.customer_id} onChange={e => setForm({...form, customer_id: Number(e.target.value), terminal_customer_id: 0})}>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">提出客户</label>
+                        <select required className="ew-input" value={form.customer_id} onChange={e => setForm({...form, customer_id: Number(e.target.value), terminal_customer_id: 0})}>
                             <option value={0}>选择客户...</option>
                             {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                         </select>
                     </div>
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户</label>
                         <select
                             required
-                            className="w-full px-3 py-2 border rounded-lg bg-white text-slate-900"
+                            className="ew-input"
                             value={form.terminal_customer_id}
                             disabled={!form.customer_id || terminalCustomersLoading}
                             onChange={e => setForm({ ...form, terminal_customer_id: Number(e.target.value) })}
@@ -168,21 +175,21 @@ export const ImprovementList: React.FC = () => {
                         </select>
                     </div>
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-1">反馈人</label>
-                        <input required type="text" className="w-full px-3 py-2 border rounded-lg bg-white text-slate-900" value={form.reporter} onChange={e => setForm({...form, reporter: e.target.value})} />
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">反馈人</label>
+                        <input required type="text" className="ew-input" value={form.reporter} onChange={e => setForm({...form, reporter: e.target.value})} />
                     </div>
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-1">缺陷/问题描述</label>
-                        <textarea required rows={3} className="w-full px-3 py-2 border rounded-lg bg-white text-slate-900" value={form.defect_desc} onChange={e => setForm({...form, defect_desc: e.target.value})} />
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">缺陷/问题描述</label>
+                        <textarea required rows={3} className="ew-input" value={form.defect_desc} onChange={e => setForm({...form, defect_desc: e.target.value})} />
                     </div>
                     <div>
-                        <label className="block text-sm font-medium text-slate-700 mb-1">改进建议</label>
-                        <textarea required rows={3} className="w-full px-3 py-2 border rounded-lg bg-white text-slate-900" value={form.suggestion} onChange={e => setForm({...form, suggestion: e.target.value})} />
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">改进建议</label>
+                        <textarea required rows={3} className="ew-input" value={form.suggestion} onChange={e => setForm({...form, suggestion: e.target.value})} />
                     </div>
                 </form>
                 <div className="mt-6 flex justify-end gap-3">
-                     <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-slate-600 bg-slate-100 rounded-lg text-sm">取消</button>
-                     <button type="submit" form="impForm" className="px-4 py-2 bg-purple-600 text-white rounded-lg text-sm">提交</button>
+                     <button type="button" onClick={() => setIsModalOpen(false)} className="ew-btn-outline text-sm">取消</button>
+                     <button type="submit" form="impForm" className="ew-btn-primary text-sm">提交</button>
                 </div>
             </Modal>
         </div>

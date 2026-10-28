@@ -1,5 +1,6 @@
 
 import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { Can } from './Can';
 import { api, generateCode } from '../services/api';
 import { ReturnOrder, Company, Device, EnumItem, SortState, EntityType, TerminalCustomer, SalesContract, SalesContractLine, calculateSuggestedDeduction } from '../types';
 import { getColorMap } from './colorUtils';
@@ -49,9 +50,9 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
   return (
     <div 
       ref={containerRef}
-      className={`p-4 bg-slate-50 rounded-lg border border-slate-200 ${hasContent === null ? 'opacity-0' : ''}`}
+      className={`p-4 bg-[var(--ew-surface-low)] rounded-lg border border-[var(--ew-outline-soft)] ${hasContent === null ? 'opacity-0' : ''}`}
     >
-      <h4 className="text-sm font-bold text-slate-800 mb-3">扩展信息</h4>
+      <h4 className="text-sm font-bold text-[var(--ew-text-primary)] mb-3">扩展信息</h4>
       <DetailCustomFields
         entityType={entityType}
         record={record}
@@ -330,7 +331,7 @@ export const ReturnList: React.FC = () => {
   const getStatusBadge = (status: string) => {
       const item = returnStatusMap[status];
 	      if (item) {
-	          const color = item.color || 'slate';
+	          const color = item.color || 'neutral';
 	          const c = getColorMap(color);
 	          return (
 	              <span
@@ -343,9 +344,9 @@ export const ReturnList: React.FC = () => {
 	      }
 
       switch(status) {
-          case 'PENDING': return <span className="bg-amber-100 text-amber-800 px-2 py-1 rounded-full text-xs font-medium border border-amber-200">待处理</span>;
-          case 'COMPLETED': return <span className="bg-emerald-100 text-emerald-800 px-2 py-1 rounded-full text-xs font-medium border border-emerald-200">已完成</span>;
-          default: return <span className="bg-slate-100 text-slate-800 px-2 py-1 rounded-full text-xs font-medium">未知</span>;
+          case 'PENDING': return <span className="bg-[var(--ew-tertiary-tint)] text-[var(--ew-tertiary)] px-2 py-1 rounded-full text-xs font-medium border border-[var(--ew-outline-soft)]">待处理</span>;
+          case 'COMPLETED': return <span className="bg-[var(--ew-primary-tint)] text-[var(--ew-primary)] px-2 py-1 rounded-full text-xs font-medium border border-[var(--ew-outline-soft)]">已完成</span>;
+          default: return <span className="bg-[var(--ew-surface-container)] text-[var(--ew-text-primary)] px-2 py-1 rounded-full text-xs font-medium">未知</span>;
       }
   };
 
@@ -383,7 +384,7 @@ export const ReturnList: React.FC = () => {
       const label = item?.label || (type === 'REFUND' ? '退款' : '换货');
       const isRefund = type === 'REFUND';
       const Icon = isRefund ? RotateCcw : ArrowRightLeft;
-      const colorClass = isRefund ? 'text-slate-600' : 'text-blue-600';
+      const colorClass = isRefund ? 'text-[var(--ew-text-secondary)]' : 'text-[var(--ew-secondary)]';
 
       return (
         <span className={`flex items-center gap-1 text-xs font-bold ${colorClass}`}>
@@ -394,46 +395,48 @@ export const ReturnList: React.FC = () => {
 
   return (
     <div className="space-y-6">
-       <div className="flex justify-between items-center">
+       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">退货管理 (RMA)</h1>
-          <p className="text-slate-500">处理客户退货申请，执行入库检查及退款或补发流程。</p>
+          <div className="ew-kicker">return orders</div>
+          <h1 className="ew-page-title">退货管理 (RMA)</h1>
+          <p className="ew-page-subtitle">处理客户退货申请，执行入库检查及退款或补发流程。</p>
         </div>
-        <button 
-            onClick={openCreate}
-            className="flex items-center gap-2 px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 transition-colors shadow-sm"
-        >
-            <Plus size={18} />
-            新建退货单
-        </button>
+        <Can perm="return.edit">
+          <button
+              onClick={openCreate}
+              className="ew-btn-primary"
+          >
+              <Plus size={18} />
+              新建退货单
+          </button>
+        </Can>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div className="ew-card p-0 overflow-hidden">
         {/* 工具栏 - 动态筛选按钮 */}
-        <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center justify-end gap-4">
-          {filters.length > 0 && (
-            <button
-              onClick={() => setShowFilterPanel(!showFilterPanel)}
-              className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg border transition-colors ${
-                showFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k])
-                  ? 'bg-blue-50 border-blue-300 text-blue-700'
-                  : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <Filter size={16} />
-              <span>筛选</span>
-              {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length > 0 && (
-                <span className="bg-blue-500 text-white text-xs px-1.5 py-0.5 rounded-full">
-                  {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length}
-                </span>
-              )}
-            </button>
-          )}
+        <div className="p-4 border-b" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
+          <div className="ew-table-toolbar">
+            <div />
+            {filters.length > 0 && (
+              <button
+                onClick={() => setShowFilterPanel(!showFilterPanel)}
+                className={showFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k]) ? 'ew-btn-secondary ew-btn-sm' : 'ew-btn-outline ew-btn-sm'}
+              >
+                <Filter size={16} />
+                <span>筛选</span>
+                {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length > 0 && (
+                  <span className="bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] text-xs px-1.5 py-0.5 rounded-full">
+                    {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
         </div>
         
         {/* 动态筛选面板 - Requirements: 4.2, 4.3, 4.4 */}
         {showFilterPanel && filters.length > 0 && (
-          <div className="px-4 pb-4 border-b border-slate-200">
+          <div className="px-4 pb-4 border-b" style={{ borderColor: 'var(--ew-outline-soft)' }}>
             <DynamicFilterPanel
               filters={filters}
               values={dynamicFilterValues}
@@ -445,8 +448,8 @@ export const ReturnList: React.FC = () => {
 
         {/* 表格容器 - 支持水平滚动 Requirements: 6.2 */}
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-          <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+          <table className="ew-table w-full text-sm text-left">
+          <thead>
             <tr>
               <th className="px-6 py-4">RMA 编号</th>
               <th className="px-6 py-4">类型</th>
@@ -467,20 +470,20 @@ export const ReturnList: React.FC = () => {
               <th className="px-6 py-4 text-right">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody>
             {isLoading ? (
-               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">加载退货单中...</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载退货单中...</td></tr>
             ) : processedReturns.length === 0 ? (
-               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">暂无退货记录。</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">暂无退货记录。</td></tr>
             ) : (
               processedReturns.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="px-6 py-4 font-mono font-medium text-slate-900">{item.rma_no}</td>
+                <tr key={item.id}>
+                  <td className="px-6 py-4 font-mono font-medium text-[var(--ew-text-primary)]">{item.rma_no}</td>
                   <td className="px-6 py-4">{getTypeBadge(item.type)}</td>
                   <td className="px-6 py-4">{item.customer_name}</td>
                   <td className="px-6 py-4">{(item as any).terminal_customer_name || '-'}</td>
-                  <td className="px-6 py-4 font-mono text-slate-600">{item.device_sn}</td>
-                  <td className="px-6 py-4 text-slate-500 max-w-xs truncate">{item.reason}</td>
+                  <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{item.device_sn}</td>
+                  <td className="px-6 py-4 text-[var(--ew-text-muted)] max-w-xs truncate">{item.reason}</td>
                   <td className="px-6 py-4">{getStatusBadge(item.status)}</td>
                   {/* 动态列单元格 - Requirements: 1.2, 2.1 */}
                   {columns.map(column => (
@@ -497,7 +500,7 @@ export const ReturnList: React.FC = () => {
                     {item.status === 'PENDING' ? (
                         <button 
                             onClick={() => openProcess(item)}
-                            className="text-blue-600 hover:text-blue-800 font-medium text-xs bg-blue-50 px-3 py-1.5 rounded hover:bg-blue-100 border border-blue-200"
+                            className="ew-btn-primary ew-btn-sm"
                         >
                             处理 / 入库
                         </button>
@@ -507,7 +510,7 @@ export const ReturnList: React.FC = () => {
                                 setSelectedReturn(item);
                                 setProcessModalOpen(true);
                             }}
-                            className="text-slate-500 hover:text-slate-800 font-medium text-xs px-2"
+                            className="ew-btn-outline ew-btn-sm"
                         >
                             详情
                         </button>
@@ -525,23 +528,23 @@ export const ReturnList: React.FC = () => {
       <Modal isOpen={createModalOpen} onClose={() => setCreateModalOpen(false)} title="新建 RMA 申请">
         <form id="createRMA" onSubmit={handleCreate} className="space-y-4">
              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">RMA 单号</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">RMA 单号</label>
                 <div className="relative">
                     <input 
                         type="text" 
                         value={createForm.rma_no}
                         readOnly
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none font-mono bg-slate-100 text-slate-500 cursor-not-allowed"
+                        className="w-full ew-input font-mono bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
                     />
-                    <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
+                    <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>
                 </div>
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">退货类型</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">退货类型</label>
                 <div className="grid grid-cols-2 gap-4">
                     {(returnTypeItems.length ? returnTypeItems : [
-                        { id: 'REFUND', label: '退货退款', color: 'slate' },
-                        { id: 'REPLACEMENT', label: '退货补发(换货)', color: 'slate' },
+                        { id: 'REFUND', label: '退货退款', color: 'neutral' },
+                        { id: 'REPLACEMENT', label: '退货补发(换货)', color: 'neutral' },
                     ]).map(item => {
                         const isRefund = item.id === 'REFUND';
                         const selected = createForm.type === item.id;
@@ -549,7 +552,7 @@ export const ReturnList: React.FC = () => {
                         return (
                             <label
                                 key={item.id}
-                                className={`border rounded-lg p-3 cursor-pointer flex items-center justify-center gap-2 ${selected ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500' : 'border-slate-200'}`}
+                                className={`border rounded-[1rem] p-3 cursor-pointer flex items-center justify-center gap-2 ${selected ? 'border-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] ring-1 ring-[var(--ew-secondary)]' : 'border-[var(--ew-outline-soft)]'}`}
                             >
                                 <input
                                     type="radio"
@@ -564,9 +567,9 @@ export const ReturnList: React.FC = () => {
                 </div>
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">客户</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">客户</label>
                 <select 
-                    required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    required className="ew-input"
                     value={createForm.customerId} onChange={e => setCreateForm({...createForm, customerId: Number(e.target.value), terminalCustomerId: 0})}
                 >
                     <option value={0}>选择客户...</option>
@@ -575,10 +578,10 @@ export const ReturnList: React.FC = () => {
             </div>
 
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户</label>
                 <select
                     required
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    className="ew-input"
                     value={createForm.terminalCustomerId}
                     disabled={!createForm.customerId || terminalCustomersLoading}
                     onChange={e => setCreateForm({ ...createForm, terminalCustomerId: Number(e.target.value) })}
@@ -590,32 +593,32 @@ export const ReturnList: React.FC = () => {
                 </select>
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">退回设备 SN</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">退回设备 SN</label>
                 <input 
-                    required type="text" className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900" placeholder="输入客户退回的 SN"
+                    required type="text" className="ew-input" placeholder="输入客户退回的 SN"
                     value={createForm.deviceSn} onChange={e => setCreateForm({...createForm, deviceSn: e.target.value})}
                 />
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">申请原因</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">申请原因</label>
                 <textarea 
-                    required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900" rows={3}
+                    required className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none bg-[var(--ew-surface)] text-[var(--ew-text-primary)]" rows={3}
                     value={createForm.reason} onChange={e => setCreateForm({...createForm, reason: e.target.value})}
                 />
             </div>
 
             {/* 销售合同关联区块 - Requirements: 1.1, 1.2, 1.3, 1.5 */}
-            <div className="border-t border-slate-200 pt-4 mt-4">
+            <div className="border-t border-[var(--ew-outline-soft)] pt-4 mt-4">
                 <div className="flex items-center gap-2 mb-3">
-                    <FileText size={16} className="text-blue-600" />
-                    <span className="text-sm font-medium text-slate-700">关联销售合同（可选）</span>
+                    <FileText size={16} className="text-[var(--ew-secondary)]" />
+                    <span className="text-sm font-medium text-[var(--ew-text-secondary)]">关联销售合同（可选）</span>
                 </div>
                 
                 {/* 销售合同选择 - Requirements: 1.1 */}
                 <div className="mb-3">
-                    <label className="block text-sm font-medium text-slate-600 mb-1">销售合同</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">销售合同</label>
                     <select
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                        className="ew-input"
                         value={createForm.sales_contract_id}
                         disabled={!createForm.customerId || contractsLoading}
                         onChange={e => setCreateForm({
@@ -640,9 +643,9 @@ export const ReturnList: React.FC = () => {
                 {/* 合同明细行选择 - Requirements: 1.2 */}
                 {createForm.sales_contract_id > 0 && (
                     <div className="mb-3">
-                        <label className="block text-sm font-medium text-slate-600 mb-1">合同明细行</label>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">合同明细行</label>
                         <select
-                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                            className="ew-input"
                             value={createForm.contract_line_id}
                             disabled={linesLoading}
                             onChange={e => setCreateForm({
@@ -667,28 +670,28 @@ export const ReturnList: React.FC = () => {
                 {createForm.contract_line_id > 0 && (
                     <div className="grid grid-cols-2 gap-4">
                         <div>
-                            <label className="block text-sm font-medium text-slate-600 mb-1">退货数量</label>
+                            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">退货数量</label>
                             <input
                                 type="number"
                                 min={1}
                                 max={contractLines.find(l => l.id === createForm.contract_line_id)?.shipped_quantity || 1}
-                                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                                className="ew-input"
                                 value={createForm.return_quantity}
                                 onChange={e => setCreateForm({...createForm, return_quantity: Math.max(1, Number(e.target.value))})}
                             />
                         </div>
                         <div>
-                            <label className="block text-sm font-medium text-slate-600 mb-1">建议抵扣金额</label>
+                            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">建议抵扣金额</label>
                             <div className="relative">
                                 <input
                                     type="text"
                                     readOnly
-                                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-slate-100 text-slate-700 font-mono cursor-not-allowed"
+                                    className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none bg-[var(--ew-surface-container)] text-[var(--ew-text-secondary)] font-mono cursor-not-allowed"
                                     value={`¥ ${createForm.suggested_deduction.toLocaleString()}`}
                                 />
-                                <Package size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
+                                <Package size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>
                             </div>
-                            <p className="text-xs text-slate-500 mt-1">= 单价 × 退货数量（处理时可调整）</p>
+                            <p className="text-xs text-[var(--ew-text-muted)] mt-1">= 单价 × 退货数量（处理时可调整）</p>
                         </div>
                     </div>
                 )}
@@ -704,8 +707,8 @@ export const ReturnList: React.FC = () => {
 
         </form>
         <div className="mt-6 flex justify-end gap-3">
-             <button type="button" onClick={() => setCreateModalOpen(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm">取消</button>
-             <button type="submit" form="createRMA" className="px-4 py-2 bg-orange-600 text-white rounded-lg font-medium text-sm hover:bg-orange-700">提交申请</button>
+             <button type="button" onClick={() => setCreateModalOpen(false)} className="px-4 py-2 text-[var(--ew-text-secondary)] hover:bg-[var(--ew-surface-low)] rounded-lg font-medium text-sm">取消</button>
+             <button type="submit" form="createRMA" className="px-4 py-2 bg-[var(--ew-tertiary)] text-[var(--ew-on-primary)] rounded-lg font-medium text-sm hover:brightness-110">提交申请</button>
         </div>
       </Modal>
 
@@ -713,37 +716,37 @@ export const ReturnList: React.FC = () => {
       <Modal isOpen={processModalOpen} onClose={() => setProcessModalOpen(false)} title="RMA 详情与处理">
          {selectedReturn && (
              <div className="space-y-6">
-                 <div className="bg-slate-50 p-4 rounded-lg text-sm border border-slate-200">
-                     <p><span className="text-slate-500">RMA 编号:</span> <span className="font-mono font-bold">{selectedReturn.rma_no}</span></p>
-                     <p><span className="text-slate-500">退回设备:</span> {selectedReturn.product_model_name} (SN: {selectedReturn.device_sn})</p>
-                     <p><span className="text-slate-500">处理类型:</span> <span className="font-bold text-blue-600">{selectedReturn.type === 'REFUND' ? '退款' : '换货补发'}</span></p>
+                 <div className="bg-[var(--ew-surface-low)] p-4 rounded-lg text-sm border border-[var(--ew-outline-soft)]">
+                     <p><span className="text-[var(--ew-text-muted)]">RMA 编号:</span> <span className="font-mono font-bold">{selectedReturn.rma_no}</span></p>
+                     <p><span className="text-[var(--ew-text-muted)]">退回设备:</span> {selectedReturn.product_model_name} (SN: {selectedReturn.device_sn})</p>
+                     <p><span className="text-[var(--ew-text-muted)]">处理类型:</span> <span className="font-bold text-[var(--ew-secondary)]">{selectedReturn.type === 'REFUND' ? '退款' : '换货补发'}</span></p>
                  </div>
 
                  {/* 关联合同信息显示 - Requirements: 1.5, 2.5 */}
                  {selectedReturn.sales_contract_id && (
-                     <div className="bg-blue-50 p-4 rounded-lg text-sm border border-blue-200">
+                     <div className="bg-[var(--ew-secondary-tint)] p-4 rounded-lg text-sm border border-[var(--ew-outline-soft)]">
                          <div className="flex items-center gap-2 mb-2">
-                             <FileText size={16} className="text-blue-600" />
-                             <span className="font-medium text-blue-800">关联销售合同</span>
+                             <FileText size={16} className="text-[var(--ew-secondary)]" />
+                             <span className="font-medium text-[var(--ew-secondary)]">关联销售合同</span>
                          </div>
                          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-                             <p><span className="text-blue-600">合同编号:</span> <span className="font-mono font-medium text-blue-900">{selectedReturn.sales_contract_no}</span></p>
+                             <p><span className="text-[var(--ew-secondary)]">合同编号:</span> <span className="font-mono font-medium text-[var(--ew-secondary)]">{selectedReturn.sales_contract_no}</span></p>
                              {selectedReturn.return_quantity && (
-                                 <p><span className="text-blue-600">退货数量:</span> <span className="font-medium text-blue-900">{selectedReturn.return_quantity}</span></p>
+                                 <p><span className="text-[var(--ew-secondary)]">退货数量:</span> <span className="font-medium text-[var(--ew-secondary)]">{selectedReturn.return_quantity}</span></p>
                              )}
                              {selectedReturn.unit_price !== undefined && selectedReturn.unit_price !== null && (
-                                 <p><span className="text-blue-600">单价:</span> <span className="font-mono font-medium text-blue-900">¥ {selectedReturn.unit_price.toLocaleString()}</span></p>
+                                 <p><span className="text-[var(--ew-secondary)]">单价:</span> <span className="font-mono font-medium text-[var(--ew-secondary)]">¥ {selectedReturn.unit_price.toLocaleString()}</span></p>
                              )}
                              {selectedReturn.suggested_deduction !== undefined && selectedReturn.suggested_deduction !== null && (
-                                 <p><span className="text-blue-600">建议抵扣:</span> <span className="font-mono font-medium text-blue-900">¥ {selectedReturn.suggested_deduction.toLocaleString()}</span></p>
+                                 <p><span className="text-[var(--ew-secondary)]">建议抵扣:</span> <span className="font-mono font-medium text-[var(--ew-secondary)]">¥ {selectedReturn.suggested_deduction.toLocaleString()}</span></p>
                              )}
                          </div>
                          {/* 已处理的退货单显示实际抵扣金额 - Requirements: 2.5 */}
                          {selectedReturn.status === 'COMPLETED' && selectedReturn.actual_deduction !== undefined && selectedReturn.actual_deduction !== null && (
-                             <div className="mt-2 pt-2 border-t border-blue-200">
-                                 <p><span className="text-blue-600">实际抵扣金额:</span> <span className="font-mono font-bold text-blue-900">¥ {selectedReturn.actual_deduction.toLocaleString()}</span></p>
+                             <div className="mt-2 pt-2 border-t border-[var(--ew-outline-soft)]">
+                                 <p><span className="text-[var(--ew-secondary)]">实际抵扣金额:</span> <span className="font-mono font-bold text-[var(--ew-secondary)]">¥ {selectedReturn.actual_deduction.toLocaleString()}</span></p>
                                  {selectedReturn.deduction_reason && (
-                                     <p className="text-xs text-blue-600 mt-1">调整原因: {selectedReturn.deduction_reason}</p>
+                                     <p className="text-xs text-[var(--ew-secondary)] mt-1">调整原因: {selectedReturn.deduction_reason}</p>
                                  )}
                              </div>
                          )}
@@ -764,12 +767,12 @@ export const ReturnList: React.FC = () => {
                  />
 
                  {selectedReturn.status === 'PENDING' ? (
-                     <div className="space-y-4 pt-4 border-t border-slate-100">
-                         <h3 className="font-bold text-slate-900">执行处理</h3>
+                     <div className="space-y-4 pt-4 border-t border-[var(--ew-outline-soft)]">
+                         <h3 className="font-bold text-[var(--ew-text-primary)]">执行处理</h3>
                          <div>
-                             <label className="block text-sm font-medium text-slate-700 mb-2">1. 收货质检结果 (设备入库)</label>
+                             <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2">1. 收货质检结果 (设备入库)</label>
                              <select 
-                                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                                className="ew-input"
                                 value={processForm.result}
                                 onChange={(e) => setProcessForm({...processForm, result: e.target.value as any})}
                              >
@@ -780,48 +783,48 @@ export const ReturnList: React.FC = () => {
 
                          {/* 退货退款类型：抵扣金额调整 - Requirements: 2.2 */}
                          {selectedReturn.type === 'REFUND' && selectedReturn.sales_contract_id && (
-                             <div className="pt-4 border-t border-slate-100">
-                                <label className="block text-sm font-medium text-slate-700 mb-2">2. 财务抵扣金额调整</label>
-                                <div className="bg-blue-50 p-3 rounded-lg border border-blue-200 mb-3">
+                             <div className="pt-4 border-t border-[var(--ew-outline-soft)]">
+                                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2">2. 财务抵扣金额调整</label>
+                                <div className="bg-[var(--ew-secondary-tint)] p-3 rounded-lg border border-[var(--ew-outline-soft)] mb-3">
                                     <div className="flex items-center justify-between text-sm">
-                                        <span className="text-blue-700">关联合同:</span>
-                                        <span className="font-mono font-medium text-blue-900">{selectedReturn.sales_contract_no}</span>
+                                        <span className="text-[var(--ew-secondary)]">关联合同:</span>
+                                        <span className="font-mono font-medium text-[var(--ew-secondary)]">{selectedReturn.sales_contract_no}</span>
                                     </div>
                                     <div className="flex items-center justify-between text-sm mt-1">
-                                        <span className="text-blue-700">建议抵扣金额:</span>
-                                        <span className="font-mono font-medium text-blue-900">¥ {(selectedReturn.suggested_deduction || 0).toLocaleString()}</span>
+                                        <span className="text-[var(--ew-secondary)]">建议抵扣金额:</span>
+                                        <span className="font-mono font-medium text-[var(--ew-secondary)]">¥ {(selectedReturn.suggested_deduction || 0).toLocaleString()}</span>
                                     </div>
                                     {selectedReturn.unit_price && selectedReturn.return_quantity && (
-                                        <div className="text-xs text-blue-600 mt-1">
+                                        <div className="text-xs text-[var(--ew-secondary)] mt-1">
                                             = 单价 ¥{selectedReturn.unit_price.toLocaleString()} × 退货数量 {selectedReturn.return_quantity}
                                         </div>
                                     )}
                                 </div>
                                 <div className="grid grid-cols-2 gap-4">
                                     <div>
-                                        <label className="block text-sm font-medium text-slate-600 mb-1">实际抵扣金额</label>
+                                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">实际抵扣金额</label>
                                         <input
                                             type="number"
                                             min={0}
                                             step={0.01}
-                                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                                            className="ew-input"
                                             value={processForm.actual_deduction}
                                             onChange={e => setProcessForm({...processForm, actual_deduction: Number(e.target.value)})}
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-sm font-medium text-slate-600 mb-1">调整原因（可选）</label>
+                                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">调整原因（可选）</label>
                                         <input
                                             type="text"
                                             placeholder="如：折旧、损耗等"
-                                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                                            className="ew-input"
                                             value={processForm.deduction_reason}
                                             onChange={e => setProcessForm({...processForm, deduction_reason: e.target.value})}
                                         />
                                     </div>
                                 </div>
                                 {processForm.actual_deduction !== (selectedReturn.suggested_deduction || 0) && (
-                                    <p className="text-xs text-amber-600 mt-2">
+                                    <p className="text-xs text-[var(--ew-tertiary)] mt-2">
                                         ⚠️ 实际抵扣金额与建议金额不同，差额: ¥ {Math.abs(processForm.actual_deduction - (selectedReturn.suggested_deduction || 0)).toLocaleString()}
                                     </p>
                                 )}
@@ -830,14 +833,14 @@ export const ReturnList: React.FC = () => {
 
                          {/* 退货换货类型：换货设备选择 - Requirements: 3.1, 3.2 */}
                          {selectedReturn.type === 'REPLACEMENT' && (
-                             <div className="pt-4 border-t border-slate-100">
-                                <label className="block text-sm font-medium text-slate-700 mb-2">2. 选择换货发出的新设备 (Outbound)</label>
-                                <p className="text-xs text-slate-500 mb-2">
+                             <div className="pt-4 border-t border-[var(--ew-outline-soft)]">
+                                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2">2. 选择换货发出的新设备 (Outbound)</label>
+                                <p className="text-xs text-[var(--ew-text-muted)] mb-2">
                                     仅显示同型号（{selectedReturn.product_model_name}）且在库的设备
                                 </p>
                                 {availableDevices.length > 0 ? (
                                     <select 
-                                        className="w-full px-3 py-2 border border-blue-300 rounded-lg outline-none bg-blue-50 text-blue-900"
+                                        className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)]"
                                         value={processForm.replacementSn}
                                         onChange={(e) => setProcessForm({...processForm, replacementSn: e.target.value})}
                                     >
@@ -847,7 +850,7 @@ export const ReturnList: React.FC = () => {
                                         ))}
                                     </select>
                                 ) : (
-                                    <div className="text-red-500 text-sm flex items-center gap-2">
+                                    <div className="text-[var(--ew-error)] text-sm flex items-center gap-2">
                                         <FileCheck size={16}/> 警告: 库存中没有同型号的可用设备!
                                     </div>
                                 )}
@@ -855,14 +858,14 @@ export const ReturnList: React.FC = () => {
                          )}
 
                          <div className="mt-4 flex justify-end gap-3">
-                            <button onClick={() => setProcessModalOpen(false)} className="px-4 py-2 text-slate-500 hover:bg-slate-50 rounded-lg">取消</button>
-                            <button onClick={handleProcess} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium shadow-sm">
+                            <button onClick={() => setProcessModalOpen(false)} className="px-4 py-2 text-[var(--ew-text-muted)] hover:bg-[var(--ew-surface-low)] rounded-lg">取消</button>
+                            <button onClick={handleProcess} className="px-4 py-2 bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg hover:brightness-110 font-medium shadow-sm">
                                 确认入库 {selectedReturn.type === 'REPLACEMENT' && '& 发货'}
                             </button>
                         </div>
                      </div>
                  ) : (
-                     <div className="bg-emerald-50 text-emerald-700 p-4 rounded-lg text-center font-medium border border-emerald-100">
+                     <div className="bg-[var(--ew-primary-tint)] text-[var(--ew-primary)] p-4 rounded-lg text-center font-medium border border-[var(--ew-outline-soft)]">
                          该退货单已处理完成 ({selectedReturn.inspection_result})
                      </div>
                  )}

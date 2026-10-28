@@ -27,7 +27,8 @@ import {
 } from '../types';
 import { api } from '../services/api';
 
-const API_URL = 'http://localhost:3001/api';
+// 与 services/api.ts 一致：同源 /api（开发时经 Vite 代理），带登录 Cookie
+const API_URL = '/api';
 
 interface UseDynamicColumnsOptions {
   entityType: EntityType;
@@ -78,7 +79,7 @@ const enumCache: Map<string, EnumType[]> = new Map();
  */
 async function fetchListColumns(entityType: EntityType): Promise<CustomFieldDefinition[]> {
   try {
-    const res = await fetch(`${API_URL}/custom-fields/list-columns?type=${entityType}`);
+    const res = await fetch(`${API_URL}/custom-fields/list-columns?type=${entityType}`, { credentials: 'include' });
     if (!res.ok) {
       throw new Error(`Failed to fetch list columns: ${res.status}`);
     }

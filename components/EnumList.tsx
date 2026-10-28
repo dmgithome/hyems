@@ -5,17 +5,15 @@ import { EnumType, EnumItem } from '../types';
 import { getColorMap } from './colorUtils';
 import { Database, Plus, ChevronRight, Edit2, Trash2, Lock } from 'lucide-react';
 import { Modal } from './Modal';
+import { ConfirmDialog } from './ConfirmDialog';
+import { toast } from 'sonner';
 
 const COLORS = [
-    { value: 'slate', label: '灰色' },
-    { value: 'red', label: '红色' },
-    { value: 'orange', label: '橙色' },
-    { value: 'amber', label: '黄色' },
-    { value: 'emerald', label: '绿色' },
-    { value: 'blue', label: '蓝色' },
-    { value: 'indigo', label: '靛青' },
-    { value: 'purple', label: '紫色' },
-    { value: 'pink', label: '粉色' }
+    { value: 'neutral', label: '中性' },
+    { value: 'danger', label: '警示红' },
+    { value: 'warning', label: '琥珀' },
+    { value: 'success', label: '翡翠绿' },
+    { value: 'info', label: '紫色' }
 ];
 
 export const EnumList: React.FC = () => {
@@ -26,11 +24,13 @@ export const EnumList: React.FC = () => {
   const [isTypeModalOpen, setIsTypeModalOpen] = useState(false);
   const [typeForm, setTypeForm] = useState({ code: '', name: '' });
   const [editingType, setEditingType] = useState<EnumType | null>(null);
+  const [confirmTypeCode, setConfirmTypeCode] = useState<string | null>(null);
 
   // Item Modal State
   const [isItemModalOpen, setIsItemModalOpen] = useState(false);
-  const [itemForm, setItemForm] = useState({ id: '', label: '', color: 'slate' });
+  const [itemForm, setItemForm] = useState({ id: '', label: '', color: 'neutral' });
   const [editingItem, setEditingItem] = useState<EnumItem | null>(null);
+  const [confirmItemId, setConfirmItemId] = useState<string | null>(null);
 
   useEffect(() => {
     loadData();
@@ -73,29 +73,31 @@ export const EnumList: React.FC = () => {
           setIsTypeModalOpen(false);
           loadData();
       } catch (err) {
-          alert("保存失败，可能代码已存在");
+          toast.error('保存失败，可能代码已存在');
       }
   };
 
   const handleDeleteType = async (e: React.MouseEvent, code: string) => {
       e.stopPropagation();
-      if(window.confirm("确定删除该字典类型吗？")) {
-          await api.deleteEnumType(code);
-          setSelectedEnum(null);
-          loadData();
-      }
+      setConfirmTypeCode(code);
   };
 
-  // --- ITEM Handlers ---
+  const confirmDeleteType = async () => {
+      if (!confirmTypeCode) return;
+      await api.deleteEnumType(confirmTypeCode);
+      setSelectedEnum(null);
+      loadData();
+  };
+
   const openCreateItem = () => {
       setEditingItem(null);
-      setItemForm({ id: generateCode('VAL'), label: '', color: 'slate' });
+      setItemForm({ id: generateCode('VAL'), label: '', color: 'neutral' });
       setIsItemModalOpen(true);
   };
 
   const openEditItem = (item: EnumItem) => {
       setEditingItem(item);
-      setItemForm({ id: item.id, label: item.label, color: item.color || 'slate' });
+      setItemForm({ id: item.id, label: item.label, color: item.color || 'neutral' });
       setIsItemModalOpen(true);
   };
 
@@ -120,30 +122,33 @@ export const EnumList: React.FC = () => {
           setIsItemModalOpen(false);
           loadData();
       } catch (err) {
-          alert("保存选项失败");
+          toast.error('保存选项失败');
       }
   };
 
   const handleDeleteItem = async (itemId: string) => {
       if(!selectedEnum) return;
-      if(window.confirm("确定删除该选项吗？")) {
-          await api.deleteEnumItem(selectedEnum.code, itemId);
-          loadData();
-      }
+      setConfirmItemId(itemId);
+  };
+
+  const confirmDeleteItem = async () => {
+      if (!selectedEnum || !confirmItemId) return;
+      await api.deleteEnumItem(selectedEnum.code, confirmItemId);
+      loadData();
   };
 
   return (
     <div className="flex h-[calc(100vh-8rem)] gap-6">
        {/* Left Sidebar: Enum Types */}
-       <div className="w-72 bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
-            <div className="p-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
-                <div className="font-semibold text-slate-700 flex items-center gap-2">
+       <div className="w-72 ew-card flex flex-col overflow-hidden">
+            <div className="p-4 border-b flex justify-between items-center" style={{ background: 'var(--ew-surface-low)', borderColor: 'var(--ew-outline-soft)' }}>
+                <div className="font-semibold flex items-center gap-2" style={{ color: 'var(--ew-text-secondary)' }}>
                     <Database size={16} />
                     数据字典
                 </div>
-                <button 
+                <button
                     onClick={openCreateType}
-                    className="p-1 hover:bg-white rounded text-blue-600 hover:shadow-sm transition-all"
+                    className="ew-btn-primary ew-btn-icon"
                     title="新建字典类型"
                 >
                     <Plus size={18} />
@@ -154,21 +159,21 @@ export const EnumList: React.FC = () => {
                     <div 
                         key={e.code}
                         onClick={() => setSelectedEnum(e)}
-                        className={`group w-full text-left px-4 py-3 text-sm flex justify-between items-center cursor-pointer transition-colors border-b border-slate-50
-                            ${selectedEnum?.code === e.code ? 'bg-blue-50 text-blue-700 font-medium' : 'text-slate-600 hover:bg-slate-50'}
+                        className={`group w-full text-left px-4 py-3 text-sm flex justify-between items-center cursor-pointer transition-colors border-b border-[var(--ew-outline-soft)]
+                            ${selectedEnum?.code === e.code ? 'bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] font-medium' : 'text-[var(--ew-text-secondary)] hover:bg-[var(--ew-surface-low)]'}
                         `}
                     >
                         <div className="truncate pr-2">
                             <div>{e.name}</div>
-                            <div className={`text-xs font-mono mt-0.5 ${selectedEnum?.code === e.code ? 'text-blue-400' : 'text-slate-400'}`}>{e.code}</div>
+                            <div className={`text-xs font-mono mt-0.5 ${selectedEnum?.code === e.code ? 'text-[var(--ew-secondary)]' : 'text-[var(--ew-text-muted)]'}`}>{e.code}</div>
                         </div>
                         
                         {selectedEnum?.code === e.code ? (
                             <ChevronRight size={14} />
                         ) : (
                             <div className="hidden group-hover:flex gap-1">
-                                <button onClick={(ev) => openEditType(ev, e)} className="p-1 hover:text-blue-600"><Edit2 size={12} /></button>
-                                <button onClick={(ev) => handleDeleteType(ev, e.code)} className="p-1 hover:text-red-600"><Trash2 size={12} /></button>
+                                <button onClick={(ev) => openEditType(ev, e)} className="p-1 hover:text-[var(--ew-secondary)]"><Edit2 size={12} /></button>
+                                <button onClick={(ev) => handleDeleteType(ev, e.code)} className="p-1 hover:text-[var(--ew-error)]"><Trash2 size={12} /></button>
                             </div>
                         )}
                     </div>
@@ -177,24 +182,24 @@ export const EnumList: React.FC = () => {
        </div>
 
        {/* Right Content: Enum Items */}
-       <div className="flex-1 bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col">
-            <div className="p-6 border-b border-slate-200 flex justify-between items-center bg-slate-50 rounded-t-xl">
+       <div className="flex-1 ew-card flex flex-col">
+            <div className="p-6 border-b flex justify-between items-center rounded-t-[1.5rem]" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
                 <div>
-                    <h2 className="text-xl font-bold text-slate-900">{selectedEnum?.name || '请选择字典'}</h2>
-                    <p className="text-sm text-slate-500 font-mono mt-1">{selectedEnum?.code}</p>
+                    <h2 className="text-xl font-bold text-[var(--ew-text-primary)]">{selectedEnum?.name || '请选择字典'}</h2>
+                    <p className="text-sm text-[var(--ew-text-muted)] font-mono mt-1">{selectedEnum?.code}</p>
                 </div>
-                <div className="flex gap-3">
+                <div className="ew-table-toolbar">
                      {selectedEnum && (
                          <>
-                            <button 
-                                onClick={(ev) => openEditType(ev, selectedEnum)}
-                                className="px-3 py-2 bg-white border border-slate-300 text-slate-600 rounded-lg text-sm hover:bg-slate-50 font-medium shadow-sm"
-                            >
+                        <button
+                            onClick={(ev) => openEditType(ev, selectedEnum)}
+                            className="ew-btn-outline text-sm"
+                        >
                                 编辑字典信息
                             </button>
-                            <button 
+                            <button
                                 onClick={openCreateItem}
-                                className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700 shadow-sm font-medium"
+                                className="ew-btn-primary text-sm"
                             >
                                 <Plus size={16} />
                                 添加枚举值
@@ -205,8 +210,8 @@ export const EnumList: React.FC = () => {
             </div>
             
             <div className="p-0 overflow-x-auto">
-                <table className="w-full text-sm text-left">
-                    <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+                <table className="ew-table w-full text-sm text-left">
+                    <thead>
                         <tr>
                             <th className="px-6 py-4 w-1/4">枚举代码 (Code)</th>
                             <th className="px-6 py-4 w-1/3">显示名称 (Label)</th>
@@ -214,16 +219,16 @@ export const EnumList: React.FC = () => {
                             <th className="px-6 py-4 text-right">操作</th>
                         </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody>
                         {selectedEnum?.items.length === 0 && (
-                            <tr><td colSpan={4} className="text-center py-10 text-slate-400">暂无枚举值，请点击右上角添加。</td></tr>
+                            <tr><td colSpan={4} className="text-center py-10 text-[var(--ew-text-muted)]">暂无枚举值，请点击右上角添加。</td></tr>
                         )}
 	                        {selectedEnum?.items.map((item, idx) => {
-	                          const c = getColorMap(item.color || 'slate');
+	                          const c = getColorMap(item.color || 'neutral');
 	                          return (
-	                            <tr key={idx} className="hover:bg-slate-50 transition-colors">
-	                                <td className="px-6 py-4 font-mono text-slate-600 font-medium">{item.id}</td>
-	                                <td className="px-6 py-4 font-medium text-slate-900">{item.label}</td>
+	                            <tr key={idx}>
+	                                <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)] font-medium">{item.id}</td>
+	                                <td className="px-6 py-4 font-medium text-[var(--ew-text-primary)]">{item.label}</td>
 	                                <td className="px-6 py-4">
 	                                    <div
 	                                      className="inline-flex items-center gap-2 px-2 py-1 rounded border text-xs"
@@ -237,13 +242,13 @@ export const EnumList: React.FC = () => {
 	                                    <div className="flex justify-end gap-2">
 	                                        <button 
 	                                            onClick={() => openEditItem(item)}
-                                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded"
+                                            className="p-1.5 text-[var(--ew-text-muted)] hover:text-[var(--ew-secondary)] hover:bg-[var(--ew-secondary-tint)] rounded"
                                         >
                                             <Edit2 size={16} />
                                         </button>
                                         <button 
                                             onClick={() => handleDeleteItem(item.id)}
-                                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded"
+                                            className="p-1.5 text-[var(--ew-text-muted)] hover:text-[var(--ew-error)] hover:bg-[var(--ew-error-tint)] rounded"
                                         >
                                             <Trash2 size={16} />
                                         </button>
@@ -261,34 +266,34 @@ export const EnumList: React.FC = () => {
        <Modal isOpen={isTypeModalOpen} onClose={() => setIsTypeModalOpen(false)} title={editingType ? "编辑字典类型" : "新建字典类型"}>
             <form id="typeForm" onSubmit={handleSaveType} className="space-y-4">
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">字典代码 (Code)</label>
+                    <label className="ew-label">字典代码 (Code)</label>
                     <div className="relative">
-                        <input 
+                        <input
                             required
-                            type="text" 
+                            type="text"
                             value={typeForm.code}
                             readOnly
-                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none font-mono bg-slate-100 text-slate-500 cursor-not-allowed"
+                            className="w-full ew-input font-mono bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
                         />
-                        <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
+                        <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>
                     </div>
-                    <p className="text-xs text-slate-400 mt-1">系统自动生成唯一标识。</p>
+                    <p className="text-xs text-[var(--ew-text-muted)] mt-1">系统自动生成唯一标识。</p>
                 </div>
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">字典名称 (Name)</label>
+                    <label className="ew-label">字典名称 (Name)</label>
                     <input 
                         required
                         type="text" 
                         value={typeForm.name}
                         onChange={e => setTypeForm({...typeForm, name: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900 focus:ring-2 focus:ring-blue-500"
+                        className="ew-input"
                         placeholder="例如：运输方式"
                     />
                 </div>
             </form>
             <div className="mt-6 flex justify-end gap-3">
-                 <button type="button" onClick={() => setIsTypeModalOpen(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg text-sm font-medium">取消</button>
-                 <button type="submit" form="typeForm" className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700">保存</button>
+                 <button type="button" onClick={() => setIsTypeModalOpen(false)} className="ew-btn-outline text-sm">取消</button>
+                 <button type="submit" form="typeForm" className="ew-btn-primary text-sm">保存</button>
             </div>
        </Modal>
 
@@ -296,37 +301,37 @@ export const EnumList: React.FC = () => {
        <Modal isOpen={isItemModalOpen} onClose={() => setIsItemModalOpen(false)} title={editingItem ? "编辑枚举值" : "添加枚举值"}>
             <form id="itemForm" onSubmit={handleSaveItem} className="space-y-4">
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">枚举代码 (Value)</label>
+                    <label className="ew-label">枚举代码 (Value)</label>
                     <div className="relative">
                         <input 
                             required
                             type="text" 
                             value={itemForm.id}
                             readOnly
-                            className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none font-mono bg-slate-100 text-slate-500 cursor-not-allowed"
+                            className="w-full ew-input font-mono bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
                         />
-                        <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
+                        <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>
                     </div>
                 </div>
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">显示名称 (Label)</label>
+                    <label className="ew-label">显示名称 (Label)</label>
                     <input 
                         required
                         type="text" 
                         value={itemForm.label}
                         onChange={e => setItemForm({...itemForm, label: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900 focus:ring-2 focus:ring-blue-500"
+                        className="ew-input"
                         placeholder="例如：空运"
                     />
                 </div>
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-2">颜色标识</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2">颜色标识</label>
                     <div className="grid grid-cols-3 gap-2">
                         {COLORS.map(c => (
                             <label 
                                 key={c.value}
-                                className={`flex items-center gap-2 p-2 border rounded-lg cursor-pointer hover:bg-slate-50 transition-colors
-                                    ${itemForm.color === c.value ? 'ring-2 ring-blue-500 border-blue-500 bg-blue-50' : 'border-slate-200'}
+                                className={`flex items-center gap-2 p-2 border rounded-lg cursor-pointer hover:bg-[var(--ew-surface-low)] transition-colors
+                                    ${itemForm.color === c.value ? 'ring-2 ring-[var(--ew-secondary)] border-[var(--ew-outline-soft)] bg-[var(--ew-secondary-tint)]' : 'border-[var(--ew-outline-soft)]'}
                                 `}
                             >
                                 <input 
@@ -341,17 +346,35 @@ export const EnumList: React.FC = () => {
 	                                  className="w-4 h-4 rounded-full"
 	                                  style={{ backgroundColor: getColorMap(c.value).text700 }}
 	                                ></div>
-                                <span className="text-xs text-slate-700">{c.label}</span>
+                                <span className="text-xs text-[var(--ew-text-secondary)]">{c.label}</span>
                             </label>
                         ))}
                     </div>
                 </div>
             </form>
             <div className="mt-6 flex justify-end gap-3">
-                 <button type="button" onClick={() => setIsItemModalOpen(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg text-sm font-medium">取消</button>
-                 <button type="submit" form="itemForm" className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700">保存</button>
+                 <button type="button" onClick={() => setIsItemModalOpen(false)} className="ew-btn-outline">取消</button>
+                 <button type="submit" form="itemForm" className="ew-btn-primary">保存</button>
             </div>
        </Modal>
+       <ConfirmDialog
+            isOpen={confirmTypeCode !== null}
+            onClose={() => setConfirmTypeCode(null)}
+            onConfirm={confirmDeleteType}
+            title="删除字典类型"
+            message="删除后该字典及其枚举项将不可恢复，确定继续吗？"
+            confirmText="确认删除"
+            isDestructive
+       />
+       <ConfirmDialog
+            isOpen={confirmItemId !== null}
+            onClose={() => setConfirmItemId(null)}
+            onConfirm={confirmDeleteItem}
+            title="删除枚举值"
+            message="删除后该枚举值将不可恢复，确定继续吗？"
+            confirmText="确认删除"
+            isDestructive
+       />
     </div>
   );
 };

@@ -1,5 +1,6 @@
 
 import React, { useEffect, useState, useMemo } from 'react';
+import { Can } from './Can';
 import { api, generateCode } from '../services/api';
 import { RepairTicketExtended, Company, EnumItem, RepairCategory, SortState, TerminalCustomer } from '../types';
 import { Search, PenTool, Wrench, Clock, CheckCircle, AlertCircle, PlayCircle, FileCheck, Lock, Filter, HardDrive, Code, UserX, HelpCircle } from 'lucide-react';
@@ -15,10 +16,10 @@ import { toast } from 'sonner';
 
 // 问题分类映射
 const PROBLEM_CATEGORY_MAP: Record<RepairCategory, { label: string; icon: React.ElementType; color: string }> = {
-  HARDWARE: { label: '硬件故障', icon: HardDrive, color: 'bg-red-50 text-red-700 border-red-100' },
-  SOFTWARE: { label: '软件问题', icon: Code, color: 'bg-blue-50 text-blue-700 border-blue-100' },
-  HUMAN_DAMAGE: { label: '人为损坏', icon: UserX, color: 'bg-orange-50 text-orange-700 border-orange-100' },
-  OTHER: { label: '其他', icon: HelpCircle, color: 'bg-slate-50 text-slate-700 border-slate-100' },
+  HARDWARE: { label: '硬件故障', icon: HardDrive, color: 'bg-[var(--ew-error-tint)] text-[var(--ew-error)] border-[var(--ew-outline-soft)]' },
+  SOFTWARE: { label: '软件问题', icon: Code, color: 'bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] border-[var(--ew-outline-soft)]' },
+  HUMAN_DAMAGE: { label: '人为损坏', icon: UserX, color: 'bg-[var(--ew-tertiary-tint)] text-[var(--ew-tertiary)] border-[var(--ew-outline-soft)]' },
+  OTHER: { label: '其他', icon: HelpCircle, color: 'bg-[var(--ew-surface-low)] text-[var(--ew-text-secondary)] border-[var(--ew-outline-soft)]' },
 };
 
 export const RepairList: React.FC = () => {
@@ -110,7 +111,7 @@ export const RepairList: React.FC = () => {
   // 获取问题分类样式
   const getCategoryStyle = (category?: RepairCategory) => {
     if (!category || !PROBLEM_CATEGORY_MAP[category]) {
-      return { label: '未分类', icon: HelpCircle, color: 'bg-slate-50 text-slate-500 border-slate-100' };
+      return { label: '未分类', icon: HelpCircle, color: 'bg-[var(--ew-surface-low)] text-[var(--ew-text-muted)] border-[var(--ew-outline-soft)]' };
     }
     return PROBLEM_CATEGORY_MAP[category];
   };
@@ -219,7 +220,7 @@ export const RepairList: React.FC = () => {
 	    // Prefer unified enum dictionary when available
 	    if (statusId && repairStatusMap[statusId]) {
 	      const dict = repairStatusMap[statusId];
-	      const base = dict.color || 'slate';
+	      const base = dict.color || 'neutral';
 	      const c = getColorMap(base);
 
 	      let Icon = Clock;
@@ -237,46 +238,49 @@ export const RepairList: React.FC = () => {
 
 	    // Fallback to legacy hard-coded styles based on status name
 	    switch (statusName) {
-	      case '待处理': return { icon: AlertCircle, className: 'bg-red-50 text-red-700 border-red-100', label: statusName };
-	      case '维修中': return { icon: Wrench, className: 'bg-amber-50 text-amber-700 border-amber-100', label: statusName };
-	      case '已完成': return { icon: CheckCircle, className: 'bg-emerald-50 text-emerald-700 border-emerald-100', label: statusName };
-	      default: return { icon: Clock, className: 'bg-slate-50 text-slate-700 border-slate-100', label: statusName || '未知' };
+	      case '待处理': return { icon: AlertCircle, className: 'bg-[var(--ew-error-tint)] text-[var(--ew-error)] border-[var(--ew-outline-soft)]', label: statusName };
+	      case '维修中': return { icon: Wrench, className: 'bg-[var(--ew-tertiary-tint)] text-[var(--ew-tertiary)] border-[var(--ew-outline-soft)]', label: statusName };
+	      case '已完成': return { icon: CheckCircle, className: 'bg-[var(--ew-primary-tint)] text-[var(--ew-primary)] border-[var(--ew-outline-soft)]', label: statusName };
+	      default: return { icon: Clock, className: 'bg-[var(--ew-surface-low)] text-[var(--ew-text-secondary)] border-[var(--ew-outline-soft)]', label: statusName || '未知' };
 	    }
 	  };
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">售后维修</h1>
-          <p className="text-slate-500">管理设备报修、维修进度及服务记录。</p>
+          <div className="ew-kicker">repair tickets</div>
+          <h1 className="ew-page-title">售后维修</h1>
+          <p className="ew-page-subtitle">管理设备报修、维修进度及服务记录。</p>
         </div>
-        <button 
-            onClick={openCreate}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors shadow-sm"
-        >
-            <PenTool size={18} />
-            新建工单
-        </button>
+        <Can perm="repair.edit">
+          <button
+              onClick={openCreate}
+              className="ew-btn-primary"
+          >
+              <PenTool size={18} />
+              新建工单
+          </button>
+        </Can>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-200 bg-slate-50 flex gap-4 flex-wrap items-center">
+      <div className="ew-card p-0 overflow-hidden">
+        <div className="flex gap-4 flex-wrap items-center border-b p-4" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
              <div className="relative flex-1 max-w-md">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                <input 
-                    type="text" 
-                    placeholder="搜索工单号、序列号..." 
-                    className="w-full pl-10 pr-4 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900"
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" size={16} />
+                <input
+                    type="text"
+                    placeholder="搜索工单号、序列号..."
+                    className="w-full ew-input pl-10"
                 />
             </div>
             {/* 问题分类筛选 */}
             <div className="relative">
-                <Filter className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                <Filter className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" size={16} />
                 <select
                     value={categoryFilter}
                     onChange={e => setCategoryFilter(e.target.value as RepairCategory | '')}
-                    className="pl-10 pr-8 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 appearance-none cursor-pointer min-w-[140px]"
+                    className="w-full ew-input pl-10 appearance-none cursor-pointer min-w-[140px]"
                 >
                     <option value="">全部分类</option>
                     <option value="HARDWARE">硬件故障</option>
@@ -289,16 +293,12 @@ export const RepairList: React.FC = () => {
             {filters.length > 0 && (
               <button
                 onClick={() => setShowDynamicFilterPanel(!showDynamicFilterPanel)}
-                className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg border transition-colors ${
-                  showDynamicFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k])
-                    ? 'bg-blue-50 border-blue-300 text-blue-700'
-                    : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-                }`}
+                className={showDynamicFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k]) ? 'ew-btn-secondary ew-btn-sm' : 'ew-btn-outline ew-btn-sm'}
               >
                 <Filter size={14} />
                 <span>自定义筛选</span>
                 {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length > 0 && (
-                  <span className="bg-blue-500 text-white text-xs px-1.5 py-0.5 rounded-full">
+                  <span className="ew-pill ew-pill-info">
                     {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length}
                   </span>
                 )}
@@ -308,7 +308,7 @@ export const RepairList: React.FC = () => {
         
         {/* 动态筛选面板 - Requirements: 4.2, 4.3, 4.4 */}
         {showDynamicFilterPanel && filters.length > 0 && (
-          <div className="px-4 pb-4 border-b border-slate-200">
+          <div className="px-4 pb-4 border-b" style={{ borderColor: 'var(--ew-outline-soft)' }}>
             <DynamicFilterPanel
               filters={filters}
               values={dynamicFilterValues}
@@ -320,8 +320,8 @@ export const RepairList: React.FC = () => {
 
         {/* 表格容器 - 支持水平滚动 Requirements: 6.2 */}
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+          <table className="ew-table w-full text-sm text-left">
+            <thead>
               <tr>
                 <th className="px-6 py-4">工单号</th>
               <th className="px-6 py-4">设备信息</th>
@@ -342,11 +342,11 @@ export const RepairList: React.FC = () => {
               <th className="px-6 py-4 text-right">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody>
             {isLoading ? (
-               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">加载维修工单中...</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载维修工单中...</td></tr>
             ) : filteredTickets.length === 0 ? (
-               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">暂无维修工单。</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">暂无维修工单。</td></tr>
             ) : (
               filteredTickets.map((item) => {
                 const statusStyle = getStatusStyle(item.status_name, item.status_id);
@@ -354,14 +354,14 @@ export const RepairList: React.FC = () => {
                 const categoryStyle = getCategoryStyle((item as any).problem_category);
                 const CategoryIcon = categoryStyle.icon;
                 return (
-                  <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-6 py-4 font-mono font-medium text-slate-900">
+                  <tr key={item.id}>
+                    <td className="px-6 py-4 font-mono font-medium text-[var(--ew-text-primary)]">
                       {item.ticket_no}
                     </td>
                     <td className="px-6 py-4">
                       <div className="flex flex-col">
-                        <span className="font-medium text-slate-800">{item.product_name}</span>
-                        <span className="text-xs text-slate-500 font-mono">SN: {item.device_sn}</span>
+                        <span className="font-medium text-[var(--ew-text-primary)]">{item.product_name}</span>
+                        <span className="text-xs text-[var(--ew-text-muted)] font-mono">SN: {item.device_sn}</span>
                       </div>
                     </td>
                     <td className="px-6 py-4">
@@ -370,13 +370,13 @@ export const RepairList: React.FC = () => {
                         {categoryStyle.label}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-slate-600 max-w-xs truncate" title={item.issue_description}>
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)] max-w-xs truncate" title={item.issue_description}>
                       {item.issue_description}
                     </td>
-                    <td className="px-6 py-4 text-slate-700">
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)]">
                       <div className="flex flex-col">
                         <span>{item.customer_name || 'N/A'}</span>
-                        <span className="text-xs text-slate-500">{(item as any).terminal_customer_name || '-'}</span>
+                        <span className="text-xs text-[var(--ew-text-muted)]">{(item as any).terminal_customer_name || '-'}</span>
                       </div>
                     </td>
 	                    <td className="px-6 py-4">
@@ -388,8 +388,8 @@ export const RepairList: React.FC = () => {
 	                        {statusStyle.label}
 	                      </span>
 	                    </td>
-                    <td className="px-6 py-4 text-slate-600">
-                      {item.technician || <span className="text-slate-400 italic">未分配</span>}
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)]">
+                      {item.technician || <span className="text-[var(--ew-text-muted)] italic">未分配</span>}
                     </td>
                     {/* 动态列单元格 - Requirements: 1.2, 2.1 */}
                     {columns.map(column => (
@@ -406,13 +406,13 @@ export const RepairList: React.FC = () => {
 						<div className="flex items-center justify-end gap-2">
 							<button 
 								onClick={() => openDetailModal(item)}
-								className="text-blue-600 hover:text-blue-800 font-medium text-xs border border-blue-200 px-2 py-1 rounded bg-blue-50 hover:bg-blue-100"
+                                    className="ew-btn-primary ew-btn-sm"
 							>
 								处理
 							</button>
 							<button 
 								onClick={() => openLogsModal(item)}
-								className="text-slate-700 hover:text-slate-900 font-medium text-xs border border-slate-200 px-2 py-1 rounded bg-white hover:bg-slate-50"
+								className="ew-btn-outline ew-btn-sm"
 							>
 								记录
 							</button>
@@ -431,35 +431,35 @@ export const RepairList: React.FC = () => {
        <Modal isOpen={createModalOpen} onClose={() => setCreateModalOpen(false)} title="新建维修工单">
         <form id="ticketForm" onSubmit={handleCreateTicket} className="space-y-4">
              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">工单编号 (Auto)</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">工单编号 (Auto)</label>
                 <div className="relative">
                     <input 
                         type="text" 
                         value={newTicket.ticket_no}
                         readOnly
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none font-mono bg-slate-100 text-slate-500 cursor-not-allowed"
+                        className="w-full ew-input font-mono bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
                     />
-                     <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
+                     <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>
                 </div>
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">设备序列号 (SN)</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">设备序列号 (SN)</label>
                 <input 
                     required
                     type="text" 
                     value={newTicket.deviceSn}
                     onChange={e => setNewTicket({...newTicket, deviceSn: e.target.value})}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                    className="ew-input"
                     placeholder="扫描或输入 SN..."
                 />
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">报修客户</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">报修客户</label>
                 <select 
                     required
                     value={newTicket.customerId}
                     onChange={e => setNewTicket({...newTicket, customerId: Number(e.target.value), terminalCustomerId: 0})}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                    className="ew-input"
                 >
                     <option value={0} disabled>选择客户...</option>
                     {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -467,13 +467,13 @@ export const RepairList: React.FC = () => {
             </div>
 
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户</label>
                 <select
                     required
                     value={newTicket.terminalCustomerId}
                     disabled={!newTicket.customerId || terminalCustomersLoading}
                     onChange={e => setNewTicket({ ...newTicket, terminalCustomerId: Number(e.target.value) })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                    className="ew-input"
                 >
                     <option value={0} disabled>
                         {terminalCustomersLoading ? '加载中...' : (newTicket.customerId ? '选择终端客户...' : '请先选择客户')}
@@ -482,14 +482,14 @@ export const RepairList: React.FC = () => {
                 </select>
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">
-                  <span className="text-red-500">*</span> 问题分类
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                  <span className="text-[var(--ew-error)]">*</span> 问题分类
                 </label>
                 <select
                     required
                     value={newTicket.problem_category}
                     onChange={e => setNewTicket({ ...newTicket, problem_category: e.target.value as RepairCategory })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                    className="ew-input"
                 >
                     <option value="" disabled>选择问题分类...</option>
                     <option value="HARDWARE">硬件故障</option>
@@ -499,12 +499,12 @@ export const RepairList: React.FC = () => {
                 </select>
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">故障描述</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">故障描述</label>
                 <textarea 
                     required
                     value={newTicket.issue}
                     onChange={e => setNewTicket({...newTicket, issue: e.target.value})}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none h-24 bg-white text-slate-900"
+                    className="w-full ew-input h-24"
                     placeholder="请详细描述故障现象..."
                 />
             </div>
@@ -523,14 +523,14 @@ export const RepairList: React.FC = () => {
              <button 
                 type="button" 
                 onClick={() => setCreateModalOpen(false)}
-                className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm transition-colors"
+                className="ew-btn-outline"
              >
                 取消
              </button>
              <button 
                 type="submit" 
                 form="ticketForm"
-                className="px-4 py-2 bg-indigo-600 text-white rounded-lg font-medium text-sm hover:bg-indigo-700 transition-colors shadow-sm"
+                className="ew-btn-primary"
              >
                 创建工单
              </button>
@@ -541,10 +541,10 @@ export const RepairList: React.FC = () => {
       <Modal isOpen={processModalOpen} onClose={() => setProcessModalOpen(false)} title="工单详情与处理">
         {selectedTicket && (
             <div className="space-y-6">
-                <div className="bg-slate-50 p-4 rounded-lg space-y-2 text-sm border border-slate-200">
-                    <div className="flex justify-between"><span className="text-slate-500">工单号:</span> <span className="font-mono">{selectedTicket.ticket_no}</span></div>
-                    <div className="flex justify-between"><span className="text-slate-500">设备:</span> <span>{selectedTicket.product_name} ({selectedTicket.device_sn})</span></div>
-                    <div className="flex justify-between"><span className="text-slate-500">故障:</span> <span>{selectedTicket.issue_description}</span></div>
+                <div className="bg-[var(--ew-surface-low)] p-4 rounded-lg space-y-2 text-sm border border-[var(--ew-outline-soft)]">
+                    <div className="flex justify-between"><span className="text-[var(--ew-text-muted)]">工单号:</span> <span className="font-mono">{selectedTicket.ticket_no}</span></div>
+                    <div className="flex justify-between"><span className="text-[var(--ew-text-muted)]">设备:</span> <span>{selectedTicket.product_name} ({selectedTicket.device_sn})</span></div>
+                    <div className="flex justify-between"><span className="text-[var(--ew-text-muted)]">故障:</span> <span>{selectedTicket.issue_description}</span></div>
                 </div>
 
                 {/* Read-only fields view */}
@@ -557,14 +557,14 @@ export const RepairList: React.FC = () => {
                     location="DETAIL_BASIC"
                 />
 
-                <div className="grid grid-cols-2 gap-4 pt-4 border-t border-slate-100">
+                <div className="grid grid-cols-2 gap-4 pt-4 border-t border-[var(--ew-outline-soft)]">
                     <button 
                         onClick={() => handleStatusUpdate('维修中')}
                         disabled={selectedTicket.status_name === '维修中'}
                         className={`flex flex-col items-center justify-center p-6 border-2 rounded-xl transition-all
                             ${selectedTicket.status_name === '维修中' 
-                                ? 'border-amber-500 bg-amber-50 text-amber-700 cursor-default ring-2 ring-amber-200' 
-                                : 'border-slate-200 hover:border-amber-400 hover:bg-amber-50 text-slate-600 hover:text-amber-700'}`}
+                                ? 'border-[var(--ew-outline-soft)] bg-[var(--ew-tertiary-tint)] text-[var(--ew-tertiary)] cursor-default ring-2 ring-amber-200' 
+                                : 'border-[var(--ew-outline-soft)] hover:border-amber-400 hover:bg-[var(--ew-tertiary-tint)] text-[var(--ew-text-secondary)] hover:text-[var(--ew-tertiary)]'}`}
                     >
                         <Wrench size={32} className="mb-2" />
                         <span className="font-bold">开始维修</span>
@@ -574,7 +574,7 @@ export const RepairList: React.FC = () => {
                     <button 
                         onClick={() => handleStatusUpdate('已完成')}
                         disabled={selectedTicket.status_name === '已完成'}
-                         className="flex flex-col items-center justify-center p-6 border-2 border-slate-200 rounded-xl hover:border-emerald-400 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 transition-all"
+                         className="flex flex-col items-center justify-center p-6 border-2 border-[var(--ew-outline-soft)] rounded-xl hover:border-emerald-400 hover:bg-[var(--ew-primary-tint)] text-[var(--ew-text-secondary)] hover:text-[var(--ew-primary)] transition-all"
                     >
                         <FileCheck size={32} className="mb-2" />
                         <span className="font-bold">维修完成</span>

@@ -3,30 +3,18 @@ import { ExecutionStatus, FinancialStatus, calculateProgress, getProgressColor, 
 
 type BadgeVariant = 'execution' | 'financial' | 'progress' | 'custom';
 type BadgeSize = 'sm' | 'md' | 'lg';
+type StatusTone = ProgressColor | 'info' | 'danger' | 'warning' | 'success' | 'neutral' | 'blue' | 'purple' | 'red';
 
 interface StatusBadgeProps {
-  /** 状态值 */
   status?: ExecutionStatus | FinancialStatus | string;
-  /** 徽章变体类型 */
   variant?: BadgeVariant;
-  /** 徽章大小 */
   size?: BadgeSize;
-  /** 自定义标签文本 */
   label?: string;
-  /** 自定义颜色 */
-  color?: ProgressColor | 'blue' | 'red' | 'purple';
-  /** 是否显示圆点 */
+  color?: StatusTone;
   showDot?: boolean;
-  /** 自定义类名 */
   className?: string;
 }
 
-/**
- * 状态徽章组件
- * Requirements: 1.4, 2.4, 3.4, 4.4
- * - 执行状态标签（未开始/部分执行/已完成）
- * - 财务状态标签（未开始/部分完成/已结清/已收齐）
- */
 export const StatusBadge: React.FC<StatusBadgeProps> = ({
   status,
   variant = 'execution',
@@ -36,31 +24,25 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
   showDot = true,
   className = '',
 }) => {
-  // 获取显示文本和颜色
-  const { displayLabel, displayColor } = getStatusDisplay(status, variant as BadgeVariant, label, color);
-
-  // 尺寸类名
-  const sizeClass = getSizeClass(size as BadgeSize);
-
-  // 颜色类名
-  const colorClass = getBadgeColorClass(displayColor);
+  const resolvedVariant = variant as BadgeVariant;
+  const resolvedSize = size as BadgeSize;
+  const { displayLabel, displayColor } = getStatusDisplay(status, resolvedVariant, label, color);
+  const sizeClass = getSizeClass(resolvedSize);
+  const toneStyle = getBadgeToneStyle(displayColor);
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 font-medium rounded-full border ${sizeClass} ${colorClass} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-full border font-semibold tracking-[0.15em] ${sizeClass} ${className}`}
+      style={toneStyle.container}
     >
       {showDot && (
-        <span className={`w-1.5 h-1.5 rounded-full ${getDotColorClass(displayColor)}`} />
+        <span className="h-1.5 w-1.5 rounded-full" style={toneStyle.dot} />
       )}
       {displayLabel}
     </span>
   );
 };
 
-/**
- * 执行状态徽章
- * Requirements: 1.4, 3.4
- */
 export const ExecutionStatusBadge: React.FC<{
   status: ExecutionStatus;
   type?: 'delivery' | 'shipment';
@@ -82,10 +64,6 @@ export const ExecutionStatusBadge: React.FC<{
   );
 };
 
-/**
- * 财务状态徽章
- * Requirements: 2.4, 4.4
- */
 export const FinancialStatusBadge: React.FC<{
   status: FinancialStatus;
   type?: 'payment' | 'receipt';
@@ -107,10 +85,6 @@ export const FinancialStatusBadge: React.FC<{
   );
 };
 
-/**
- * 进度徽章 - 根据当前值和总值自动计算状态
- * Requirements: 8.4
- */
 export const ProgressBadge: React.FC<{
   current: number;
   total: number;
@@ -121,7 +95,6 @@ export const ProgressBadge: React.FC<{
 }> = ({
   current,
   total,
-  type = 'execution',
   labels = { notStarted: '未开始', partial: '进行中', completed: '已完成' },
   size = 'md',
   className = '',
@@ -129,14 +102,11 @@ export const ProgressBadge: React.FC<{
   const progress = calculateProgress(current, total);
   const progressColor = getProgressColor(progress);
 
-  let displayLabel: string;
-  if (progress >= 100) {
-    displayLabel = labels.completed;
-  } else if (progress === 0) {
-    displayLabel = labels.notStarted;
-  } else {
-    displayLabel = labels.partial;
-  }
+  const displayLabel = progress >= 100
+    ? labels.completed
+    : progress === 0
+      ? labels.notStarted
+      : labels.partial;
 
   return (
     <StatusBadge
@@ -149,60 +119,38 @@ export const ProgressBadge: React.FC<{
   );
 };
 
-// ============================================
-// 辅助函数
-// ============================================
-
-/**
- * 获取状态显示信息
- */
 function getStatusDisplay(
   status: ExecutionStatus | FinancialStatus | string | undefined,
   variant: BadgeVariant,
   customLabel?: string,
-  customColor?: ProgressColor | 'blue' | 'red' | 'purple'
-): { displayLabel: string; displayColor: ProgressColor | 'blue' | 'red' | 'purple' } {
-  // 如果有自定义标签和颜色，直接使用
+  customColor?: StatusTone
+): { displayLabel: string; displayColor: StatusTone } {
   if (customLabel && customColor) {
     return { displayLabel: customLabel, displayColor: customColor };
   }
 
-  // 根据状态和变体类型确定显示内容
   if (variant === 'execution' || variant === 'financial') {
     switch (status) {
       case 'COMPLETED':
-        return {
-          displayLabel: customLabel || '已完成',
-          displayColor: customColor || 'green',
-        };
+        return { displayLabel: customLabel || '已完成', displayColor: customColor || 'success' };
       case 'PARTIAL':
-        return {
-          displayLabel: customLabel || '部分完成',
-          displayColor: customColor || 'yellow',
-        };
+        return { displayLabel: customLabel || '部分完成', displayColor: customColor || 'warning' };
       case 'NOT_STARTED':
       default:
-        return {
-          displayLabel: customLabel || '未开始',
-          displayColor: customColor || 'gray',
-        };
+        return { displayLabel: customLabel || '未开始', displayColor: customColor || 'neutral' };
     }
   }
 
-  // 默认返回
   return {
     displayLabel: customLabel || String(status || '未知'),
-    displayColor: customColor || 'gray',
+    displayColor: customColor || 'neutral',
   };
 }
 
-/**
- * 获取尺寸类名
- */
 function getSizeClass(size: BadgeSize): string {
   switch (size) {
     case 'sm':
-      return 'px-2 py-0.5 text-xs';
+      return 'px-2 py-0.5 text-[11px]';
     case 'lg':
       return 'px-3.5 py-1.5 text-sm';
     case 'md':
@@ -211,46 +159,60 @@ function getSizeClass(size: BadgeSize): string {
   }
 }
 
-/**
- * 获取徽章背景和边框颜色类名
- * Property 11: 进度状态颜色映射
- */
-function getBadgeColorClass(color: ProgressColor | 'blue' | 'red' | 'purple'): string {
+function getBadgeToneStyle(color: StatusTone) {
   switch (color) {
     case 'green':
-      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    case 'success':
+      return {
+        container: {
+          background: 'var(--ew-primary-tint)',
+          color: 'var(--ew-primary)',
+          borderColor: 'color-mix(in srgb, var(--ew-primary) 18%, transparent)',
+        },
+        dot: { background: 'var(--ew-primary)' },
+      };
     case 'yellow':
-      return 'bg-amber-50 text-amber-700 border-amber-200';
+    case 'warning':
+      return {
+        container: {
+          background: 'var(--ew-tertiary-tint)',
+          color: 'var(--ew-tertiary)',
+          borderColor: 'color-mix(in srgb, var(--ew-tertiary) 18%, transparent)',
+        },
+        dot: { background: 'var(--ew-tertiary)' },
+      };
     case 'blue':
-      return 'bg-blue-50 text-blue-700 border-blue-200';
-    case 'red':
-      return 'bg-red-50 text-red-700 border-red-200';
     case 'purple':
-      return 'bg-purple-50 text-purple-700 border-purple-200';
-    case 'gray':
-    default:
-      return 'bg-slate-50 text-slate-600 border-slate-200';
-  }
-}
-
-/**
- * 获取圆点颜色类名
- */
-function getDotColorClass(color: ProgressColor | 'blue' | 'red' | 'purple'): string {
-  switch (color) {
-    case 'green':
-      return 'bg-emerald-500';
-    case 'yellow':
-      return 'bg-amber-500';
-    case 'blue':
-      return 'bg-blue-500';
+    case 'info':
+      return {
+        container: {
+          background: 'var(--ew-secondary-tint)',
+          color: 'var(--ew-secondary)',
+          borderColor: 'color-mix(in srgb, var(--ew-secondary) 18%, transparent)',
+        },
+        dot: { background: 'var(--ew-secondary)' },
+      };
     case 'red':
-      return 'bg-red-500';
-    case 'purple':
-      return 'bg-purple-500';
+    case 'danger':
+      return {
+        container: {
+          background: 'var(--ew-error-tint)',
+          color: 'var(--ew-error)',
+          borderColor: 'color-mix(in srgb, var(--ew-error) 18%, transparent)',
+        },
+        dot: { background: 'var(--ew-error)' },
+      };
     case 'gray':
+    case 'neutral':
     default:
-      return 'bg-slate-400';
+      return {
+        container: {
+          background: 'color-mix(in srgb, var(--ew-surface-highest) 72%, transparent)',
+          color: 'var(--ew-text-secondary)',
+          borderColor: 'var(--ew-outline-soft)',
+        },
+        dot: { background: 'var(--ew-text-muted)' },
+      };
   }
 }
 

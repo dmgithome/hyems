@@ -116,43 +116,43 @@ export const CustomerLinkSelector: React.FC<CustomerLinkSelectorProps> = ({
 
   return (
     <div className="space-y-3">
-      <label className="block text-sm font-medium text-slate-700">
-        关联客户 <span className="text-red-500">*</span>
+      <label className="block text-sm font-medium text-[var(--ew-text-secondary)]">
+        关联客户 <span className="text-[var(--ew-error)]">*</span>
       </label>
       
       {/* 已选客户展示 */}
       {selectedCustomers.length > 0 && (
-        <div className="flex flex-wrap gap-2 p-3 bg-slate-50 rounded-lg border border-slate-200">
+        <div className="flex flex-wrap gap-2 p-3 bg-[var(--ew-surface-low)] rounded-lg border border-[var(--ew-outline-soft)]">
           {selectedCustomers.map(customer => (
             <div
               key={customer.id}
               className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-sm ${
                 customer.id === primaryId
-                  ? 'bg-blue-100 text-blue-800 border border-blue-300'
-                  : 'bg-white text-slate-700 border border-slate-300'
+                  ? 'bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] border border-[var(--ew-outline-soft)]'
+                  : 'bg-[var(--ew-surface)] text-[var(--ew-text-secondary)] border border-[var(--ew-outline-soft)]'
               }`}
             >
               {customer.id === primaryId && (
-                <Star size={12} className="text-blue-600 fill-blue-600" />
+                <Star size={12} className="text-[var(--ew-secondary)] fill-[var(--ew-secondary)]" />
               )}
               <span>{customer.name}</span>
               {customer.id !== primaryId && (
                 <button
                   type="button"
                   onClick={() => setPrimary(customer.id)}
-                  className="p-0.5 hover:bg-slate-100 rounded"
+                  className="p-0.5 hover:bg-[var(--ew-surface-low)] rounded"
                   title="设为主关联"
                 >
-                  <Star size={12} className="text-slate-400" />
+                  <Star size={12} className="text-[var(--ew-text-muted)]" />
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => removeSelected(customer.id)}
-                className="p-0.5 hover:bg-slate-100 rounded"
+                className="p-0.5 hover:bg-[var(--ew-surface-low)] rounded"
                 title="移除"
               >
-                <X size={12} className="text-slate-400" />
+                <X size={12} className="text-[var(--ew-text-muted)]" />
               </button>
             </div>
           ))}
@@ -161,26 +161,26 @@ export const CustomerLinkSelector: React.FC<CustomerLinkSelectorProps> = ({
 
       {/* 搜索框 */}
       <div className="relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" size={16} />
         <input
           type="text"
           placeholder="搜索客户..."
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
-          className="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900"
+          className="w-full pl-10 pr-4 py-2 border border-[var(--ew-outline-soft)] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] bg-[var(--ew-surface)] text-[var(--ew-text-primary)]"
         />
       </div>
 
       {/* 客户列表 */}
-      <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg">
+      <div className="max-h-48 overflow-y-auto border border-[var(--ew-outline-soft)] rounded-lg">
         {loading ? (
-          <div className="p-4 text-center text-slate-400 text-sm">加载中...</div>
+          <div className="p-4 text-center text-[var(--ew-text-muted)] text-sm">加载中...</div>
         ) : filteredCustomers.length === 0 ? (
-          <div className="p-4 text-center text-slate-400 text-sm">
+          <div className="p-4 text-center text-[var(--ew-text-muted)] text-sm">
             {searchTerm ? '未找到匹配的客户' : '暂无客户数据'}
           </div>
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[color-mix(in_srgb,var(--ew-surface-highest)_65%,transparent)]">
             {filteredCustomers.map(customer => {
               const isSelected = selectedIds.includes(customer.id);
               const isPrimary = customer.id === primaryId;
@@ -189,21 +189,21 @@ export const CustomerLinkSelector: React.FC<CustomerLinkSelectorProps> = ({
                 <div
                   key={customer.id}
                   className={`flex items-center justify-between px-3 py-2 cursor-pointer transition-colors ${
-                    isSelected ? 'bg-blue-50' : 'hover:bg-slate-50'
+                    isSelected ? 'bg-[var(--ew-secondary-tint)]' : 'hover:bg-[var(--ew-surface-low)]'
                   }`}
                   onClick={() => toggleSelect(customer.id)}
                 >
                   <div className="flex items-center gap-2">
                     <div className={`w-5 h-5 rounded border flex items-center justify-center ${
                       isSelected 
-                        ? 'bg-blue-600 border-blue-600' 
-                        : 'border-slate-300'
+                        ? 'bg-[var(--ew-secondary)] border-[var(--ew-outline-soft)]'
+                        : 'border-[var(--ew-outline-soft)]'
                     }`}>
-                      {isSelected && <Check size={14} className="text-white" />}
+                      {isSelected && <Check size={14} className="text-[var(--ew-on-primary)]" />}
                     </div>
-                    <span className="text-sm text-slate-800">{customer.name}</span>
+                    <span className="text-sm text-[var(--ew-text-primary)]">{customer.name}</span>
                     {isPrimary && (
-                      <span className="text-xs text-blue-600 bg-blue-100 px-1.5 py-0.5 rounded">
+                      <span className="text-xs text-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] px-1.5 py-0.5 rounded">
                         主关联
                       </span>
                     )}
@@ -215,7 +215,7 @@ export const CustomerLinkSelector: React.FC<CustomerLinkSelectorProps> = ({
                         e.stopPropagation();
                         setPrimary(customer.id);
                       }}
-                      className="text-xs text-slate-500 hover:text-blue-600 px-2 py-1 hover:bg-blue-50 rounded"
+                      className="text-xs text-[var(--ew-text-muted)] hover:text-[var(--ew-secondary)] px-2 py-1 hover:bg-[var(--ew-secondary-tint)] rounded"
                     >
                       设为主关联
                     </button>
@@ -229,15 +229,15 @@ export const CustomerLinkSelector: React.FC<CustomerLinkSelectorProps> = ({
 
       {/* 错误提示 */}
       {hasError && (
-        <div className="flex items-center gap-1.5 text-red-600 text-sm">
+        <div className="flex items-center gap-1.5 text-[var(--ew-error)] text-sm">
           <AlertCircle size={14} />
           <span>{error || '请至少选择一个关联客户'}</span>
         </div>
       )}
 
       {/* 提示信息 */}
-      <p className="text-xs text-slate-500">
-        选择与该终端客户关联的客户，带 <Star size={10} className="inline text-blue-600 fill-blue-600" /> 标记的为主关联客户
+      <p className="text-xs text-[var(--ew-text-muted)]">
+        选择与该终端客户关联的客户，带 <Star size={10} className="inline text-[var(--ew-secondary)] fill-[var(--ew-secondary)]" /> 标记的为主关联客户
       </p>
     </div>
   );

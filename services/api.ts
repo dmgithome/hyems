@@ -40,10 +40,17 @@ import type {
     InvoiceCreateResult,
 } from '../shared/schemas/contract';
 import { getCompanyTypeLabel } from '../shared/domain/company';
-import { notifyRefresh } from '../store/useStore';
+import { notifyRefresh, useStore } from '../store/useStore';
 import type { RefreshDomain } from '../store/useStore';
+import type {
+    CurrentUser, Department, Role, UserDetail, UserSummary, UserInput, Delegation, HandoverPreview,
+} from '../types';
+import type { PermissionDef } from '../shared/domain/permissions';
 
-const API_URL = import.meta.env.PROD ? '/api' : 'http://localhost:3001/api';
+// 开发时由 Vite 代理到后端（同源，登录 Cookie 直接生效）
+const API_URL = '/api';
+// 后端不可用时是否退回本地演示数据（仅演示用，正式使用必须走后端权限校验）
+const USE_MOCK_FALLBACK = import.meta.env.VITE_API_MOCK === '1';
 
 // --- MOCK STORAGE HELPERS (Fallback) ---
 const STORAGE_KEYS = {
@@ -93,20 +100,20 @@ const mockStore = {
 const getDefaultMockEnums = (): EnumType[] => {
     const defaults: EnumType[] = [
         { code: 'COMPANY_TYPE', name: '企业类型', items: [
-            {id: 'SUPPLIER', label: '供应商', color: 'blue'},
-            {id: 'CUSTOMER', label: '客户', color: 'green'},
-            {id: 'LOGISTICS', label: '物流商', color: 'orange'},
-            {id: 'MANUFACTURER', label: '生产商', color: 'purple'},
-            {id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'purple'}
+            {id: 'SUPPLIER', label: '供应商', color: 'info'},
+            {id: 'CUSTOMER', label: '客户', color: 'success'},
+            {id: 'LOGISTICS', label: '物流商', color: 'warning'},
+            {id: 'MANUFACTURER', label: '生产商', color: 'info'},
+            {id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'info'}
         ] },
-        { code: 'MATERIAL_ATTRIBUTE', name: '物料属性', items: [{id: 'FINISHED', label: '成品', color: 'indigo'}, {id: 'PART', label: '原材料', color: 'slate'}] },
+        { code: 'MATERIAL_ATTRIBUTE', name: '物料属性', items: [{id: 'FINISHED', label: '成品', color: 'info'}, {id: 'PART', label: '原材料', color: 'neutral'}] },
         {
             code: 'WAREHOUSE',
             name: '仓库',
             items: [
-                { id: '主仓库-A区', label: '主仓库-A区', color: 'blue' },
-                { id: '主仓库-B区', label: '主仓库-B区', color: 'indigo' },
-                { id: '备件仓库', label: '备件仓库', color: 'emerald' },
+                { id: '主仓库-A区', label: '主仓库-A区', color: 'info' },
+                { id: '主仓库-B区', label: '主仓库-B区', color: 'info' },
+                { id: '备件仓库', label: '备件仓库', color: 'success' },
             ],
         } as any,
     ];
@@ -449,23 +456,37 @@ async function handleMockRequest(endpoint: string, method: string, body?: any) {
 
 
 // --- CORE REQUEST HANDLER ---
+export class ApiError extends Error {
+    constructor(message: string, public status: number, public code?: string) {
+        super(message);
+    }
+}
+
 async function request(endpoint: string, options: RequestInit = {}) {
     try {
         // Attempt Real Backend
-        const res = await fetch(`${API_URL}${endpoint}`, options);
+        const res = await fetch(`${API_URL}${endpoint}`, { credentials: 'include', ...options });
         if (!res.ok) {
             // Handle backend errors (4xx, 5xx)
             const errText = await res.text();
             let errJson;
             try { errJson = JSON.parse(errText); } catch(e) {}
-            
-            throw new Error(errJson?.error || `Server Error: ${res.status}`);
+
+            // 会话失效：回到登录页；首次登录未改密：显示改密页
+            if (res.status === 401 && !endpoint.startsWith('/auth/login')) {
+                useStore.getState().setCurrentUser(null);
+            }
+            if (res.status === 403 && errJson?.code === 'PASSWORD_CHANGE_REQUIRED') {
+                const user = useStore.getState().currentUser;
+                if (user) useStore.getState().setCurrentUser({ ...user, must_change_password: true });
+            }
+            throw new ApiError(errJson?.error || `Server Error: ${res.status}`, res.status, errJson?.code);
         }
         return await res.json();
     } catch (e) {
         // Only fallback to mock if connection refused (fetch failed completely), 
         // NOT if server returned 409/500 explicitly.
-        if (e instanceof TypeError && e.message.includes('Failed to fetch')) {
+        if (USE_MOCK_FALLBACK && e instanceof TypeError && e.message.includes('Failed to fetch')) {
              const method = options.method || 'GET';
              const body = options.body ? JSON.parse(options.body as string) : undefined;
              console.log(`[API] Backend unreachable. Using local mock for ${method} ${endpoint}`);
@@ -494,7 +515,65 @@ export interface PaginatedResponse<T> {
     limit: number;
 }
 
+const json = (method: string, body?: unknown): RequestInit => ({
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+});
+
 export const api = {
+    // Auth（S1）
+    login: (mobile: string, password: string, client: 'PC' | 'MOBILE' = 'PC') =>
+        request('/auth/login', json('POST', { mobile, password, client })) as Promise<{ user: CurrentUser }>,
+    logout: () => request('/auth/logout', json('POST')) as Promise<{ success: boolean }>,
+    getMe: () => request('/auth/me') as Promise<CurrentUser>,
+    changePassword: (old_password: string, new_password: string) =>
+        request('/auth/change-password', json('POST', { old_password, new_password })) as Promise<{ success: boolean }>,
+
+    // Organization（S1）
+    getDepartments: () => request('/departments') as Promise<Department[]>,
+    createDepartment: (data: { name: string; parent_id: number; sort_order?: number }) =>
+        mutate<Department>('/departments', json('POST', data), ['users']),
+    updateDepartment: (id: number, data: { name: string; parent_id: number | null; sort_order?: number }) =>
+        mutate<Department>(`/departments/${id}`, json('PUT', data), ['users']),
+    deleteDepartment: (id: number) => mutate<{ success: boolean }>(`/departments/${id}`, json('DELETE'), ['users']),
+    /** 选人列表：只含在职用户，可按角色过滤 */
+    getUserOptions: (params: { q?: string; role?: string[]; department_id?: number } = {}) => {
+        const qs = new URLSearchParams();
+        if (params.q) qs.set('q', params.q);
+        if (params.role?.length) qs.set('role', params.role.join(','));
+        if (params.department_id) qs.set('department_id', String(params.department_id));
+        return request(`/users?${qs.toString()}`) as Promise<UserSummary[]>;
+    },
+    getUsers: (params: { q?: string; role?: string; department_id?: number; status?: string } = {}) => {
+        const qs = new URLSearchParams();
+        Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== '' && v !== null) qs.set(k, String(v)); });
+        return request(`/users?${qs.toString()}`) as Promise<UserDetail[]>;
+    },
+    createUser: (data: UserInput) =>
+        mutate<{ user: UserDetail; initial_password: string }>('/users', json('POST', data), ['users']),
+    updateUser: (id: number, data: UserInput) => mutate<UserDetail>(`/users/${id}`, json('PUT', data), ['users']),
+    resetUserPassword: (id: number) => mutate<{ initial_password: string }>(`/users/${id}/reset-password`, json('POST'), ['users']),
+    getHandoverPreview: (id: number) => request(`/users/${id}/handover-preview`) as Promise<HandoverPreview>,
+    disableUser: (id: number, data: { task_receiver_id?: number | null; contract_receiver_id?: number | null; new_manager_id?: number | null }) =>
+        mutate<{ success: boolean }>(`/users/${id}/disable`, json('POST', data), ['users', 'contracts']),
+    enableUser: (id: number) => mutate<UserDetail>(`/users/${id}/enable`, json('POST'), ['users']),
+    getRoles: () => request('/roles') as Promise<Role[]>,
+    getPermissions: () => request('/permissions') as Promise<PermissionDef[]>,
+    createRole: (data: { code: string; name: string; description?: string; permissions: string[] }) =>
+        mutate<Role>('/roles', json('POST', data), ['users']),
+    updateRole: (code: string, data: { name: string; description?: string; permissions: string[] }) =>
+        mutate<Role>(`/roles/${code}`, json('PUT', data), ['users']),
+    deleteRole: (code: string) => mutate<{ success: boolean }>(`/roles/${code}`, json('DELETE'), ['users']),
+    getDelegations: (all = false) => request(`/delegations${all ? '?all=1' : ''}`) as Promise<Delegation[]>,
+    createDelegation: (data: { user_id?: number; delegate_user_id: number; start_at: string; end_at: string; reason?: string }) =>
+        mutate<Delegation>('/delegations', json('POST', data), ['users']),
+    cancelDelegation: (id: number) => mutate<{ success: boolean }>(`/delegations/${id}/cancel`, json('POST'), ['users']),
+    transferContractOwner: (type: 'purchase' | 'sales', id: number, owner_id: number, reason?: string) =>
+        mutate<{ success: boolean; owner_id: number; owner_name: string }>(
+            `/${type}-contracts/${id}/owner`, json('PUT', { owner_id, reason }), ['contracts']
+        ),
+
     // Companies
     getCompanies: () => request('/companies'),
     // 创建合作伙伴 - Requirements: 2.1, 2.3

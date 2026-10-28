@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { Can } from './Can';
 import { api, generateCode } from '../services/api';
 import { 
   LoanContract, LoanOrder, Company, TerminalCustomer, EnumItem,
@@ -23,7 +24,7 @@ import {
 // 状态徽章组件
 const StatusBadge: React.FC<{ status: LoanContractStatus }> = ({ status }) => {
   const config = LOAN_CONTRACT_STATUS[status];
-  if (!config) return <span className="text-slate-500">-</span>;
+  if (!config) return <span className="ew-pill ew-pill-neutral">-</span>;
   
   const c = getColorMap(config.color);
   return (
@@ -39,7 +40,7 @@ const StatusBadge: React.FC<{ status: LoanContractStatus }> = ({ status }) => {
 // 押金状态徽章组件
 const DepositStatusBadge: React.FC<{ status: DepositStatus }> = ({ status }) => {
   const config = DEPOSIT_STATUS[status];
-  if (!config) return <span className="text-slate-500">-</span>;
+  if (!config) return <span className="ew-pill ew-pill-neutral">-</span>;
   
   const c = getColorMap(config.color);
   return (
@@ -58,7 +59,7 @@ const ExpiryWarningBadge: React.FC<{ contract: LoanContract }> = ({ contract }) 
   if (!isExpiring) return null;
   
   return (
-    <span className="flex items-center gap-1 px-2 py-1 bg-amber-50 text-amber-700 rounded-full text-xs font-medium border border-amber-200">
+    <span className="ew-pill ew-pill-warning">
       <AlertTriangle size={12} />
       即将到期
     </span>
@@ -310,45 +311,48 @@ export const LoanContractList: React.FC = () => {
   const renderLoanOrderStatus = (order: LoanOrder) => {
     const isOverdue = order.status === 'ACTIVE' && new Date(order.due_date) < new Date();
     if (order.status === 'RETURNED') {
-      return <span className="text-slate-500 text-xs">已归还</span>;
+      return <span className="text-[var(--ew-text-muted)] text-xs">已归还</span>;
     }
     if (isOverdue) {
-      return <span className="text-red-600 text-xs font-bold">已逾期</span>;
+      return <span className="text-[var(--ew-error)] text-xs font-bold">已逾期</span>;
     }
-    return <span className="text-emerald-600 text-xs">借出中</span>;
+    return <span className="text-[var(--ew-primary)] text-xs">借出中</span>;
   };
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">出借合同管理</h1>
-          <p className="text-slate-500">管理设备借用协议，跟踪押金和借出单。</p>
+          <div className="ew-kicker">loan contracts</div>
+          <h1 className="ew-page-title">出借合同管理</h1>
+          <p className="ew-page-subtitle">管理设备借用协议，跟踪押金和借出单。</p>
         </div>
-        <button 
-          onClick={openCreate}
-          className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors shadow-sm"
-        >
-          <Plus size={18} />
-          新建出借合同
-        </button>
+        <Can perm="loan_contract.edit">
+          <button
+            onClick={openCreate}
+            className="ew-btn-primary"
+          >
+            <Plus size={18} />
+            新建出借合同
+          </button>
+        </Can>
       </div>
 
       {/* 搜索和筛选栏 */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-        <div className="flex flex-wrap gap-4 items-center">
+      <div className="ew-card p-4">
+        <div className="ew-table-toolbar">
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-            <input 
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" size={16} />
+            <input
               type="text"
               placeholder="搜索合同编号、客户名称..."
-              className="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="ew-input pl-10"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
           <select
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="ew-input"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
           >
@@ -361,10 +365,10 @@ export const LoanContractList: React.FC = () => {
       </div>
 
       {/* 合同列表 */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div className="ew-card p-0 overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+          <table className="ew-table w-full text-sm text-left">
+            <thead>
               <tr>
                 <th className="px-6 py-4">合同编号</th>
                 <th className="px-6 py-4">客户</th>
@@ -376,40 +380,40 @@ export const LoanContractList: React.FC = () => {
                 <th className="px-6 py-4 text-right">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-[color-mix(in_srgb,var(--ew-surface-highest)_65%,transparent)]">
               {isLoading ? (
                 <tr>
-                  <td colSpan={8} className="px-6 py-8 text-center text-slate-400">
+                  <td colSpan={8} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">
                     加载数据中...
                   </td>
                 </tr>
               ) : filteredContracts.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-6 py-8 text-center text-slate-400">
+                  <td colSpan={8} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">
                     暂无出借合同记录。
                   </td>
                 </tr>
               ) : (
                 filteredContracts.map((contract) => (
-                  <tr key={contract.id} className="hover:bg-slate-50 transition-colors">
+                  <tr key={contract.id}>
                     <td className="px-6 py-4">
-                      <span className="font-mono font-medium text-slate-900">{contract.contract_no}</span>
+                      <span className="font-mono font-medium text-[var(--ew-text-primary)]">{contract.contract_no}</span>
                     </td>
                     <td className="px-6 py-4">
-                      <div className="font-medium text-slate-800">{contract.customer_name}</div>
+                      <div className="font-medium text-[var(--ew-text-primary)]">{contract.customer_name}</div>
                     </td>
-                    <td className="px-6 py-4 text-slate-600">
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)]">
                       {contract.terminal_customer_name || '-'}
                     </td>
                     <td className="px-6 py-4">
-                      <div className="flex items-center gap-2 text-xs text-slate-600">
+                      <div className="flex items-center gap-2 text-xs text-[var(--ew-text-secondary)]">
                         <Calendar size={12} />
                         {contract.start_date} ~ {contract.end_date}
                       </div>
                     </td>
                     <td className="px-6 py-4">
                       <div className="space-y-1">
-                        <div className="font-medium text-slate-800">
+                        <div className="font-medium text-[var(--ew-text-primary)]">
                           {contract.deposit_amount > 0 ? `¥${contract.deposit_amount.toLocaleString()}` : '免押金'}
                         </div>
                         <DepositStatusBadge status={contract.deposit_status} />
@@ -425,7 +429,7 @@ export const LoanContractList: React.FC = () => {
                       <div className="flex justify-end gap-2">
                         <button 
                           onClick={() => openDetail(contract)}
-                          className="flex items-center gap-1 text-slate-500 hover:text-slate-800 font-medium text-xs px-2 py-1"
+                          className="ew-btn-outline ew-btn-sm"
                         >
                           <Eye size={14} />
                           详情
@@ -433,7 +437,7 @@ export const LoanContractList: React.FC = () => {
                         {contract.status === 'DRAFT' && (
                           <button 
                             onClick={() => handleStatusChange(contract, 'ACTIVE')}
-                            className="flex items-center gap-1 text-emerald-600 hover:text-emerald-800 font-medium text-xs bg-emerald-50 px-3 py-1.5 rounded hover:bg-emerald-100 border border-emerald-200"
+                            className="ew-btn-secondary px-3 py-2"
                           >
                             <CheckCircle size={12} />
                             生效
@@ -442,7 +446,7 @@ export const LoanContractList: React.FC = () => {
                         {contract.status === 'ACTIVE' && (
                           <button 
                             onClick={() => handleStatusChange(contract, 'COMPLETED')}
-                            className="flex items-center gap-1 text-blue-600 hover:text-blue-800 font-medium text-xs bg-blue-50 px-3 py-1.5 rounded hover:bg-blue-100 border border-blue-200"
+                            className="ew-btn-primary ew-btn-sm"
                           >
                             <CheckCircle size={12} />
                             结束
@@ -462,10 +466,10 @@ export const LoanContractList: React.FC = () => {
       <Modal isOpen={createModalOpen} onClose={() => setCreateModalOpen(false)} title="新建出借合同">
         <form id="createLoanContract" onSubmit={handleCreate} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">客户 *</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">客户 *</label>
             <select 
               required 
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+              className="ew-input"
               value={createForm.customerId} 
               onChange={e => setCreateForm({...createForm, customerId: Number(e.target.value), terminalCustomerId: 0})}
             >
@@ -475,10 +479,10 @@ export const LoanContractList: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">终端客户 *</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户 *</label>
             <select
               required
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+              className="ew-input"
               value={createForm.terminalCustomerId}
               disabled={!createForm.customerId || terminalCustomersLoading}
               onChange={e => setCreateForm({ ...createForm, terminalCustomerId: Number(e.target.value) })}
@@ -492,21 +496,21 @@ export const LoanContractList: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">开始日期 *</label>
+              <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">开始日期 *</label>
               <input 
                 type="date" 
                 required 
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                className="ew-input"
                 value={createForm.startDate} 
                 onChange={e => setCreateForm({...createForm, startDate: e.target.value})}
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">结束日期 *</label>
+              <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">结束日期 *</label>
               <input 
                 type="date" 
                 required 
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                className="ew-input"
                 value={createForm.endDate} 
                 onChange={e => setCreateForm({...createForm, endDate: e.target.value})}
               />
@@ -514,14 +518,14 @@ export const LoanContractList: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">押金金额</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">押金金额</label>
             <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">¥</span>
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]">¥</span>
               <input 
                 type="number" 
                 min="0"
                 step="0.01"
-                className="w-full pl-8 pr-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                className="w-full ew-input pl-8"
                 placeholder="0 表示免押金"
                 value={createForm.depositAmount || ''} 
                 onChange={e => setCreateForm({...createForm, depositAmount: Number(e.target.value) || 0})}
@@ -530,9 +534,9 @@ export const LoanContractList: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">合同条款</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">合同条款</label>
             <textarea 
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900 resize-none"
+              className="ew-input resize-none"
               rows={3}
               placeholder="借用条款、注意事项等..."
               value={createForm.terms} 
@@ -541,10 +545,10 @@ export const LoanContractList: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">备注</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">备注</label>
             <input 
               type="text" 
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+              className="ew-input"
               placeholder="其他备注信息..."
               value={createForm.remarks} 
               onChange={e => setCreateForm({...createForm, remarks: e.target.value})}
@@ -563,14 +567,14 @@ export const LoanContractList: React.FC = () => {
           <button 
             type="button" 
             onClick={() => setCreateModalOpen(false)} 
-            className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm"
+            className="ew-btn-outline"
           >
             取消
           </button>
           <button 
             type="submit" 
             form="createLoanContract" 
-            className="px-4 py-2 bg-indigo-600 text-white rounded-lg font-medium text-sm hover:bg-indigo-700"
+            className="ew-btn-primary"
           >
             创建合同
           </button>
@@ -584,49 +588,49 @@ export const LoanContractList: React.FC = () => {
         title="出借合同详情"
       >
         {detailLoading ? (
-          <div className="py-8 text-center text-slate-400">加载中...</div>
+          <div className="py-8 text-center text-[var(--ew-text-muted)]">加载中...</div>
         ) : selectedContract ? (
           <div className="space-y-6">
             {/* 基本信息 */}
-            <div className="bg-slate-50 p-4 rounded-lg space-y-3 text-sm border border-slate-200">
+            <div className="bg-[var(--ew-surface-low)] p-4 rounded-lg space-y-3 text-sm border border-[var(--ew-outline-soft)]">
               <div className="flex justify-between items-center">
-                <span className="text-slate-500">合同编号:</span>
+                <span className="text-[var(--ew-text-muted)]">合同编号:</span>
                 <span className="font-mono font-medium">{selectedContract.contract_no}</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-slate-500">客户:</span>
+                <span className="text-[var(--ew-text-muted)]">客户:</span>
                 <span>{selectedContract.customer_name}</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-slate-500">终端客户:</span>
+                <span className="text-[var(--ew-text-muted)]">终端客户:</span>
                 <span>{selectedContract.terminal_customer_name || '-'}</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-slate-500">合同期限:</span>
+                <span className="text-[var(--ew-text-muted)]">合同期限:</span>
                 <span>{selectedContract.start_date} ~ {selectedContract.end_date}</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-slate-500">状态:</span>
+                <span className="text-[var(--ew-text-muted)]">状态:</span>
                 <StatusBadge status={selectedContract.status} />
               </div>
               {selectedContract.terms && (
-                <div className="pt-2 border-t border-slate-200">
-                  <span className="text-slate-500 block mb-1">合同条款:</span>
-                  <p className="text-slate-700 whitespace-pre-wrap">{selectedContract.terms}</p>
+                <div className="pt-2 border-t border-[var(--ew-outline-soft)]">
+                  <span className="text-[var(--ew-text-muted)] block mb-1">合同条款:</span>
+                  <p className="text-[var(--ew-text-secondary)] whitespace-pre-wrap">{selectedContract.terms}</p>
                 </div>
               )}
               {selectedContract.remarks && (
-                <div className="pt-2 border-t border-slate-200">
-                  <span className="text-slate-500 block mb-1">备注:</span>
-                  <p className="text-slate-700">{selectedContract.remarks}</p>
+                <div className="pt-2 border-t border-[var(--ew-outline-soft)]">
+                  <span className="text-[var(--ew-text-muted)] block mb-1">备注:</span>
+                  <p className="text-[var(--ew-text-secondary)]">{selectedContract.remarks}</p>
                 </div>
               )}
             </div>
 
             {/* 押金信息 */}
-            <div className="bg-amber-50 p-4 rounded-lg border border-amber-200">
+            <div className="bg-[var(--ew-tertiary-tint)] p-4 rounded-lg border border-[var(--ew-outline-soft)]">
               <div className="flex justify-between items-center mb-3">
-                <h4 className="text-sm font-bold text-amber-800 flex items-center gap-2">
+                <h4 className="text-sm font-bold text-[var(--ew-tertiary)] flex items-center gap-2">
                   <DollarSign size={16} />
                   押金信息
                 </h4>
@@ -634,8 +638,8 @@ export const LoanContractList: React.FC = () => {
               </div>
               <div className="text-sm space-y-2">
                 <div className="flex justify-between">
-                  <span className="text-amber-700">押金金额:</span>
-                  <span className="font-medium text-amber-900">
+                  <span className="text-[var(--ew-tertiary)]">押金金额:</span>
+                  <span className="font-medium text-[var(--ew-tertiary)]">
                     {selectedContract.deposit_amount > 0 ? `¥${selectedContract.deposit_amount.toLocaleString()}` : '免押金'}
                   </span>
                 </div>
@@ -643,15 +647,15 @@ export const LoanContractList: React.FC = () => {
               
               {/* 押金记录 */}
               {depositRecords.length > 0 && (
-                <div className="mt-3 pt-3 border-t border-amber-200">
-                  <h5 className="text-xs font-medium text-amber-700 mb-2">押金记录</h5>
+                <div className="mt-3 pt-3 border-t border-[var(--ew-outline-soft)]">
+                  <h5 className="text-xs font-medium text-[var(--ew-tertiary)] mb-2">押金记录</h5>
                   <div className="space-y-2">
                     {depositRecords.map(record => (
-                      <div key={record.id} className="flex justify-between text-xs bg-white p-2 rounded border border-amber-100">
-                        <span className={record.type === 'RECEIVE' ? 'text-emerald-600' : 'text-blue-600'}>
+                      <div key={record.id} className="flex justify-between text-xs bg-[var(--ew-surface)] p-2 rounded border border-[var(--ew-outline-soft)]">
+                        <span className={record.type === 'RECEIVE' ? 'text-[var(--ew-primary)]' : 'text-[var(--ew-secondary)]'}>
                           {record.type === 'RECEIVE' ? '收取' : '退还'} ¥{record.amount.toLocaleString()}
                         </span>
-                        <span className="text-slate-500">{record.record_date}</span>
+                        <span className="text-[var(--ew-text-muted)]">{record.record_date}</span>
                       </div>
                     ))}
                   </div>
@@ -660,15 +664,15 @@ export const LoanContractList: React.FC = () => {
               
               {/* 押金操作按钮 */}
               {selectedContract.deposit_amount > 0 && (selectedContract.status === 'ACTIVE' || selectedContract.status === 'COMPLETED') && (
-                <div className="mt-3 pt-3 border-t border-amber-200">
+                <div className="mt-3 pt-3 border-t border-[var(--ew-outline-soft)]">
                   {selectedContract.status === 'COMPLETED' && selectedContract.deposit_status === 'RECEIVED' && (
-                    <div className="text-xs text-amber-700 mb-2">合同已结束，请处理押金退还。</div>
+                    <div className="text-xs text-[var(--ew-tertiary)] mb-2">合同已结束，请处理押金退还。</div>
                   )}
                   <div className="flex gap-2">
                     {selectedContract.deposit_status === 'PENDING' && (
                       <button
                         onClick={() => openDepositModal(selectedContract, 'RECEIVE')}
-                        className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 text-white text-xs rounded hover:bg-emerald-700"
+                        className="flex items-center gap-1 px-3 py-1.5 bg-[var(--ew-primary)] text-[var(--ew-on-primary)] text-xs rounded hover:brightness-110"
                       >
                         <Banknote size={12} />
                         收取押金
@@ -677,7 +681,7 @@ export const LoanContractList: React.FC = () => {
                     {selectedContract.deposit_status === 'RECEIVED' && (
                       <button
                         onClick={() => openDepositModal(selectedContract, 'RETURN')}
-                        className="flex items-center gap-1 px-3 py-1.5 bg-blue-600 text-white text-xs rounded hover:bg-blue-700"
+                        className="flex items-center gap-1 px-3 py-1.5 bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] text-xs rounded hover:brightness-110"
                       >
                         <Banknote size={12} />
                         退还押金
@@ -690,14 +694,14 @@ export const LoanContractList: React.FC = () => {
 
             {/* 关联借出单列表 */}
             <div>
-              <h4 className="text-sm font-bold text-slate-700 mb-3 flex items-center gap-2">
+              <h4 className="text-sm font-bold text-[var(--ew-text-secondary)] mb-3 flex items-center gap-2">
                 <FileText size={16} />
                 关联借出单 ({selectedContract.loan_orders?.length || 0})
               </h4>
               {selectedContract.loan_orders && selectedContract.loan_orders.length > 0 ? (
-                <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <div className="border border-[var(--ew-outline-soft)] rounded-lg overflow-hidden">
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-50 text-slate-500">
+                    <thead className="bg-[var(--ew-surface-low)] text-[var(--ew-text-muted)]">
                       <tr>
                         <th className="px-3 py-2 text-left">借出单号</th>
                         <th className="px-3 py-2 text-left">设备</th>
@@ -706,18 +710,18 @@ export const LoanContractList: React.FC = () => {
                         <th className="px-3 py-2 text-left">状态</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-[color-mix(in_srgb,var(--ew-surface-highest)_65%,transparent)]">
                       {selectedContract.loan_orders.map(order => (
-                        <tr key={order.id} className="hover:bg-slate-50">
+                        <tr key={order.id} className="hover:bg-[var(--ew-surface-low)]">
                           <td className="px-3 py-2 font-mono">{order.loan_no}</td>
                           <td className="px-3 py-2">
                             <div className="max-w-[150px] truncate" title={order.device_model_names}>
                               {order.device_model_names}
                             </div>
-                            <div className="text-slate-400">{order.device_sn_list.length} 台</div>
+                            <div className="text-[var(--ew-text-muted)]">{order.device_sn_list.length} 台</div>
                           </td>
-                          <td className="px-3 py-2 text-slate-600">{order.start_date}</td>
-                          <td className="px-3 py-2 text-slate-600">{order.due_date}</td>
+                          <td className="px-3 py-2 text-[var(--ew-text-secondary)]">{order.start_date}</td>
+                          <td className="px-3 py-2 text-[var(--ew-text-secondary)]">{order.due_date}</td>
                           <td className="px-3 py-2">{renderLoanOrderStatus(order)}</td>
                         </tr>
                       ))}
@@ -725,7 +729,7 @@ export const LoanContractList: React.FC = () => {
                   </table>
                 </div>
               ) : (
-                <div className="text-center py-4 text-slate-400 text-sm border border-slate-200 rounded-lg bg-slate-50">
+                <div className="text-center py-4 text-[var(--ew-text-muted)] text-sm border border-[var(--ew-outline-soft)] rounded-lg bg-[var(--ew-surface-low)]">
                   暂无关联借出单
                 </div>
               )}
@@ -749,15 +753,15 @@ export const LoanContractList: React.FC = () => {
       >
         <form id="depositForm" onSubmit={handleDeposit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">金额 *</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">金额 *</label>
             <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">¥</span>
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]">¥</span>
               <input 
                 type="number" 
                 required
                 min="0.01"
                 step="0.01"
-                className="w-full pl-8 pr-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                className="w-full ew-input pl-8"
                 value={depositForm.amount || ''} 
                 onChange={e => setDepositForm({...depositForm, amount: Number(e.target.value) || 0})}
               />
@@ -765,10 +769,10 @@ export const LoanContractList: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">支付方式 *</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">支付方式 *</label>
             <select 
               required 
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+              className="ew-input"
               value={depositForm.paymentMethod} 
               onChange={e => setDepositForm({...depositForm, paymentMethod: e.target.value})}
             >
@@ -782,10 +786,10 @@ export const LoanContractList: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">备注</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">备注</label>
             <input 
               type="text" 
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+              className="ew-input"
               placeholder="备注信息..."
               value={depositForm.remarks} 
               onChange={e => setDepositForm({...depositForm, remarks: e.target.value})}
@@ -796,17 +800,17 @@ export const LoanContractList: React.FC = () => {
           <button 
             type="button" 
             onClick={() => setDepositModalOpen(false)} 
-            className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm"
+            className="ew-btn-outline"
           >
             取消
           </button>
           <button 
             type="submit" 
             form="depositForm" 
-            className={`px-4 py-2 text-white rounded-lg font-medium text-sm ${
+            className={`px-4 py-2 text-[var(--ew-on-primary)] rounded-lg font-medium text-sm ${
               depositForm.type === 'RECEIVE' 
-                ? 'bg-emerald-600 hover:bg-emerald-700' 
-                : 'bg-blue-600 hover:bg-blue-700'
+                ? 'bg-[var(--ew-primary)] hover:brightness-110' 
+                : 'bg-[var(--ew-secondary)] hover:brightness-110'
             }`}
           >
             {depositForm.type === 'RECEIVE' ? '确认收取' : '确认退还'}

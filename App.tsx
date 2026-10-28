@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Toaster } from 'sonner';
-import { Layout } from './components/Layout';
+import { Layout, allowedTabs } from './components/Layout';
+import { LoginPage, ForceChangePasswordPage } from './components/LoginPage';
+import { UserAdmin } from './components/UserAdmin';
+import { RoleAdmin } from './components/RoleAdmin';
+import { api } from './services/api';
+import { useStore } from './store/useStore';
 import { Dashboard } from './components/Dashboard';
 import { InventoryTable } from './components/InventoryTable';
 import { DeviceList } from './components/DeviceList';
@@ -19,8 +24,42 @@ import { CustomFieldManager } from './components/CustomFieldManager';
 import { PurchaseInboundList } from './components/PurchaseInboundList';
 import { SalesOutboundList } from './components/SalesOutboundList';
 
+const THEME_STORAGE_KEY = 'ew-theme';
+type ThemeMode = 'light' | 'dark';
+
+const getInitialTheme = (): ThemeMode => {
+  if (typeof window === 'undefined') return 'light';
+
+  const storedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+  if (storedTheme === 'light' || storedTheme === 'dark') {
+    return storedTheme;
+  }
+
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+};
+
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const { authStatus, currentUser, permissions, setCurrentUser } = useStore();
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+  }, [theme]);
+
+  // 启动时确认登录状态；未登录时 request 会把状态置为 anonymous
+  useEffect(() => {
+    api.getMe().then(setCurrentUser).catch(() => setCurrentUser(null));
+  }, [setCurrentUser]);
+
+  // 当前页无权限时（登录后、角色调整后）显示第一个可用页面，避免先渲染无权限页面
+  const tabs = allowedTabs(permissions);
+  const currentTab = tabs.includes(activeTab) ? activeTab : tabs[0] ?? '';
+
+  const toggleTheme = () => {
+    setTheme((current) => (current === 'dark' ? 'light' : 'dark'));
+  };
 
   // 处理 Dashboard 导航
   const handleDashboardNavigate = (tab: string, params?: any) => {
@@ -35,7 +74,7 @@ const App: React.FC = () => {
   };
 
   const renderContent = () => {
-    switch (activeTab) {
+    switch (currentTab) {
       case 'dashboard': return <Dashboard onNavigate={handleDashboardNavigate} />;
       case 'inventory': return <InventoryTable />;
       case 'purchase-inbounds': return <PurchaseInboundList />;
@@ -54,22 +93,46 @@ const App: React.FC = () => {
       case 'products': return <ProductList />;
       case 'enums': return <EnumList />;
       case 'custom_fields': return <CustomFieldManager />;
+      case 'users': return <UserAdmin />;
+      case 'roles': return <RoleAdmin />;
       default:
         return (
           <div className="flex flex-col items-center justify-center h-96 text-slate-400">
             <h2 className="text-xl font-semibold mb-2 text-slate-600">功能建设中</h2>
-            <p>"{activeTab}" 模块正在开发中...</p>
+            <p>"{currentTab}" 模块正在开发中...</p>
           </div>
         );
     }
   };
 
+  if (authStatus === 'loading') {
+    return <div className="flex h-screen items-center justify-center text-sm" style={{ color: 'var(--ew-text-muted)' }}>加载中…</div>;
+  }
+  if (authStatus === 'anonymous' || !currentUser) {
+    return (
+      <>
+        <LoginPage />
+        <Toaster position="top-right" richColors theme={theme} />
+      </>
+    );
+  }
+  if (currentUser.must_change_password) {
+    return <ForceChangePasswordPage />;
+  }
+  if (tabs.length === 0) {
+    return (
+      <Layout activeTab="" onTabChange={setActiveTab} theme={theme} onThemeToggle={toggleTheme}>
+        <div className="ew-empty p-10">你的账号还没有分配可用的功能，请联系系统管理员。</div>
+      </Layout>
+    );
+  }
+
   return (
     <>
-      <Layout activeTab={activeTab} onTabChange={setActiveTab}>
+      <Layout activeTab={currentTab} onTabChange={setActiveTab} theme={theme} onThemeToggle={toggleTheme}>
         {renderContent()}
       </Layout>
-      <Toaster position="top-right" richColors />
+      <Toaster position="top-right" richColors theme={theme} />
     </>
   );
 };

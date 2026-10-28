@@ -9,6 +9,14 @@ export default defineConfig(({ mode }) => {
       server: {
         port: 3000,
         host: '0.0.0.0',
+        // 前端与接口同源，登录 Cookie 无需跨域；手机经局域网访问也能用
+        proxy: {
+          '/api': env.EMS_API_TARGET || 'http://localhost:3001',
+        },
+      },
+      test: {
+        // 现有测试不登录；需要登录的测试文件在导入后端前把它改为 on
+        env: { EMS_AUTH_MODE: 'off' },
       },
       plugins: [react(), tailwindcss()],
       define: {

@@ -11,6 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 pnpm install
 
 # 开发（需要 2 个进程）
+EMS_ADMIN_MOBILE=手机号 EMS_ADMIN_PASSWORD=初始密码 pnpm dev:backend   # 首次启动（空用户表）需要；之后直接 pnpm dev:backend
 pnpm dev:backend      # Express API: http://localhost:3001
 pnpm dev              # Vite 前端: http://localhost:3000
 
@@ -40,6 +41,11 @@ pnpm tsc -p "tsconfig.json" --noEmit
 - `EMS_DB_PATH`：SQLite 文件路径；不设时默认使用 `backend/ems.db`。支持 `:memory:`。
 - `EMS_NO_LISTEN=1`：禁止 `backend/server.ts` 启动时自动 `listen`（主要给测试用）。
 - `EMS_SEED_DEMO_DATA=1`：对“新库”写入 demo 数据（按需开启）。
+- `EMS_ADMIN_MOBILE` / `EMS_ADMIN_PASSWORD`：用户表为空时据此创建系统管理员（密码至少 8 位、含字母和数字）；登录模式下未设置会拒绝启动。
+- `EMS_AUTH_MODE=off`：仅测试用，以内置用户 `Admin`（全部权限）放行全部请求；默认登录模式。`vite.config.ts` 的 `test.env` 已为测试设置为 `off`，需要登录的测试文件（如 `tests/auth.api.test.ts`）在导入后端前改为 `on`。
+- `EMS_CORS_ORIGIN`：允许携带 Cookie 直连后端的前端来源（逗号分隔，默认 `http://localhost:3000`）；开发时前端经 Vite 代理同源访问 `/api`，一般不需要。
+- `EMS_API_TARGET`（前端 `.env.local`）：Vite 代理 `/api` 的目标，默认 `http://localhost:3001`。
+- 用户体系代码在 `backend/auth/`：路由权限表 `routePermissions.ts`、认证 / 权限 / 数据范围 / 金额脱敏中间件 `middleware.ts`、组织接口 `routes.ts`。新增接口必须在路由权限表登记（`tests/auth.api.test.ts` 会检查）；写库时操作人用 `actorName()` / `actorId()`，不要读请求体 `operator`。
 
 ## 架构总览（先看这一段就能开工）
 

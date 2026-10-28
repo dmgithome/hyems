@@ -2,11 +2,13 @@
 
 
 import React, { useEffect, useState } from 'react';
+import { Can } from './Can';
 import { api } from '../services/api';
 import { ProductModel, BOMItem, Company } from '../types';
 import { Search, Plus, List, Trash2, Edit, Layers, Box } from 'lucide-react';
 import { Modal } from './Modal';
 import { EnumSelect } from './EnumSelect';
+import { ConfirmDialog } from './ConfirmDialog';
 import { toast } from 'sonner';
 
 export const ProductList: React.FC = () => {
@@ -16,6 +18,7 @@ export const ProductList: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   
   // BOM state
@@ -81,15 +84,19 @@ export const ProductList: React.FC = () => {
       setIsModalOpen(true);
   };
 
-  const handleDelete = async (id: number) => {
-      if(window.confirm("确定要删除该物料字典吗？")) {
-          try {
-              await api.deleteProduct(id);
-              toast.success("删除成功");
-              loadData();
-          } catch (err: any) {
-              toast.error(err.message || "删除失败");
-          }
+  const handleDelete = (id: number) => {
+      setConfirmDeleteId(id);
+  };
+
+  const confirmDelete = async () => {
+      if (confirmDeleteId === null) return;
+      try {
+          await api.deleteProduct(confirmDeleteId);
+          toast.success("删除成功");
+          loadData();
+      } catch (err: any) {
+          toast.error(err.message || "删除失败");
+          throw err;
       }
   };
 
@@ -158,36 +165,39 @@ export const ProductList: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">物料字典 (Material)</h1>
-          <p className="text-slate-500">维护系统所有成品、原材料及BOM子件的标准化定义。</p>
+          <div className="ew-kicker">material dictionary</div>
+          <h1 className="ew-page-title">物料字典 (Material)</h1>
+          <p className="ew-page-subtitle">维护系统所有成品、原材料及 BOM 子件的标准化定义。</p>
         </div>
-        <button 
-            onClick={openCreate}
-            className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm"
-        >
-            <Plus size={18} />
-            新增物料
-        </button>
+        <Can perm="product.edit">
+          <button
+              onClick={openCreate}
+              className="ew-btn-primary"
+          >
+              <Plus size={18} />
+              新增物料
+          </button>
+        </Can>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center gap-4">
+      <div className="ew-card p-0 overflow-hidden">
+        <div className="flex items-center gap-4 border-b p-4" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
             <div className="relative flex-1 max-w-md">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                <input 
-                    type="text" 
-                    placeholder="搜索物料名称、SKU编码..." 
-                    className="w-full pl-10 pr-4 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900"
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2" size={16} style={{ color: 'var(--ew-text-muted)' }} />
+                <input
+                    type="text"
+                    placeholder="搜索物料名称、SKU编码..."
+                    className="ew-input pl-10"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                 />
             </div>
         </div>
 
-        <table className="w-full text-sm text-left">
-          <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+        <table className="ew-table w-full text-sm text-left">
+          <thead>
             <tr>
               <th className="px-6 py-4">物料名称</th>
               <th className="px-6 py-4">物料属性</th>
@@ -198,45 +208,45 @@ export const ProductList: React.FC = () => {
               <th className="px-6 py-4 text-right">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody>
             {isLoading ? (
-               <tr><td colSpan={7} className="px-6 py-8 text-center text-slate-400">加载物料字典...</td></tr>
+               <tr><td colSpan={7} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载物料字典...</td></tr>
             ) : filteredProducts.length === 0 ? (
-               <tr><td colSpan={7} className="px-6 py-8 text-center text-slate-400">未找到匹配的物料。</td></tr>
+               <tr><td colSpan={7} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">未找到匹配的物料。</td></tr>
             ) : (
               filteredProducts.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
+                <tr key={item.id}>
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-3">
-                        <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${item.material_attribute === 'PART' ? 'bg-slate-100 text-slate-500' : 'bg-blue-100 text-blue-600'}`}>
+                        <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${item.material_attribute === 'PART' ? 'ew-pill ew-pill-neutral' : 'ew-pill ew-pill-info'}`}>
                             {item.material_attribute === 'PART' ? <Box size={16} /> : <Layers size={16} />}
                         </div>
-                        <span className="font-medium text-slate-900">{item.model_name}</span>
+                        <span className="font-medium text-[var(--ew-text-primary)]">{item.model_name}</span>
                         {item.bom && item.bom.length > 0 && (
-                            <span className="text-xs bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded border border-orange-200" title="包含BOM清单">BOM</span>
+                            <span className="ew-pill ew-pill-warning" title="包含BOM清单">BOM</span>
                         )}
                     </div>
                   </td>
                   <td className="px-6 py-4">
-                      {item.material_attribute === 'FINISHED' 
-                        ? <span className="text-blue-700 bg-blue-50 px-2 py-1 rounded text-xs">成品</span> 
-                        : <span className="text-slate-700 bg-slate-100 px-2 py-1 rounded text-xs">BOM子件</span>
+                      {item.material_attribute === 'FINISHED'
+                        ? <span className="ew-pill ew-pill-info">成品</span>
+                        : <span className="ew-pill ew-pill-neutral">BOM子件</span>
                       }
                   </td>
-                  <td className="px-6 py-4 font-mono text-slate-600">{item.model_code}</td>
-                  <td className="px-6 py-4 text-slate-700">{item.manufacturer || '-'}</td>
-                  <td className="px-6 py-4 text-right text-slate-700 font-mono">
+                  <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{item.model_code}</td>
+                  <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{item.manufacturer || '-'}</td>
+                  <td className="px-6 py-4 text-right text-[var(--ew-text-secondary)] font-mono">
                       {item.standard_price ? `¥${item.standard_price.toLocaleString()}` : '-'}
                   </td>
-                  <td className="px-6 py-4 text-slate-600">
-                    <span className="px-2 py-1 bg-slate-100 rounded text-xs font-mono">{item.version}</span>
+                  <td className="px-6 py-4 text-[var(--ew-text-secondary)]">
+                    <span className="px-2 py-1 bg-[var(--ew-surface-container)] rounded text-xs font-mono">{item.version}</span>
                   </td>
                   <td className="px-6 py-4 text-right">
                     <div className="flex items-center justify-end gap-2">
-                        <button onClick={() => openEdit(item)} className="p-1.5 text-blue-600 hover:bg-blue-50 rounded" title="编辑物料">
+                        <button onClick={() => openEdit(item)} className="ew-btn-secondary px-3 py-2" title="编辑物料">
                             <Edit size={16} />
                         </button>
-                        <button onClick={() => handleDelete(item.id)} className="p-1.5 text-red-600 hover:bg-red-50 rounded" title="删除物料">
+                        <button onClick={() => handleDelete(item.id)} className="ew-btn-danger px-3 py-2" title="删除物料">
                             <Trash2 size={16} />
                         </button>
                     </div>
@@ -252,65 +262,65 @@ export const ProductList: React.FC = () => {
         <form id="productForm" onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
                 <div className="col-span-2">
-                    <label className="block text-sm font-medium text-slate-700 mb-1">物料名称</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">物料名称</label>
                     <input 
                         required
                         type="text" 
                         value={formData.model_name}
                         onChange={e => setFormData({...formData, model_name: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                        className="ew-input"
                         placeholder="例如：机架式服务器 R740"
                     />
                 </div>
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">物料属性</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">物料属性</label>
                     <EnumSelect 
                         typeCode="MATERIAL_ATTRIBUTE"
                         value={formData.material_attribute}
                         onChange={(val) => setFormData({...formData, material_attribute: val as any})}
                         required
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-900"
+                        className="ew-input"
                     />
                 </div>
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">型号编码 (SKU)</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">型号编码 (SKU)</label>
                     <input 
                         required
                         type="text" 
                         value={formData.model_code}
                         onChange={e => setFormData({...formData, model_code: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none font-mono focus:ring-2 focus:ring-blue-500 bg-white text-slate-900"
+                        className="w-full ew-input font-mono"
                         placeholder="例如：SRV-R760"
                         title="请手工输入，需保持唯一"
                         autoComplete="off"
                     />
                 </div>
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">标准成本/单价 (元)</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">标准成本/单价 (元)</label>
                     <input 
                         type="number" 
                         min="0"
                         value={formData.standard_price}
                         onChange={e => setFormData({...formData, standard_price: Number(e.target.value)})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                        className="ew-input"
                     />
                 </div>
                 <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">版本号</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">版本号</label>
                     <input 
                         type="text" 
                         value={formData.version}
                         onChange={e => setFormData({...formData, version: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                        className="ew-input"
                         placeholder="v1.0"
                     />
                 </div>
                 <div className="col-span-2">
-                    <label className="block text-sm font-medium text-slate-700 mb-1">生产商</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">生产商</label>
                     <select
                         value={formData.manufacturer}
                         onChange={e => setFormData({...formData, manufacturer: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                        className="ew-input"
                     >
                         <option value="">未选择</option>
                         {showUnknownManufacturer && (
@@ -322,22 +332,22 @@ export const ProductList: React.FC = () => {
                     </select>
                 </div>
                 <div className="col-span-2">
-                    <label className="block text-sm font-medium text-slate-700 mb-1">规格摘要</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">规格摘要</label>
                     <input 
                         type="text" 
                         value={formData.specs}
                         onChange={e => setFormData({...formData, specs: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                        className="ew-input"
                         placeholder="简要配置信息..."
                     />
                 </div>
                 <div className="col-span-2">
-                    <label className="block text-sm font-medium text-slate-700 mb-1">详细描述</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">详细描述</label>
                     <textarea 
                         rows={2}
                         value={formData.description}
                         onChange={e => setFormData({...formData, description: e.target.value})}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-900"
+                        className="ew-input"
                         placeholder="更多产品细节描述..."
                     />
                 </div>
@@ -345,29 +355,29 @@ export const ProductList: React.FC = () => {
             
             {/* BOM Configuration Section - Only for FINISHED products */}
             {formData.material_attribute === 'FINISHED' && (
-                <div className="border-t border-slate-200 pt-4 mt-2">
+                <div className="border-t border-[var(--ew-outline-soft)] pt-4 mt-2">
                     <div className="flex justify-between items-center mb-2">
-                        <label className="block text-sm font-bold text-slate-800">BOM 结构 (子件清单)</label>
+                        <label className="block text-sm font-bold text-[var(--ew-text-primary)]">BOM 结构 (子件清单)</label>
                         <button 
                             type="button" 
                             onClick={addBomRow}
-                            className="text-xs flex items-center gap-1 text-blue-600 hover:bg-blue-50 px-2 py-1 rounded"
+                            className="text-xs flex items-center gap-1 text-[var(--ew-secondary)] hover:bg-[var(--ew-secondary-tint)] px-2 py-1 rounded"
                         >
                             <Plus size={12}/> 添加子件
                         </button>
                     </div>
                     
                     {bomRows.length === 0 ? (
-                        <div className="text-center py-4 bg-slate-50 border border-slate-100 rounded-lg text-slate-400 text-xs">
+                        <div className="text-center py-4 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-[var(--ew-text-muted)] text-xs">
                             暂无关联子件，请点击右上角添加。
                         </div>
                     ) : (
-                        <div className="space-y-2 bg-slate-50 p-2 rounded-lg border border-slate-200 max-h-40 overflow-y-auto">
+                        <div className="space-y-2 bg-[var(--ew-surface-low)] p-2 rounded-lg border border-[var(--ew-outline-soft)] max-h-40 overflow-y-auto">
                             {bomRows.map((row, idx) => (
                                 <div key={idx} className="flex gap-2 items-center">
                                     <div className="flex-1">
                                         <select 
-                                            className="w-full text-xs px-2 py-1.5 border border-slate-300 rounded outline-none bg-white text-slate-900"
+                                            className="w-full text-xs px-2 py-1.5 border border-[var(--ew-outline-soft)] rounded outline-none bg-[var(--ew-surface)] text-[var(--ew-text-primary)]"
                                             value={row.material_id}
                                             onChange={(e) => updateBomRow(idx, 'material_id', Number(e.target.value))}
                                         >
@@ -383,7 +393,7 @@ export const ProductList: React.FC = () => {
                                         <input 
                                             type="number" 
                                             min="1"
-                                            className="w-full text-xs px-2 py-1.5 border border-slate-300 rounded outline-none text-center bg-white text-slate-900"
+                                            className="w-full text-xs px-2 py-1.5 border border-[var(--ew-outline-soft)] rounded outline-none text-center bg-[var(--ew-surface)] text-[var(--ew-text-primary)]"
                                             placeholder="数量"
                                             value={row.quantity}
                                             onChange={(e) => updateBomRow(idx, 'quantity', Number(e.target.value))}
@@ -392,7 +402,7 @@ export const ProductList: React.FC = () => {
                                     <button 
                                         type="button"
                                         onClick={() => removeBomRow(idx)}
-                                        className="text-slate-400 hover:text-red-500 p-1"
+                                        className="text-[var(--ew-text-muted)] hover:text-[var(--ew-error)] p-1"
                                     >
                                         <Trash2 size={14} />
                                     </button>
@@ -405,10 +415,19 @@ export const ProductList: React.FC = () => {
 
         </form>
         <div className="mt-6 flex justify-end gap-3">
-             <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm">取消</button>
-             <button type="submit" form="productForm" className="px-4 py-2 bg-blue-600 text-white rounded-lg font-medium text-sm hover:bg-blue-700">保存</button>
+             <button type="button" onClick={() => setIsModalOpen(false)} className="ew-btn-outline">取消</button>
+             <button type="submit" form="productForm" className="ew-btn-primary">保存</button>
         </div>
       </Modal>
+      <ConfirmDialog
+        isOpen={confirmDeleteId !== null}
+        onClose={() => setConfirmDeleteId(null)}
+        onConfirm={confirmDelete}
+        title="删除物料字典"
+        message="删除后将无法恢复，确定继续吗？"
+        confirmText="确认删除"
+        isDestructive
+      />
     </div>
   );
 };

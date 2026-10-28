@@ -5,6 +5,7 @@ import { Modal } from './Modal';
 import { Plus, Edit, Trash2, Package, Search, ArrowDownToLine, ArrowUpFromLine, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { EnumSelect } from './EnumSelect';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface ContractLinesTableProps {
   contractId: number;
@@ -24,6 +25,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editLineId, setEditLineId] = useState<number | null>(null);
+  const [confirmDeleteLineId, setConfirmDeleteLineId] = useState<number | null>(null);
   const [products, setProducts] = useState<ProductModel[]>([]);
   const [isLoadingProducts, setIsLoadingProducts] = useState(false);
 
@@ -87,19 +89,23 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
     setIsModalOpen(true);
   };
 
-  const handleDelete = async (lineId: number) => {
-    if (!window.confirm('确定要删除该明细行吗？')) return;
-    
+  const handleDelete = (lineId: number) => {
+    setConfirmDeleteLineId(lineId);
+  };
+
+  const confirmDeleteLine = async () => {
+    if (confirmDeleteLineId === null) return;
     try {
       if (type === 'purchase') {
-        await api.deletePurchaseContractLine(contractId, lineId);
+        await api.deletePurchaseContractLine(contractId, confirmDeleteLineId);
       } else {
-        await api.deleteSalesContractLine(contractId, lineId);
+        await api.deleteSalesContractLine(contractId, confirmDeleteLineId);
       }
       toast.success('删除成功');
       onRefresh();
     } catch (err: any) {
       toast.error(err.message || '删除失败');
+      throw err;
     }
   };
 
@@ -314,23 +320,23 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
       {/* 操作栏 */}
       <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
         <div className="flex flex-col gap-2 md:flex-row md:items-center">
-          <div className="text-sm text-slate-500">
+          <div className="text-sm text-[var(--ew-text-muted)]">
             显示 {filteredLines.length}/{lines.length} 个明细行
           </div>
           <div className="flex items-center gap-2">
             <div className="relative">
-              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" />
               <input
                 value={lineSearch}
                 onChange={(e) => setLineSearch(e.target.value)}
-                className="w-56 pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
+                className="w-56 pl-8 pr-3 py-1.5 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)]"
                 placeholder="搜索产品名称"
               />
             </div>
             <select
               value={lineExecFilter}
               onChange={(e) => setLineExecFilter(e.target.value as any)}
-              className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
+              className="px-3 py-1.5 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)]"
             >
               <option value="ALL">全部</option>
               <option value="NOT_STARTED">未执行</option>
@@ -342,7 +348,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
         <button
           onClick={openCreate}
           disabled={isSourceEditFrozen}
-          className="flex items-center gap-2 px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+          className="flex items-center gap-2 px-3 py-1.5 text-sm bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--ew-surface-highest)]"
         >
           <Plus size={16} />
           添加明细
@@ -350,22 +356,22 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
       </div>
 
       {isSourceEditFrozen && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
+        <div className="rounded-lg border border-[var(--ew-outline-soft)] bg-[var(--ew-tertiary-tint)] px-4 py-3 text-sm text-[var(--ew-tertiary)]">
           {sourceEditHint}
         </div>
       )}
 
       {/* 明细行表格 */}
       {lines.length === 0 ? (
-        <div className="text-center py-12 text-slate-400">
+        <div className="text-center py-12 text-[var(--ew-text-muted)]">
           <Package size={48} className="mx-auto mb-3 opacity-50" />
           <p>暂无合同明细</p>
           <p className="text-xs mt-1">点击"添加明细"按钮添加产品</p>
         </div>
       ) : (
-        <div className="border border-slate-200 rounded-lg overflow-hidden">
+        <div className="border border-[var(--ew-outline-soft)] rounded-lg overflow-hidden">
           <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-500 font-medium">
+            <thead className="bg-[var(--ew-surface-low)] text-[var(--ew-text-muted)] font-medium">
               <tr>
                 <th className="px-4 py-3 text-left">产品名称</th>
                 <th className="px-4 py-3 text-right">计划数量</th>
@@ -376,10 +382,10 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                 <th className="px-4 py-3 text-center">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-[color-mix(in_srgb,var(--ew-surface-highest)_65%,transparent)]">
               {filteredLines.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-400 text-sm">
+                  <td colSpan={7} className="px-4 py-8 text-center text-[var(--ew-text-muted)] text-sm">
                     当前筛选条件下无数据
                   </td>
                 </tr>
@@ -390,22 +396,26 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                 const remaining = getRemainingQuantity(line);
                 
                 return (
-                  <tr key={line.id} className="hover:bg-slate-50">
+                  <tr key={line.id} className="hover:bg-[var(--ew-surface-low)]">
                     <td className="px-4 py-3 font-medium">{line.product_name}</td>
                     <td className="px-4 py-3 text-right">{line.quantity}</td>
                     <td className="px-4 py-3 text-right">{executed}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
+                        <div className="flex-1 h-2 bg-[var(--ew-surface-highest)] rounded-full overflow-hidden">
                           <div
-                            className={`h-full transition-all ${
-                              color === 'green' ? 'bg-emerald-500' :
-                              color === 'yellow' ? 'bg-amber-500' : 'bg-slate-300'
-                            }`}
-                            style={{ width: `${progress}%` }}
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${progress}%`,
+                              background: color === 'green'
+                                ? 'var(--ew-primary)'
+                                : color === 'yellow'
+                                  ? 'var(--ew-tertiary)'
+                                  : 'var(--ew-surface-highest)',
+                            }}
                           />
                         </div>
-                        <span className="text-xs text-slate-500 w-10 text-right">{progress}%</span>
+                        <span className="text-xs text-[var(--ew-text-muted)] w-10 text-right">{progress}%</span>
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">¥{line.unit_price.toLocaleString()}</td>
@@ -416,7 +426,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                           <button
                             onClick={() => openInbound(line as PurchaseContractLine)}
                             disabled={remaining <= 0}
-                            className="px-2 py-1 text-xs rounded border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+                            className="px-2 py-1 text-xs rounded border border-[var(--ew-outline-soft)] bg-[var(--ew-primary-tint)] text-[var(--ew-primary)] hover:bg-[var(--ew-primary-tint)] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
                           >
                             <ArrowDownToLine size={14} />
                             入库
@@ -425,7 +435,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                           <button
                             onClick={() => openOutbound(line as SalesContractLine)}
                             disabled={remaining <= 0}
-                            className="px-2 py-1 text-xs rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+                            className="px-2 py-1 text-xs rounded border border-[var(--ew-outline-soft)] bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] hover:bg-[var(--ew-secondary-tint)] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
                           >
                             <ArrowUpFromLine size={14} />
                             出库
@@ -433,7 +443,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                         )}
                         <button
                           onClick={() => openEdit(line)}
-                          className="px-2 py-1 text-xs rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+                          className="px-2 py-1 text-xs rounded border border-[var(--ew-outline-soft)] bg-[var(--ew-surface)] text-[var(--ew-text-secondary)] hover:bg-[var(--ew-surface-low)] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
                           disabled={executed > 0 || isSourceEditFrozen}
                         >
                           <Edit size={14} />
@@ -441,7 +451,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                         </button>
                         <button
                           onClick={() => handleDelete(line.id)}
-                          className="px-2 py-1 text-xs rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+                          className="px-2 py-1 text-xs rounded border border-[var(--ew-outline-soft)] bg-[var(--ew-error-tint)] text-[var(--ew-error)] hover:bg-[var(--ew-error-tint)] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
                           disabled={executed > 0 || isSourceEditFrozen}
                         >
                           <Trash2 size={14} />
@@ -453,23 +463,27 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                 );
               })}
             </tbody>
-            <tfoot className="bg-slate-50 font-medium">
+            <tfoot className="bg-[var(--ew-surface-low)] font-medium">
               <tr>
                 <td className="px-4 py-3">合计</td>
                 <td className="px-4 py-3 text-right">{totalPlanned}</td>
                 <td className="px-4 py-3 text-right">{totalExecuted}</td>
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-2">
-                    <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
+                    <div className="flex-1 h-2 bg-[var(--ew-surface-highest)] rounded-full overflow-hidden">
                       <div
-                        className={`h-full transition-all ${
-                          getProgressColor(calculateProgress(totalExecuted, totalPlanned)) === 'green' ? 'bg-emerald-500' :
-                          getProgressColor(calculateProgress(totalExecuted, totalPlanned)) === 'yellow' ? 'bg-amber-500' : 'bg-slate-300'
-                        }`}
-                        style={{ width: `${calculateProgress(totalExecuted, totalPlanned)}%` }}
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${calculateProgress(totalExecuted, totalPlanned)}%`,
+                          background: getProgressColor(calculateProgress(totalExecuted, totalPlanned)) === 'green'
+                            ? 'var(--ew-primary)'
+                            : getProgressColor(calculateProgress(totalExecuted, totalPlanned)) === 'yellow'
+                              ? 'var(--ew-tertiary)'
+                              : 'var(--ew-surface-highest)',
+                        }}
                       />
                     </div>
-                    <span className="text-xs text-slate-500 w-10 text-right">
+                    <span className="text-xs text-[var(--ew-text-muted)] w-10 text-right">
                       {calculateProgress(totalExecuted, totalPlanned)}%
                     </span>
                   </div>
@@ -491,7 +505,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
       >
         <form onSubmit={(e) => { e.preventDefault(); submitLine('SAVE'); }} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">产品</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">产品</label>
             <select
               value={formData.product_model_id}
               onChange={(e) => {
@@ -504,7 +518,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                 });
               }}
               disabled={isEditMode}
-              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none disabled:bg-slate-100"
+              className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg focus:ring-2 focus:ring-[var(--ew-secondary)] outline-none disabled:bg-[var(--ew-surface-container)]"
             >
               <option value={0}>选择产品...</option>
               {isLoadingProducts ? (
@@ -521,32 +535,32 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">数量</label>
+              <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">数量</label>
               <input
                 type="number"
                 min="1"
                 value={formData.quantity}
                 onChange={(e) => setFormData({ ...formData, quantity: Number(e.target.value) })}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg focus:ring-2 focus:ring-[var(--ew-secondary)] outline-none"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">单价</label>
+              <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">单价</label>
               <input
                 type="number"
                 min="0"
                 step="0.01"
                 value={formData.unit_price}
                 onChange={(e) => setFormData({ ...formData, unit_price: Number(e.target.value) })}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg focus:ring-2 focus:ring-[var(--ew-secondary)] outline-none"
               />
             </div>
           </div>
 
-          <div className="p-3 bg-slate-50 rounded-lg">
+          <div className="p-3 bg-[var(--ew-surface-low)] rounded-lg">
             <div className="flex justify-between text-sm">
-              <span className="text-slate-500">小计金额</span>
-              <span className="font-bold text-slate-900">
+              <span className="text-[var(--ew-text-muted)]">小计金额</span>
+              <span className="font-bold text-[var(--ew-text-primary)]">
                 ¥{(formData.quantity * formData.unit_price).toLocaleString()}
               </span>
             </div>
@@ -556,7 +570,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
             <button
               type="button"
               onClick={() => setIsModalOpen(false)}
-              className="px-4 py-2 text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200"
+              className="px-4 py-2 text-[var(--ew-text-secondary)] bg-[var(--ew-surface-container)] rounded-lg hover:bg-[var(--ew-surface-low)]"
             >
               取消
             </button>
@@ -564,7 +578,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
               <button
                 type="button"
                 onClick={() => submitLine('SAVE_AND_OUTBOUND')}
-                className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-2"
+                className="px-4 py-2 bg-[var(--ew-primary)] text-[var(--ew-on-primary)] rounded-lg hover:brightness-110 flex items-center gap-2"
               >
                 <Wand2 size={14} />
                 添加并出库
@@ -572,7 +586,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
             )}
             <button
               type="submit"
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+              className="px-4 py-2 bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg hover:brightness-110"
             >
               {isEditMode ? '保存' : '添加'}
             </button>
@@ -589,7 +603,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
         {activeInboundLine && (
           <>
             <form id="inboundLineForm" onSubmit={handleInboundSubmit} className="space-y-4">
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 space-y-1">
+              <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
                 <div>产品：<span className="font-medium">{activeInboundLine.product_name}</span></div>
                 <div>
                   计划 {activeInboundLine.quantity} 台 · 已入库 {(activeInboundLine.delivered_quantity || 0)} 台 · 剩余 {getRemainingQuantity(activeInboundLine)} 台
@@ -597,26 +611,26 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">入库仓库/位置</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">入库仓库/位置</label>
                 <EnumSelect
                   typeCode="WAREHOUSE"
                   value={inboundWarehouse}
                   onChange={setInboundWarehouse}
                   required
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
+                  className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)]"
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">设备 SN 列表</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">设备 SN 列表</label>
                 <textarea
                   rows={6}
                   value={inboundSerialInput}
                   onChange={(e) => setInboundSerialInput(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 resize-y"
+                  className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)] resize-y"
                   placeholder="一行一个 SN，或用空格/逗号分隔。示例：&#10;SN-001&#10;SN-002&#10;SN-003"
                 />
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-[var(--ew-text-muted)]">
                   本次入库数量 = SN 数量；系统会校验不超过明细剩余数量。
                 </p>
               </div>
@@ -625,14 +639,14 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
               <button
                 type="button"
                 onClick={() => { setInboundModalOpen(false); setActiveInboundLine(null); }}
-                className="px-4 py-2 text-slate-600 bg-slate-100 rounded-lg text-sm"
+                className="ew-btn-outline"
               >
                 取消
               </button>
               <button
                 type="submit"
                 form="inboundLineForm"
-                className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700"
+                className="px-4 py-2 bg-[var(--ew-primary)] text-[var(--ew-on-primary)] rounded-lg text-sm hover:brightness-110"
               >
                 确认入库
               </button>
@@ -650,7 +664,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
         {activeOutboundLine && (
           <>
             <form id="outboundLineForm" onSubmit={handleOutboundSubmit} className="space-y-4">
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 space-y-1">
+              <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
                 <div>产品：<span className="font-medium">{activeOutboundLine.product_name}</span></div>
                 <div>
                   计划 {activeOutboundLine.quantity} 台 · 已出库 {(activeOutboundLine.shipped_quantity || 0)} 台 · 剩余 {getRemainingQuantity(activeOutboundLine)} 台
@@ -659,14 +673,14 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">搜索 SN / 型号</label>
+                  <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">搜索 SN / 型号</label>
                   <div className="relative">
-                    <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" />
                     <input
                       type="text"
                       value={outboundSearch}
                       onChange={e => setOutboundSearch(e.target.value)}
-                      className="w-full pl-8 pr-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
+                      className="w-full ew-input pl-8"
                       placeholder="输入 SN 或型号关键字"
                     />
                   </div>
@@ -675,7 +689,7 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                   <button
                     type="button"
                     onClick={autoSelectRemaining}
-                    className="px-3 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm hover:bg-slate-200 flex items-center gap-2"
+                    className="px-3 py-2 bg-[var(--ew-surface-container)] text-[var(--ew-text-secondary)] rounded-lg text-sm hover:bg-[var(--ew-surface-low)] flex items-center gap-2"
                   >
                     <Wand2 size={14} />
                     自动选择剩余数量
@@ -683,30 +697,30 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedSerials([])}
-                    className="px-3 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm hover:bg-slate-200"
+                    className="px-3 py-2 bg-[var(--ew-surface-container)] text-[var(--ew-text-secondary)] rounded-lg text-sm hover:bg-[var(--ew-surface-low)]"
                   >
                     清空
                   </button>
                 </div>
               </div>
 
-              <div className="border border-slate-200 rounded-lg max-h-64 overflow-y-auto bg-slate-50">
+              <div className="border border-[var(--ew-outline-soft)] rounded-lg max-h-64 overflow-y-auto bg-[var(--ew-surface-low)]">
                 {isLoadingOutboundDevices ? (
-                  <div className="py-6 text-center text-slate-400 text-sm">加载可出库设备中...</div>
+                  <div className="py-6 text-center text-[var(--ew-text-muted)] text-sm">加载可出库设备中...</div>
                 ) : filteredOutboundDevices.length === 0 ? (
-                  <div className="py-6 text-center text-slate-400 text-sm">当前条件下没有可出库的设备。</div>
+                  <div className="py-6 text-center text-[var(--ew-text-muted)] text-sm">当前条件下没有可出库的设备。</div>
                 ) : (
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-100 text-slate-500 border-b border-slate-200">
+                    <thead className="bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] border-b border-[var(--ew-outline-soft)]">
                       <tr>
                         <th className="px-3 py-2 w-10"></th>
                         <th className="px-3 py-2 text-left">SN</th>
                         <th className="px-3 py-2 text-left">仓库/位置</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-[color-mix(in_srgb,var(--ew-surface-highest)_65%,transparent)]">
                       {filteredOutboundDevices.map(d => (
-                        <tr key={d.serial_number} className="hover:bg-slate-100">
+                        <tr key={d.serial_number} className="hover:bg-[var(--ew-surface-low)]">
                           <td className="px-3 py-1.5 text-center">
                             <input
                               type="checkbox"
@@ -714,15 +728,15 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
                               onChange={() => toggleSelectedSn(d.serial_number)}
                             />
                           </td>
-                          <td className="px-3 py-1.5 font-mono text-slate-700">{d.serial_number}</td>
-                          <td className="px-3 py-1.5 text-slate-500">{d.location || '未指定'}</td>
+                          <td className="px-3 py-1.5 font-mono text-[var(--ew-text-secondary)]">{d.serial_number}</td>
+                          <td className="px-3 py-1.5 text-[var(--ew-text-muted)]">{d.location || '未指定'}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 )}
               </div>
-              <div className="flex justify-between items-center text-xs text-slate-500">
+              <div className="flex justify-between items-center text-xs text-[var(--ew-text-muted)]">
                 <span>已选择 {selectedSerials.length} 台设备</span>
               </div>
             </form>
@@ -730,14 +744,14 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
               <button
                 type="button"
                 onClick={() => { setOutboundModalOpen(false); setActiveOutboundLine(null); }}
-                className="px-4 py-2 text-slate-600 bg-slate-100 rounded-lg text-sm"
+                className="ew-btn-outline"
               >
                 取消
               </button>
               <button
                 type="submit"
                 form="outboundLineForm"
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700"
+                className="px-4 py-2 bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg text-sm hover:brightness-110"
               >
                 确认出库
               </button>
@@ -745,6 +759,15 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
           </>
         )}
       </Modal>
+      <ConfirmDialog
+        isOpen={confirmDeleteLineId !== null}
+        onClose={() => setConfirmDeleteLineId(null)}
+        onConfirm={confirmDeleteLine}
+        title="删除合同明细"
+        message="删除后该合同明细将不可恢复，确定继续吗？"
+        confirmText="确认删除"
+        isDestructive
+      />
     </div>
   );
 };

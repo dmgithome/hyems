@@ -1,0 +1,215 @@
+// --------------------------------------------
+// 路由权限表：每个 /api 接口需要的权限点（集中定义，便于审计）
+// PUBLIC：免登录；LOGIN：登录即可（处理函数内可能再细分）；
+// 字符串数组：具备其中任一权限即可；函数：按请求内容决定。
+// 未登记的接口：GET 需登录，写操作仅系统管理员可用（默认拒绝）。
+// --------------------------------------------
+import type { Request } from 'express';
+
+export type PermissionRequirement =
+  | 'PUBLIC'
+  | 'LOGIN'
+  | string
+  | string[]
+  | ((req: Request, params: Record<string, string>) => string | string[]);
+
+export interface RouteRule {
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  path: string;
+  permission: PermissionRequirement;
+}
+
+/** 审核状态变更：提交 / 撤回用 submit，作废用 void，通过 / 驳回用 flow.intervene（S2 起改走合同流程） */
+const auditStatusPermission = (prefix: 'purchase_contract' | 'sales_contract') => (req: Request) => {
+  const next = String(req.body?.audit_status || '');
+  if (next === 'VOID') return `${prefix}.void`;
+  if (next === 'APPROVED' || next === 'REJECTED') return 'flow.intervene';
+  return `${prefix}.submit`;
+};
+
+const ENTITY_VIEW_PERMISSION: Record<string, string> = {
+  PURCHASE_CONTRACT: 'purchase_contract.view',
+  SALES_CONTRACT: 'sales_contract.view',
+  DEVICE: 'device.view',
+  REPAIR_TICKET: 'repair.view',
+};
+
+export const ROUTE_RULES: RouteRule[] = [
+  // 认证与组织
+  { method: 'GET', path: '/api/health', permission: 'PUBLIC' },
+  { method: 'POST', path: '/api/auth/login', permission: 'PUBLIC' },
+  { method: 'POST', path: '/api/auth/logout', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/auth/me', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/auth/change-password', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/departments', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/departments', permission: 'system.user.manage' },
+  { method: 'PUT', path: '/api/departments/:id', permission: 'system.user.manage' },
+  { method: 'DELETE', path: '/api/departments/:id', permission: 'system.user.manage' },
+  { method: 'GET', path: '/api/users', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/users/:id', permission: 'system.user.manage' },
+  { method: 'POST', path: '/api/users', permission: 'system.user.manage' },
+  { method: 'PUT', path: '/api/users/:id', permission: 'system.user.manage' },
+  { method: 'POST', path: '/api/users/:id/reset-password', permission: 'system.user.manage' },
+  { method: 'GET', path: '/api/users/:id/handover-preview', permission: 'system.user.manage' },
+  { method: 'POST', path: '/api/users/:id/disable', permission: 'system.user.manage' },
+  { method: 'POST', path: '/api/users/:id/enable', permission: 'system.user.manage' },
+  { method: 'GET', path: '/api/roles', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/roles', permission: 'system.role.manage' },
+  { method: 'PUT', path: '/api/roles/:code', permission: 'system.role.manage' },
+  { method: 'DELETE', path: '/api/roles/:code', permission: 'system.role.manage' },
+  { method: 'GET', path: '/api/permissions', permission: 'system.role.manage' },
+  { method: 'GET', path: '/api/delegations', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/delegations', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/delegations/:id/cancel', permission: 'LOGIN' },
+  { method: 'PUT', path: '/api/purchase-contracts/:id/owner', permission: 'contract.owner.transfer' },
+  { method: 'PUT', path: '/api/sales-contracts/:id/owner', permission: 'contract.owner.transfer' },
+
+  // 合作伙伴（列表供各业务下拉选择，登录即可读）
+  { method: 'GET', path: '/api/companies', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/companies', permission: 'partner.edit' },
+  { method: 'PUT', path: '/api/companies/:id', permission: 'partner.edit' },
+  { method: 'DELETE', path: '/api/companies/:id', permission: 'partner.edit' },
+  { method: 'GET', path: '/api/companies/:id/terminal-customers', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/companies/:id/terminal-customers', permission: 'partner.edit' },
+  { method: 'PUT', path: '/api/companies/:id/terminal-customers/:terminalId', permission: 'partner.edit' },
+  { method: 'DELETE', path: '/api/companies/:id/terminal-customers/:terminalId', permission: 'partner.edit' },
+  { method: 'POST', path: '/api/customers/:id/link-terminal-customer', permission: 'partner.edit' },
+  { method: 'DELETE', path: '/api/customers/:id/unlink-terminal-customer/:terminalId', permission: 'partner.edit' },
+  { method: 'GET', path: '/api/terminal-customers', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/terminal-customers/:id/stats', permission: 'partner.view' },
+  { method: 'GET', path: '/api/customers/:id/sales-contracts', permission: ['sales_contract.view', 'return.edit', 'loan.edit', 'loan_contract.edit'] },
+
+  // 产品（列表供下拉选择，登录即可读；标准价按金额权限脱敏）
+  { method: 'GET', path: '/api/products', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/products', permission: 'product.edit' },
+  { method: 'PUT', path: '/api/products/:id', permission: 'product.edit' },
+  { method: 'DELETE', path: '/api/products/:id', permission: 'product.edit' },
+
+  // 采购合同
+  { method: 'GET', path: '/api/purchase-contracts', permission: 'purchase_contract.view' },
+  { method: 'POST', path: '/api/purchase-contracts', permission: 'purchase_contract.create' },
+  { method: 'PUT', path: '/api/purchase-contracts/:id', permission: 'purchase_contract.edit' },
+  { method: 'PUT', path: '/api/purchase-contracts/:id/audit-status', permission: auditStatusPermission('purchase_contract') },
+  { method: 'POST', path: '/api/purchase-contracts/:id/change', permission: 'purchase_contract.change' },
+  { method: 'GET', path: '/api/purchase-contracts/:id/versions', permission: 'purchase_contract.view' },
+  { method: 'GET', path: '/api/purchase-contracts/:id/lines', permission: 'purchase_contract.view' },
+  { method: 'POST', path: '/api/purchase-contracts/:id/lines', permission: 'purchase_contract.edit' },
+  { method: 'PUT', path: '/api/purchase-contracts/:id/lines/:lineId', permission: 'purchase_contract.edit' },
+  { method: 'DELETE', path: '/api/purchase-contracts/:id/lines/:lineId', permission: 'purchase_contract.edit' },
+  { method: 'POST', path: '/api/purchase-contracts/:id/inbound', permission: 'stock.inbound' },
+  { method: 'GET', path: '/api/purchase-contracts/:id/payments', permission: 'purchase_contract.view' },
+  { method: 'POST', path: '/api/purchase-contracts/:id/payments', permission: 'finance.payment.register' },
+
+  // 销售合同
+  { method: 'GET', path: '/api/sales-contracts', permission: 'sales_contract.view' },
+  { method: 'POST', path: '/api/sales-contracts', permission: 'sales_contract.create' },
+  { method: 'PUT', path: '/api/sales-contracts/:id', permission: 'sales_contract.edit' },
+  { method: 'PUT', path: '/api/sales-contracts/:id/audit-status', permission: auditStatusPermission('sales_contract') },
+  { method: 'POST', path: '/api/sales-contracts/:id/change', permission: 'sales_contract.change' },
+  { method: 'GET', path: '/api/sales-contracts/:id/versions', permission: 'sales_contract.view' },
+  { method: 'GET', path: '/api/sales-contracts/:id/lines', permission: 'sales_contract.view' },
+  { method: 'POST', path: '/api/sales-contracts/:id/lines', permission: 'sales_contract.edit' },
+  { method: 'PUT', path: '/api/sales-contracts/:id/lines/:lineId', permission: 'sales_contract.edit' },
+  { method: 'DELETE', path: '/api/sales-contracts/:id/lines/:lineId', permission: 'sales_contract.edit' },
+  { method: 'POST', path: '/api/sales-contracts/:id/outbound', permission: 'stock.outbound' },
+  { method: 'GET', path: '/api/sales-contracts/:id/receipts', permission: 'sales_contract.view' },
+  { method: 'POST', path: '/api/sales-contracts/:id/receipts', permission: 'finance.receipt.register' },
+
+  // 合同日志、发票
+  { method: 'GET', path: '/api/contract-logs/:id', permission: ['purchase_contract.view', 'sales_contract.view'] },
+  {
+    method: 'GET', path: '/api/contracts/:id/invoices',
+    permission: (req) => (req.query.type === 'PURCHASE' ? 'purchase_contract.view' : 'sales_contract.view'),
+  },
+  { method: 'POST', path: '/api/contracts/:id/invoices', permission: 'finance.invoice.register' },
+
+  // 库存与设备
+  { method: 'GET', path: '/api/stock-documents', permission: 'stock.view' },
+  { method: 'GET', path: '/api/stock-documents/:id', permission: 'stock.view' },
+  { method: 'GET', path: '/api/devices', permission: 'device.view' },
+  { method: 'PUT', path: '/api/devices/:id', permission: 'device.edit' },
+  { method: 'GET', path: '/api/device-history/:sn', permission: 'device.view' },
+  { method: 'GET', path: '/api/inventory', permission: 'stock.view' },
+  { method: 'GET', path: '/api/movements', permission: 'stock.view' },
+  { method: 'GET', path: '/api/customer-terminal-consumables/inventory', permission: 'stock.view' },
+  { method: 'GET', path: '/api/customer-terminal-consumables/movements', permission: 'stock.view' },
+
+  // 维修
+  { method: 'GET', path: '/api/repairs', permission: 'repair.view' },
+  { method: 'GET', path: '/api/repairs/:id', permission: 'repair.view' },
+  { method: 'POST', path: '/api/repairs', permission: 'repair.edit' },
+  { method: 'PUT', path: '/api/repairs/:id/status', permission: 'repair.edit' },
+  { method: 'PUT', path: '/api/repairs/:id', permission: 'repair.edit' },
+  { method: 'GET', path: '/api/devices/:sn/repairs', permission: 'repair.view' },
+
+  // 退货、借出、出借合同
+  { method: 'GET', path: '/api/returns', permission: 'return.view' },
+  { method: 'POST', path: '/api/returns', permission: 'return.edit' },
+  { method: 'PUT', path: '/api/returns/:id/process', permission: 'return.process' },
+  { method: 'GET', path: '/api/loans', permission: 'loan.view' },
+  { method: 'POST', path: '/api/loans', permission: 'loan.edit' },
+  { method: 'PUT', path: '/api/loans/:id/close', permission: 'loan.edit' },
+  { method: 'GET', path: '/api/loan-contracts', permission: 'loan_contract.view' },
+  { method: 'POST', path: '/api/loan-contracts', permission: 'loan_contract.edit' },
+  { method: 'GET', path: '/api/loan-contracts/:id', permission: 'loan_contract.view' },
+  { method: 'PUT', path: '/api/loan-contracts/:id/status', permission: 'loan_contract.edit' },
+  { method: 'POST', path: '/api/loan-contracts/:id/deposit', permission: 'deposit.register' },
+  { method: 'GET', path: '/api/loan-contracts/:id/deposits', permission: 'loan_contract.view' },
+
+  // 枚举、自定义字段（读供全部页面使用）
+  { method: 'GET', path: '/api/enums', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/enums', permission: 'system.config.manage' },
+  { method: 'PUT', path: '/api/enums/:code', permission: 'system.config.manage' },
+  { method: 'DELETE', path: '/api/enums/:code', permission: 'system.config.manage' },
+  { method: 'POST', path: '/api/enums/:code/items', permission: 'system.config.manage' },
+  { method: 'PUT', path: '/api/enums/:code/items/:id', permission: 'system.config.manage' },
+  { method: 'DELETE', path: '/api/enums/:code/items/:id', permission: 'system.config.manage' },
+  { method: 'GET', path: '/api/custom-fields', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/custom-fields/list-columns', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/custom-fields', permission: 'system.config.manage' },
+  { method: 'PUT', path: '/api/custom-fields/:id', permission: 'system.config.manage' },
+  { method: 'DELETE', path: '/api/custom-fields/:id', permission: 'system.config.manage' },
+
+  // 一次性采购、优化建议
+  { method: 'GET', path: '/api/onetime', permission: 'onetime.view' },
+  { method: 'POST', path: '/api/onetime', permission: 'onetime.edit' },
+  { method: 'GET', path: '/api/improvements', permission: 'improvement.view' },
+  { method: 'POST', path: '/api/improvements', permission: 'improvement.edit' },
+
+  // 报表与日志
+  { method: 'GET', path: '/api/stats', permission: 'report.view' },
+  { method: 'GET', path: '/api/stats/dashboard-enhanced', permission: 'report.view' },
+  { method: 'GET', path: '/api/stats/warranty-expiring', permission: 'report.view' },
+  { method: 'GET', path: '/api/stats/repair-stats', permission: 'report.view' },
+  { method: 'GET', path: '/api/operation-logs', permission: 'system.log.view' },
+  {
+    method: 'GET', path: '/api/operation-logs/entity/:entityType/:entityId',
+    permission: (_req, params) => ENTITY_VIEW_PERMISSION[params.entityType] ?? 'system.log.view',
+  },
+];
+
+const compile = (path: string) => {
+  const names: string[] = [];
+  const pattern = path.replace(/:([A-Za-z_]+)/g, (_, name) => {
+    names.push(name);
+    return '([^/]+)';
+  });
+  return { regex: new RegExp(`^${pattern}/?$`), names };
+};
+
+const COMPILED = ROUTE_RULES.map((rule) => ({ rule, ...compile(rule.path) }));
+
+/** 按方法和路径找规则；同时返回路径参数（权限函数可能用到） */
+export function matchRouteRule(method: string, path: string): { rule: RouteRule; params: Record<string, string> } | null {
+  // 先精确匹配静态路径（如 /api/custom-fields/list-columns 优先于 /api/custom-fields/:id）
+  let best: { rule: RouteRule; params: Record<string, string>; dynamic: number } | null = null;
+  for (const { rule, regex, names } of COMPILED) {
+    if (rule.method !== method) continue;
+    const m = regex.exec(path);
+    if (!m) continue;
+    const params: Record<string, string> = {};
+    names.forEach((name, i) => (params[name] = decodeURIComponent(m[i + 1])));
+    if (!best || names.length < best.dynamic) best = { rule, params, dynamic: names.length };
+  }
+  return best ? { rule: best.rule, params: best.params } : null;
+}

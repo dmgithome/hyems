@@ -53,6 +53,18 @@ import {
     roundCurrencyAmount,
 } from '../shared/domain/business';
 import { getCompanyTypeLabel } from '../shared/domain/company';
+import {
+    actorId,
+    actorName,
+    deviceScopeSql,
+    initAuthSchema,
+    scopeCanSee,
+    scopeFilter,
+    setupAuth,
+    startAuthJobs,
+    stopAuthJobs,
+    validateContractOwner,
+} from './auth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -84,7 +96,11 @@ try {
     (process as any).exit(1);
 }
 
-app.use(cors());
+// 开发时前端经 Vite 代理同源访问；直连后端的来源需在 EMS_CORS_ORIGIN 中列出（逗号分隔）
+app.use(cors({
+    origin: (process.env.EMS_CORS_ORIGIN || 'http://localhost:3000').split(',').map((o) => o.trim()),
+    credentials: true,
+}));
 app.use(express.json());
 
 // Request Logger
@@ -92,6 +108,9 @@ app.use((req, res, next) => {
     console.log(`[${new Date().toLocaleTimeString()}] ${req.method} ${req.url}`);
     next();
 });
+
+// 登录、权限、数据范围、金额脱敏（见 backend/auth）
+setupAuth(app, db);
 
 const getFirstValidationMessage = (
     flattened: { fieldErrors?: Record<string, string[] | undefined>; formErrors?: string[] },
@@ -748,7 +767,7 @@ const recordContractVersion = (
     contractType: ContractTypeCode,
     contractId: number,
     action: string,
-    options: { operator?: string; reason?: string } = {}
+    options: { reason?: string } = {}
 ) => {
     const snapshot = getContractSnapshot(contractType, contractId);
     if (!snapshot) return null;
@@ -775,8 +794,9 @@ const recordContractVersion = (
             diff_json,
             reason,
             operator,
+            operator_id,
             created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
     `).run(
         contractType,
         contractId,
@@ -785,14 +805,15 @@ const recordContractVersion = (
         JSON.stringify(snapshot),
         diff ? JSON.stringify(diff) : null,
         options.reason || null,
-        options.operator || 'Admin'
+        actorName(),
+        actorId()
     );
 
     return {
         version_no: versionNo,
         action,
         reason: options.reason || null,
-        operator: options.operator || 'Admin',
+        operator: actorName(),
         snapshot,
         diff,
     };
@@ -1434,95 +1455,95 @@ const seedData = () => {
     // 1. Enums (initial full set for brand-new databases)
     const enums = [
         { code: 'COMPANY_TYPE', name: '企业类型', items: [
-            { id: 'SUPPLIER', label: '供应商', color: 'blue' },
-            { id: 'CUSTOMER', label: '客户', color: 'green' },
-            { id: 'LOGISTICS', label: '物流商', color: 'orange' },
-            { id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'purple' }
+            { id: 'SUPPLIER', label: '供应商', color: 'info' },
+            { id: 'CUSTOMER', label: '客户', color: 'success' },
+            { id: 'LOGISTICS', label: '物流商', color: 'warning' },
+            { id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'info' }
         ]},
         { code: 'MATERIAL_ATTRIBUTE', name: '物料属性', items: [
-            { id: 'FINISHED', label: '成品', color: 'indigo' },
-            { id: 'PART', label: '零部件', color: 'slate' }
+            { id: 'FINISHED', label: '成品', color: 'info' },
+            { id: 'PART', label: '零部件', color: 'neutral' }
         ]},
         { code: 'DEVICE_STATUS', name: '设备状态', items: [
-            { id: 'STOCK', label: '在库', color: 'emerald' },
-            { id: 'SOLD', label: '已售出', color: 'blue' },
-            { id: 'LOAN', label: '借出中', color: 'purple' },
-            { id: 'REPAIR', label: '维修中', color: 'amber' },
-            { id: 'RMA', label: '退货待检', color: 'orange' },
-            { id: 'SCRAP', label: '已报废', color: 'slate' }
+            { id: 'STOCK', label: '在库', color: 'success' },
+            { id: 'SOLD', label: '已售出', color: 'info' },
+            { id: 'LOAN', label: '借出中', color: 'info' },
+            { id: 'REPAIR', label: '维修中', color: 'warning' },
+            { id: 'RMA', label: '退货待检', color: 'warning' },
+            { id: 'SCRAP', label: '已报废', color: 'neutral' }
         ]},
         // 维修工单状态
         { code: 'REPAIR_STATUS', name: '维修状态', items: [
-            { id: 'PENDING',    label: '待处理',  color: 'red' },
-            { id: 'PROCESSING', label: '维修中',  color: 'amber' },
-            { id: 'COMPLETED',  label: '已完成',  color: 'emerald' }
+            { id: 'PENDING',    label: '待处理',  color: 'danger' },
+            { id: 'PROCESSING', label: '维修中',  color: 'warning' },
+            { id: 'COMPLETED',  label: '已完成',  color: 'success' }
         ]},
         // 维修问题分类
         { code: 'REPAIR_CATEGORY', name: '问题分类', items: [
-            { id: 'HARDWARE',      label: '硬件故障',  color: 'red' },
-            { id: 'SOFTWARE',      label: '软件问题',  color: 'blue' },
-            { id: 'HUMAN_DAMAGE',  label: '人为损坏',  color: 'orange' },
-            { id: 'OTHER',         label: '其他',      color: 'slate' }
+            { id: 'HARDWARE',      label: '硬件故障',  color: 'danger' },
+            { id: 'SOFTWARE',      label: '软件问题',  color: 'info' },
+            { id: 'HUMAN_DAMAGE',  label: '人为损坏',  color: 'warning' },
+            { id: 'OTHER',         label: '其他',      color: 'neutral' }
         ]},
         // 退货类型 & 状态
         { code: 'RETURN_TYPE', name: '退货类型', items: [
-            { id: 'REFUND',      label: '退款',     color: 'orange' },
-            { id: 'REPLACEMENT', label: '换货补发', color: 'blue' }
+            { id: 'REFUND',      label: '退款',     color: 'warning' },
+            { id: 'REPLACEMENT', label: '换货补发', color: 'info' }
         ]},
         { code: 'RETURN_STATUS', name: '退货状态', items: [
-            { id: 'PENDING',   label: '待处理', color: 'amber' },
-            { id: 'COMPLETED', label: '已完成', color: 'emerald' }
+            { id: 'PENDING',   label: '待处理', color: 'warning' },
+            { id: 'COMPLETED', label: '已完成', color: 'success' }
         ]},
         // 借出状态
         { code: 'LOAN_STATUS', name: '借出状态', items: [
-            { id: 'ACTIVE',   label: '借出中', color: 'indigo' },
-            { id: 'RETURNED', label: '已结单', color: 'slate' },
-            { id: 'OVERDUE',  label: '已逾期', color: 'red' }
+            { id: 'ACTIVE',   label: '借出中', color: 'info' },
+            { id: 'RETURNED', label: '已结单', color: 'neutral' },
+            { id: 'OVERDUE',  label: '已逾期', color: 'danger' }
         ]},
         // 改进建议状态
         { code: 'IMPROVEMENT_STATUS', name: '改进建议状态', items: [
-            { id: 'PENDING',     label: '待评估', color: 'amber' },
-            { id: 'ACCEPTED',    label: '采纳',   color: 'blue' },
-            { id: 'REJECTED',    label: '已驳回', color: 'red' },
-            { id: 'IMPLEMENTED', label: '已落实', color: 'emerald' }
+            { id: 'PENDING',     label: '待评估', color: 'warning' },
+            { id: 'ACCEPTED',    label: '采纳',   color: 'info' },
+            { id: 'REJECTED',    label: '已驳回', color: 'danger' },
+            { id: 'IMPLEMENTED', label: '已落实', color: 'success' }
         ]},
         // 出入库类型
         { code: 'STOCK_MOVEMENT_TYPE', name: '出入库类型', items: [
-            { id: 'PURCHASE_IN',  label: '采购入库', color: 'emerald' },
-            { id: 'SALES_OUT',    label: '销售出库', color: 'blue' },
-            { id: 'REPAIR_OUT',   label: '维修出库', color: 'amber' },
-            { id: 'REPAIR_IN',    label: '维修归还', color: 'emerald' },
-            { id: 'RETURN_IN',    label: '退货入库', color: 'orange' },
-            { id: 'SCRAP_OUT',    label: '报废出库', color: 'slate' },
-            { id: 'REPLACE_OUT',  label: '换货出库', color: 'blue' },
-            { id: 'LOAN_OUT',     label: '借出出库', color: 'indigo' },
-            { id: 'LOAN_RETURN',  label: '归还入库', color: 'emerald' }
+            { id: 'PURCHASE_IN',  label: '采购入库', color: 'success' },
+            { id: 'SALES_OUT',    label: '销售出库', color: 'info' },
+            { id: 'REPAIR_OUT',   label: '维修出库', color: 'warning' },
+            { id: 'REPAIR_IN',    label: '维修归还', color: 'success' },
+            { id: 'RETURN_IN',    label: '退货入库', color: 'warning' },
+            { id: 'SCRAP_OUT',    label: '报废出库', color: 'neutral' },
+            { id: 'REPLACE_OUT',  label: '换货出库', color: 'info' },
+            { id: 'LOAN_OUT',     label: '借出出库', color: 'info' },
+            { id: 'LOAN_RETURN',  label: '归还入库', color: 'success' }
         ]},
         // 合同类型
         { code: 'CONTRACT_TYPE', name: '合同类型', items: [
-            { id: 'PURCHASE', label: '采购合同', color: 'indigo' },
-            { id: 'SALES',    label: '销售合同', color: 'blue' }
+            { id: 'PURCHASE', label: '采购合同', color: 'info' },
+            { id: 'SALES',    label: '销售合同', color: 'info' }
         ]},
         // 付款 / 开票 / 收款 / 发运进度（预留，前端可按需使用）
         { code: 'PAYMENT_PROGRESS', name: '付款进度', items: [
-            { id: 'NOT_STARTED', label: '未付款',   color: 'slate' },
-            { id: 'PARTIAL',     label: '部分付款', color: 'amber' },
-            { id: 'COMPLETED',   label: '已结清',   color: 'emerald' }
+            { id: 'NOT_STARTED', label: '未付款',   color: 'neutral' },
+            { id: 'PARTIAL',     label: '部分付款', color: 'warning' },
+            { id: 'COMPLETED',   label: '已结清',   color: 'success' }
         ]},
         { code: 'INVOICE_PROGRESS', name: '开票进度', items: [
-            { id: 'NOT_STARTED', label: '未开票',   color: 'slate' },
-            { id: 'PARTIAL',     label: '部分开票', color: 'amber' },
-            { id: 'COMPLETED',   label: '开票完成', color: 'emerald' }
+            { id: 'NOT_STARTED', label: '未开票',   color: 'neutral' },
+            { id: 'PARTIAL',     label: '部分开票', color: 'warning' },
+            { id: 'COMPLETED',   label: '开票完成', color: 'success' }
         ]},
         { code: 'RECEIVE_PROGRESS', name: '收款进度', items: [
-            { id: 'NOT_STARTED', label: '未收款',   color: 'slate' },
-            { id: 'PARTIAL',     label: '部分收款', color: 'amber' },
-            { id: 'COMPLETED',   label: '已收齐',   color: 'emerald' }
+            { id: 'NOT_STARTED', label: '未收款',   color: 'neutral' },
+            { id: 'PARTIAL',     label: '部分收款', color: 'warning' },
+            { id: 'COMPLETED',   label: '已收齐',   color: 'success' }
         ]},
         { code: 'SHIPMENT_STATUS', name: '发运状态', items: [
-            { id: 'NOT_SHIPPED', label: '未发货',   color: 'slate' },
-            { id: 'PARTIAL',     label: '部分发货', color: 'amber' },
-            { id: 'COMPLETED',   label: '发货完成', color: 'emerald' }
+            { id: 'NOT_SHIPPED', label: '未发货',   color: 'neutral' },
+            { id: 'PARTIAL',     label: '部分发货', color: 'warning' },
+            { id: 'COMPLETED',   label: '发货完成', color: 'success' }
         ]}
     ];
 
@@ -1587,88 +1608,88 @@ const ensureEnumSeed = () => {
     console.log('Ensuring enum dictionary is up to date...');
     const enums = [
         { code: 'COMPANY_TYPE', name: '企业类型', items: [
-            { id: 'SUPPLIER', label: '供应商', color: 'blue' },
-            { id: 'CUSTOMER', label: '客户', color: 'green' },
-            { id: 'LOGISTICS', label: '物流商', color: 'orange' },
-            { id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'purple' }
+            { id: 'SUPPLIER', label: '供应商', color: 'info' },
+            { id: 'CUSTOMER', label: '客户', color: 'success' },
+            { id: 'LOGISTICS', label: '物流商', color: 'warning' },
+            { id: 'TERMINAL_CUSTOMER', label: '终端客户', color: 'info' }
         ]},
         { code: 'MATERIAL_ATTRIBUTE', name: '物料属性', items: [
-            { id: 'FINISHED', label: '成品', color: 'indigo' },
-            { id: 'PART', label: '零部件', color: 'slate' }
+            { id: 'FINISHED', label: '成品', color: 'info' },
+            { id: 'PART', label: '零部件', color: 'neutral' }
         ]},
         { code: 'DEVICE_STATUS', name: '设备状态', items: [
-            { id: 'STOCK', label: '在库', color: 'emerald' },
-            { id: 'SOLD', label: '已售出', color: 'blue' },
-            { id: 'LOAN', label: '借出中', color: 'purple' },
-            { id: 'REPAIR', label: '维修中', color: 'amber' },
-            { id: 'RMA', label: '退货待检', color: 'orange' },
-            { id: 'SCRAP', label: '已报废', color: 'slate' }
+            { id: 'STOCK', label: '在库', color: 'success' },
+            { id: 'SOLD', label: '已售出', color: 'info' },
+            { id: 'LOAN', label: '借出中', color: 'info' },
+            { id: 'REPAIR', label: '维修中', color: 'warning' },
+            { id: 'RMA', label: '退货待检', color: 'warning' },
+            { id: 'SCRAP', label: '已报废', color: 'neutral' }
         ]},
         { code: 'REPAIR_STATUS', name: '维修状态', items: [
-            { id: 'PENDING',    label: '待处理',  color: 'red' },
-            { id: 'PROCESSING', label: '维修中',  color: 'amber' },
-            { id: 'COMPLETED',  label: '已完成',  color: 'emerald' }
+            { id: 'PENDING',    label: '待处理',  color: 'danger' },
+            { id: 'PROCESSING', label: '维修中',  color: 'warning' },
+            { id: 'COMPLETED',  label: '已完成',  color: 'success' }
         ]},
         // 维修问题分类
         { code: 'REPAIR_CATEGORY', name: '问题分类', items: [
-            { id: 'HARDWARE',      label: '硬件故障',  color: 'red' },
-            { id: 'SOFTWARE',      label: '软件问题',  color: 'blue' },
-            { id: 'HUMAN_DAMAGE',  label: '人为损坏',  color: 'orange' },
-            { id: 'OTHER',         label: '其他',      color: 'slate' }
+            { id: 'HARDWARE',      label: '硬件故障',  color: 'danger' },
+            { id: 'SOFTWARE',      label: '软件问题',  color: 'info' },
+            { id: 'HUMAN_DAMAGE',  label: '人为损坏',  color: 'warning' },
+            { id: 'OTHER',         label: '其他',      color: 'neutral' }
         ]},
         { code: 'RETURN_TYPE', name: '退货类型', items: [
-            { id: 'REFUND',      label: '退款',     color: 'orange' },
-            { id: 'REPLACEMENT', label: '换货补发', color: 'blue' }
+            { id: 'REFUND',      label: '退款',     color: 'warning' },
+            { id: 'REPLACEMENT', label: '换货补发', color: 'info' }
         ]},
         { code: 'RETURN_STATUS', name: '退货状态', items: [
-            { id: 'PENDING',   label: '待处理', color: 'amber' },
-            { id: 'COMPLETED', label: '已完成', color: 'emerald' }
+            { id: 'PENDING',   label: '待处理', color: 'warning' },
+            { id: 'COMPLETED', label: '已完成', color: 'success' }
         ]},
         { code: 'LOAN_STATUS', name: '借出状态', items: [
-            { id: 'ACTIVE',   label: '借出中', color: 'indigo' },
-            { id: 'RETURNED', label: '已结单', color: 'slate' },
-            { id: 'OVERDUE',  label: '已逾期', color: 'red' }
+            { id: 'ACTIVE',   label: '借出中', color: 'info' },
+            { id: 'RETURNED', label: '已结单', color: 'neutral' },
+            { id: 'OVERDUE',  label: '已逾期', color: 'danger' }
         ]},
         { code: 'IMPROVEMENT_STATUS', name: '改进建议状态', items: [
-            { id: 'PENDING',     label: '待评估', color: 'amber' },
-            { id: 'ACCEPTED',    label: '采纳',   color: 'blue' },
-            { id: 'REJECTED',    label: '已驳回', color: 'red' },
-            { id: 'IMPLEMENTED', label: '已落实', color: 'emerald' }
+            { id: 'PENDING',     label: '待评估', color: 'warning' },
+            { id: 'ACCEPTED',    label: '采纳',   color: 'info' },
+            { id: 'REJECTED',    label: '已驳回', color: 'danger' },
+            { id: 'IMPLEMENTED', label: '已落实', color: 'success' }
         ]},
         { code: 'STOCK_MOVEMENT_TYPE', name: '出入库类型', items: [
-            { id: 'PURCHASE_IN',  label: '采购入库', color: 'emerald' },
-            { id: 'SALES_OUT',    label: '销售出库', color: 'blue' },
-            { id: 'REPAIR_OUT',   label: '维修出库', color: 'amber' },
-            { id: 'REPAIR_IN',    label: '维修归还', color: 'emerald' },
-            { id: 'RETURN_IN',    label: '退货入库', color: 'orange' },
-            { id: 'SCRAP_OUT',    label: '报废出库', color: 'slate' },
-            { id: 'REPLACE_OUT',  label: '换货出库', color: 'blue' },
-            { id: 'LOAN_OUT',     label: '借出出库', color: 'indigo' },
-            { id: 'LOAN_RETURN',  label: '归还入库', color: 'emerald' }
+            { id: 'PURCHASE_IN',  label: '采购入库', color: 'success' },
+            { id: 'SALES_OUT',    label: '销售出库', color: 'info' },
+            { id: 'REPAIR_OUT',   label: '维修出库', color: 'warning' },
+            { id: 'REPAIR_IN',    label: '维修归还', color: 'success' },
+            { id: 'RETURN_IN',    label: '退货入库', color: 'warning' },
+            { id: 'SCRAP_OUT',    label: '报废出库', color: 'neutral' },
+            { id: 'REPLACE_OUT',  label: '换货出库', color: 'info' },
+            { id: 'LOAN_OUT',     label: '借出出库', color: 'info' },
+            { id: 'LOAN_RETURN',  label: '归还入库', color: 'success' }
         ]},
         { code: 'CONTRACT_TYPE', name: '合同类型', items: [
-            { id: 'PURCHASE', label: '采购合同', color: 'indigo' },
-            { id: 'SALES',    label: '销售合同', color: 'blue' }
+            { id: 'PURCHASE', label: '采购合同', color: 'info' },
+            { id: 'SALES',    label: '销售合同', color: 'info' }
         ]},
         { code: 'PAYMENT_PROGRESS', name: '付款进度', items: [
-            { id: 'NOT_STARTED', label: '未付款',   color: 'slate' },
-            { id: 'PARTIAL',     label: '部分付款', color: 'amber' },
-            { id: 'COMPLETED',   label: '已结清',   color: 'emerald' }
+            { id: 'NOT_STARTED', label: '未付款',   color: 'neutral' },
+            { id: 'PARTIAL',     label: '部分付款', color: 'warning' },
+            { id: 'COMPLETED',   label: '已结清',   color: 'success' }
         ]},
         { code: 'INVOICE_PROGRESS', name: '开票进度', items: [
-            { id: 'NOT_STARTED', label: '未开票',   color: 'slate' },
-            { id: 'PARTIAL',     label: '部分开票', color: 'amber' },
-            { id: 'COMPLETED',   label: '开票完成', color: 'emerald' }
+            { id: 'NOT_STARTED', label: '未开票',   color: 'neutral' },
+            { id: 'PARTIAL',     label: '部分开票', color: 'warning' },
+            { id: 'COMPLETED',   label: '开票完成', color: 'success' }
         ]},
         { code: 'RECEIVE_PROGRESS', name: '收款进度', items: [
-            { id: 'NOT_STARTED', label: '未收款',   color: 'slate' },
-            { id: 'PARTIAL',     label: '部分收款', color: 'amber' },
-            { id: 'COMPLETED',   label: '已收齐',   color: 'emerald' }
+            { id: 'NOT_STARTED', label: '未收款',   color: 'neutral' },
+            { id: 'PARTIAL',     label: '部分收款', color: 'warning' },
+            { id: 'COMPLETED',   label: '已收齐',   color: 'success' }
         ]},
         { code: 'SHIPMENT_STATUS', name: '发运状态', items: [
-            { id: 'NOT_SHIPPED', label: '未发货',   color: 'slate' },
-            { id: 'PARTIAL',     label: '部分发货', color: 'amber' },
-            { id: 'COMPLETED',   label: '发货完成', color: 'emerald' }
+            { id: 'NOT_SHIPPED', label: '未发货',   color: 'neutral' },
+            { id: 'PARTIAL',     label: '部分发货', color: 'warning' },
+            { id: 'COMPLETED',   label: '发货完成', color: 'success' }
         ]}
     ];
 
@@ -1684,6 +1705,7 @@ const ensureEnumSeed = () => {
 };
 
 initSchema();
+initAuthSchema(db);
 ensureEnumSeed();
 
 // --- HELPERS ---
@@ -1698,15 +1720,25 @@ const logContractChange = (contractId: number, type: 'PURCHASE' | 'SALES', oldOb
     fieldsToCheck.forEach(field => {
         if (newObj[field] !== undefined && String(oldObj[field]) !== String(newObj[field])) {
             db.prepare(`
-                INSERT INTO contract_logs (contract_id, contract_type, operator, change_time, field_name, old_value, new_value, description)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO contract_logs (contract_id, contract_type, operator, operator_id, change_time, field_name, old_value, new_value, description)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
-                contractId, type, 'Admin', time, 
+                contractId, type, actorName(), actorId(), time, 
                 field, String(oldObj[field] || ''), String(newObj[field]), 
                 '信息变更'
             );
         }
     });
+};
+
+/** 列表附带发起人、合同负责人姓名 */
+const attachUserNames = <T extends { created_by_id?: number | null; owner_id?: number | null }>(rows: T[]) => {
+    const names = new Map((db.prepare('SELECT id, display_name FROM users').all() as any[]).map((u) => [u.id as number, u.display_name as string]));
+    return rows.map((row) => ({
+        ...row,
+        created_by_name: row.created_by_id ? names.get(row.created_by_id) ?? null : null,
+        owner_name: row.owner_id ? names.get(row.owner_id) ?? null : null,
+    }));
 };
 
 const generateDocNo = (prefix: string) => {
@@ -1750,9 +1782,10 @@ const createMovement = (
                 contract_id,
                 contract_type,
                 related_document_no,
-                operator
+                operator,
+                operator_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
             model_id,
             model_name,
@@ -1768,7 +1801,8 @@ const createMovement = (
             contractId || null,
             contractType || null,
             docNo || '',
-            'Admin'
+            actorName(),
+            actorId()
         );
     } catch(e) { console.error("Movement Log Error", e); }
 };
@@ -1854,7 +1888,6 @@ const createOperationLog = (
     entityId: number,
     action: OperationAction,
     description: string,
-    operator: string = 'Admin',
     fieldName?: string,
     oldValue?: string,
     newValue?: string
@@ -1870,9 +1903,10 @@ const createOperationLog = (
                 new_value,
                 description,
                 operator,
+                operator_id,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
         `).run(
             entityType,
             entityId,
@@ -1881,7 +1915,8 @@ const createOperationLog = (
             oldValue || null,
             newValue || null,
             description,
-            operator
+            actorName(),
+            actorId()
         );
         return info.lastInsertRowid as number;
     } catch (e) {
@@ -1899,7 +1934,6 @@ const logFinancialOperation = (
     entityId: number,
     action: OperationAction,
     amount: number,
-    operator: string = 'Admin',
     additionalInfo?: string
 ): number => {
     const actionLabels: Record<OperationAction, string> = {
@@ -1925,7 +1959,6 @@ const logFinancialOperation = (
         entityId,
         action,
         description,
-        operator,
         'amount',
         undefined,
         String(amount)
@@ -1941,8 +1974,7 @@ const logContractFieldChange = (
     entityId: number,
     fieldName: string,
     oldValue: any,
-    newValue: any,
-    operator: string = 'Admin'
+    newValue: any
 ): number => {
     const fieldLabels: Record<string, string> = {
         'total_amount': '合同总额',
@@ -1968,7 +2000,6 @@ const logContractFieldChange = (
         entityId,
         'UPDATE',
         description,
-        operator,
         fieldName,
         String(oldValue || ''),
         String(newValue || '')
@@ -1983,8 +2014,7 @@ const logDeviceStatusChange = (
     oldStatus: string,
     newStatus: string,
     reason: string,
-    relatedDocNo?: string,
-    operator: string = 'Admin'
+    relatedDocNo?: string
 ): number => {
     const description = relatedDocNo 
         ? `设备状态变更: ${oldStatus} → ${newStatus}，原因: ${reason}，关联单据: ${relatedDocNo}`
@@ -1995,7 +2025,6 @@ const logDeviceStatusChange = (
         deviceId,
         'STATUS_CHANGE',
         description,
-        operator,
         'status',
         oldStatus,
         newStatus
@@ -2840,7 +2869,7 @@ app.delete('/api/products/:id', (req, res) => {
 
 // 3. CONTRACTS
 app.get('/api/purchase-contracts', (req, res) => {
-    const rows = db.prepare('SELECT * FROM purchase_contracts ORDER BY id DESC').all() as any[];
+    const rows = attachUserNames(scopeFilter('PURCHASE_CONTRACT', db.prepare('SELECT * FROM purchase_contracts ORDER BY id DESC').all() as any[]));
     // 执行状态按“合同明细行计划 vs 执行汇总”计算（正确进销存口径）
     const lineSummary = db.prepare(`
         SELECT
@@ -2906,6 +2935,13 @@ app.post('/api/purchase-contracts', (req, res) => {
             return res.status(400).json({ error: dateViolations[0].message, details: dateViolations });
         }
 
+        // 合同负责人：默认发起人；指定他人时需在职且具有合同发起人或部门负责人角色
+        if (data.owner_id) {
+            const ownerError = validateContractOwner(db, data.owner_id);
+            if (ownerError) return res.status(400).json({ error: ownerError });
+        }
+        const ownerId = data.owner_id ?? actorId();
+
         const supplier = db.prepare('SELECT id, name, type_code FROM companies WHERE id=?').get(data.supplier_id) as any;
         if (!supplier) {
             return res.status(404).json({ error: '供应商不存在' });
@@ -2941,7 +2977,9 @@ app.post('/api/purchase-contracts', (req, res) => {
                     notes,
                     custom_fields,
                     payment_progress_id,
-                    audit_status
+                    audit_status,
+                    created_by_id,
+                    owner_id
                 ) VALUES (
                     @contract_no,
                     @supplier_id,
@@ -2955,7 +2993,9 @@ app.post('/api/purchase-contracts', (req, res) => {
                     @notes,
                     @custom_fields,
                     @payment_progress_id,
-                    @audit_status
+                    @audit_status,
+                    @created_by_id,
+                    @owner_id
                 )
             `).run({
                 contract_no: data.contract_no,
@@ -2971,6 +3011,8 @@ app.post('/api/purchase-contracts', (req, res) => {
                 custom_fields: JSON.stringify(data.custom_fields || {}),
                 payment_progress_id: 'NOT_STARTED',
                 audit_status: 'DRAFT',
+                created_by_id: actorId(),
+                owner_id: ownerId,
             });
             contractId = Number(info.lastInsertRowid);
 
@@ -3092,8 +3134,7 @@ app.put('/api/purchase-contracts/:id', (req, res) => {
                         id,
                         field,
                         oldData[field],
-                        nextPatch[field],
-                        'Admin'
+                        nextPatch[field]
                     );
                 }
             });
@@ -3111,7 +3152,7 @@ app.put('/api/purchase-contracts/:id', (req, res) => {
     }
 });
 app.get('/api/sales-contracts', (req, res) => {
-    const rows = db.prepare('SELECT * FROM sales_contracts ORDER BY id DESC').all() as any[];
+    const rows = attachUserNames(scopeFilter('SALES_CONTRACT', db.prepare('SELECT * FROM sales_contracts ORDER BY id DESC').all() as any[]));
     // 执行状态按“合同明细行计划 vs 执行汇总”计算（正确进销存口径）
     const lineSummary = db.prepare(`
         SELECT
@@ -3177,6 +3218,13 @@ app.post('/api/sales-contracts', (req, res) => {
             return res.status(400).json({ error: dateViolations[0].message, details: dateViolations });
         }
 
+        // 合同负责人：默认发起人；指定他人时需在职且具有合同发起人或部门负责人角色
+        if (data.owner_id) {
+            const ownerError = validateContractOwner(db, data.owner_id);
+            if (ownerError) return res.status(400).json({ error: ownerError });
+        }
+        const ownerId = data.owner_id ?? actorId();
+
         if (!data.sign_company_name) {
             const customer = db.prepare('SELECT name FROM companies WHERE id=?').get(data.customer_id) as any;
             data.sign_company_name = customer?.name || '';
@@ -3222,7 +3270,9 @@ app.post('/api/sales-contracts', (req, res) => {
                     audit_status,
                     delivery_deadline,
                     remarks,
-                    custom_fields
+                    custom_fields,
+                    created_by_id,
+                    owner_id
                 ) VALUES (
                     @contract_no,
                     @customer_id,
@@ -3243,7 +3293,9 @@ app.post('/api/sales-contracts', (req, res) => {
                     @audit_status,
                     @delivery_deadline,
                     @remarks,
-                    @custom_fields
+                    @custom_fields,
+                    @created_by_id,
+                    @owner_id
                 )
             `).run({
                 contract_no: data.contract_no,
@@ -3266,6 +3318,8 @@ app.post('/api/sales-contracts', (req, res) => {
                 delivery_deadline: data.delivery_deadline ?? null,
                 remarks: data.remarks ?? null,
                 custom_fields: JSON.stringify(data.custom_fields || {}),
+                created_by_id: actorId(),
+                owner_id: ownerId,
             });
             contractId = Number(info.lastInsertRowid);
 
@@ -3402,8 +3456,7 @@ app.put('/api/sales-contracts/:id', (req, res) => {
                         id,
                         field,
                         oldData[field],
-                        nextPatch[field],
-                        'Admin'
+                        nextPatch[field]
                     );
                 }
             });
@@ -3434,7 +3487,7 @@ app.put('/api/purchase-contracts/:id/audit-status', (req, res) => {
         return res.status(400).json({ error: getFirstValidationMessage(details), details });
     }
 
-    const { audit_status, operator, reason } = parsed.data as any;
+    const { audit_status, reason } = parsed.data as any;
     const transitionViolations = validateContractAuditTransition(getContractAuditStatus(contract), audit_status);
     if (transitionViolations.length > 0) {
         return res.status(400).json({ error: getFirstRuleViolationMessage(transitionViolations), details: transitionViolations });
@@ -3478,32 +3531,31 @@ app.put('/api/purchase-contracts/:id/audit-status', (req, res) => {
     }
 
     const approvedAt = nextStatus === 'APPROVED' ? new Date().toISOString() : (contract.approved_at ?? null);
-    const approvedBy = nextStatus === 'APPROVED' ? (operator || 'Admin') : (contract.approved_by ?? null);
+    const approvedBy = nextStatus === 'APPROVED' ? actorName() : (contract.approved_by ?? null);
+    const approvedById = nextStatus === 'APPROVED' ? actorId() : (contract.approved_by_id ?? null);
 
     try {
         const tx = db.transaction(() => {
             db.prepare(`
                 UPDATE purchase_contracts
-                SET audit_status = ?, approved_at = ?, approved_by = ?
+                SET audit_status = ?, approved_at = ?, approved_by = ?, approved_by_id = ?
                 WHERE id = ?
-            `).run(nextStatus, approvedAt, approvedBy, contractId);
+            `).run(nextStatus, approvedAt, approvedBy, approvedById, contractId);
 
             logContractFieldChange(
                 'PURCHASE_CONTRACT',
                 contractId,
                 'audit_status',
                 getContractAuditStatus(contract),
-                nextStatus,
-                operator || 'Admin'
+                nextStatus
             );
             createOperationLog(
                 'PURCHASE_CONTRACT',
                 contractId,
                 'STATUS_CHANGE',
-                reason ? `审核状态变更为 ${nextStatus}，原因: ${reason}` : `审核状态变更为 ${nextStatus}`,
-                operator || 'Admin'
+                reason ? `审核状态变更为 ${nextStatus}，原因: ${reason}` : `审核状态变更为 ${nextStatus}`
             );
-            recordContractVersion('PURCHASE', contractId, 'AUDIT_STATUS', { operator, reason });
+            recordContractVersion('PURCHASE', contractId, 'AUDIT_STATUS', { reason });
         });
         tx();
         res.json({
@@ -3531,7 +3583,7 @@ app.put('/api/sales-contracts/:id/audit-status', (req, res) => {
         return res.status(400).json({ error: getFirstValidationMessage(details), details });
     }
 
-    const { audit_status, operator, reason } = parsed.data as any;
+    const { audit_status, reason } = parsed.data as any;
     const transitionViolations = validateContractAuditTransition(getContractAuditStatus(contract), audit_status);
     if (transitionViolations.length > 0) {
         return res.status(400).json({ error: getFirstRuleViolationMessage(transitionViolations), details: transitionViolations });
@@ -3575,32 +3627,31 @@ app.put('/api/sales-contracts/:id/audit-status', (req, res) => {
     }
 
     const approvedAt = nextStatus === 'APPROVED' ? new Date().toISOString() : (contract.approved_at ?? null);
-    const approvedBy = nextStatus === 'APPROVED' ? (operator || 'Admin') : (contract.approved_by ?? null);
+    const approvedBy = nextStatus === 'APPROVED' ? actorName() : (contract.approved_by ?? null);
+    const approvedById = nextStatus === 'APPROVED' ? actorId() : (contract.approved_by_id ?? null);
 
     try {
         const tx = db.transaction(() => {
             db.prepare(`
                 UPDATE sales_contracts
-                SET audit_status = ?, approved_at = ?, approved_by = ?
+                SET audit_status = ?, approved_at = ?, approved_by = ?, approved_by_id = ?
                 WHERE id = ?
-            `).run(nextStatus, approvedAt, approvedBy, contractId);
+            `).run(nextStatus, approvedAt, approvedBy, approvedById, contractId);
 
             logContractFieldChange(
                 'SALES_CONTRACT',
                 contractId,
                 'audit_status',
                 getContractAuditStatus(contract),
-                nextStatus,
-                operator || 'Admin'
+                nextStatus
             );
             createOperationLog(
                 'SALES_CONTRACT',
                 contractId,
                 'STATUS_CHANGE',
-                reason ? `审核状态变更为 ${nextStatus}，原因: ${reason}` : `审核状态变更为 ${nextStatus}`,
-                operator || 'Admin'
+                reason ? `审核状态变更为 ${nextStatus}，原因: ${reason}` : `审核状态变更为 ${nextStatus}`
             );
-            recordContractVersion('SALES', contractId, 'AUDIT_STATUS', { operator, reason });
+            recordContractVersion('SALES', contractId, 'AUDIT_STATUS', { reason });
         });
         tx();
         res.json({
@@ -3635,7 +3686,8 @@ app.post('/api/purchase-contracts/:id/change', (req, res) => {
     }
 
     try {
-        const { reason, operator, lines, ...patch } = parsed.data as any;
+        // operator 由会话决定，从 patch 中剔除，避免被当作合同字段写入
+        const { reason, operator: _ignoredOperator, lines, ...patch } = parsed.data as any;
         const amountViolations = validateOptionalAmount(patch.adjustment_amount, {
             field: 'adjustment_amount',
             label: '调整金额',
@@ -3685,7 +3737,6 @@ app.post('/api/purchase-contracts/:id/change', (req, res) => {
             adjustment_amount: effectiveAdjustmentAmount,
         };
 
-        const operatorName = operator || 'Admin';
         const tx = db.transaction(() => {
             db.prepare(`
                 UPDATE purchase_contracts SET
@@ -3724,8 +3775,7 @@ app.post('/api/purchase-contracts/:id/change', (req, res) => {
                         contractId,
                         field,
                         contract[field],
-                        nextPatch[field],
-                        operatorName
+                        nextPatch[field]
                     );
                 }
             });
@@ -3735,17 +3785,15 @@ app.post('/api/purchase-contracts/:id/change', (req, res) => {
                 contractId,
                 'audit_status',
                 getContractAuditStatus(contract),
-                'DRAFT',
-                operatorName
+                'DRAFT'
             );
             createOperationLog(
                 'PURCHASE_CONTRACT',
                 contractId,
                 'UPDATE',
-                `发起合同变更，合同状态回退为 DRAFT，原因: ${reason}`,
-                operatorName
+                `发起合同变更，合同状态回退为 DRAFT，原因: ${reason}`
             );
-            recordContractVersion('PURCHASE', contractId, 'CHANGE', { operator, reason });
+            recordContractVersion('PURCHASE', contractId, 'CHANGE', { reason });
         });
         tx();
         res.json({ success: true, audit_status: 'DRAFT', total_amount: effectiveTotalAmount });
@@ -3778,7 +3826,8 @@ app.post('/api/sales-contracts/:id/change', (req, res) => {
     }
 
     try {
-        const { reason, operator, lines, ...patch } = parsed.data as any;
+        // operator 由会话决定，从 patch 中剔除，避免被当作合同字段写入
+        const { reason, operator: _ignoredOperator, lines, ...patch } = parsed.data as any;
         const amountViolations = validateOptionalAmount(patch.adjustment_amount, {
             field: 'adjustment_amount',
             label: '调整金额',
@@ -3839,7 +3888,6 @@ app.post('/api/sales-contracts/:id/change', (req, res) => {
             adjustment_amount: effectiveAdjustmentAmount,
         };
 
-        const operatorName = operator || 'Admin';
         const tx = db.transaction(() => {
             db.prepare(`
                 UPDATE sales_contracts SET
@@ -3882,8 +3930,7 @@ app.post('/api/sales-contracts/:id/change', (req, res) => {
                         contractId,
                         field,
                         contract[field],
-                        nextPatch[field],
-                        operatorName
+                        nextPatch[field]
                     );
                 }
             });
@@ -3893,17 +3940,15 @@ app.post('/api/sales-contracts/:id/change', (req, res) => {
                 contractId,
                 'audit_status',
                 getContractAuditStatus(contract),
-                'DRAFT',
-                operatorName
+                'DRAFT'
             );
             createOperationLog(
                 'SALES_CONTRACT',
                 contractId,
                 'UPDATE',
-                `发起合同变更，合同状态回退为 DRAFT，原因: ${reason}`,
-                operatorName
+                `发起合同变更，合同状态回退为 DRAFT，原因: ${reason}`
             );
-            recordContractVersion('SALES', contractId, 'CHANGE', { operator, reason });
+            recordContractVersion('SALES', contractId, 'CHANGE', { reason });
         });
         tx();
         res.json({ success: true, audit_status: 'DRAFT', total_amount: effectiveTotalAmount });
@@ -3935,8 +3980,14 @@ app.get('/api/sales-contracts/:id/versions', (req, res) => {
 });
 
 app.get('/api/contract-logs/:id', (req, res) => {
-    const rows = db.prepare('SELECT * FROM contract_logs WHERE contract_id = ? ORDER BY change_time DESC').all(req.params.id);
-    res.json(rows);
+    const rows = db.prepare('SELECT * FROM contract_logs WHERE contract_id = ? ORDER BY change_time DESC').all(req.params.id) as any[];
+    // 该接口按合同 ID 查询、不区分类型：逐条按其合同是否可见过滤
+    const visible = rows.filter((row) => {
+        const table = row.contract_type === 'SALES' ? 'sales_contracts' : 'purchase_contracts';
+        const contract = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(row.contract_id);
+        return contract && scopeCanSee(row.contract_type === 'SALES' ? 'SALES_CONTRACT' : 'PURCHASE_CONTRACT', contract);
+    });
+    res.json(visible);
 });
 
 // ============================================
@@ -4364,7 +4415,7 @@ app.get('/api/stock-documents', (req, res) => {
     }
 
     sql += ' ORDER BY movement_date DESC, id DESC';
-    const rows = db.prepare(sql).all(...params);
+    const rows = scopeFilter('STOCK_DOCUMENT', db.prepare(sql).all(...params) as any[]);
     res.json(rows);
 });
 
@@ -4476,8 +4527,10 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
                 warehouse,
                 movement_date,
                 total_quantity,
-                remarks
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                remarks,
+                created_by_id,
+                operator
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         const docInfo = insDoc.run(
             docNo,
@@ -4492,7 +4545,9 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
             warehouse,
             today,
             uniqueSns.length,
-            ''
+            '',
+            actorId(),
+            actorName()
         );
 
         // 单据行：绑定合同明细行，作为执行层的唯一记录
@@ -4663,8 +4718,10 @@ app.post('/api/sales-contracts/:id/outbound', (req, res) => {
                 warehouse,
                 movement_date,
                 total_quantity,
-                remarks
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                remarks,
+                created_by_id,
+                operator
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         const docInfo = insDoc.run(
             docNo,
@@ -4679,7 +4736,9 @@ app.post('/api/sales-contracts/:id/outbound', (req, res) => {
             '',
             today,
             uniqueSns.length,
-            ''
+            '',
+            actorId(),
+            actorName()
         );
 
         const docId = Number(docInfo.lastInsertRowid);
@@ -4784,9 +4843,11 @@ app.get('/api/devices', (req, res) => {
     const status = req.query.status as string;
     const productModelId = req.query.product_model_id as string;
 
-    let query = 'SELECT * FROM devices WHERE 1=1';
-    let countQuery = 'SELECT count(*) as count FROM devices WHERE 1=1';
-    const params: any[] = [];
+    // 数据范围：设备按关联采购 / 销售合同是否可见判定
+    const scope = deviceScopeSql();
+    let query = `SELECT * FROM devices WHERE ${scope.sql}`;
+    let countQuery = `SELECT count(*) as count FROM devices WHERE ${scope.sql}`;
+    const params: any[] = [...scope.params];
 
     if (search) {
         const like = `%${search}%`;
@@ -5052,7 +5113,7 @@ app.get('/api/repairs', (req, res) => {
     
     sql += ' ORDER BY id DESC';
     
-    const repairs = db.prepare(sql).all(...params).map((r: any) => ({
+    const repairs = scopeFilter('REPAIR', db.prepare(sql).all(...params) as any[]).map((r: any) => ({
         ...r,
         custom_fields: JSON.parse(r.custom_fields || '{}')
     }));
@@ -5119,8 +5180,8 @@ app.post('/api/repairs', (req, res) => {
             terminal_customer_id, terminal_customer_name,
             issue_description, status_id, status_name, created_at,
             problem_category, fault_reason, solution, parts_replaced, repair_cost, result_notes,
-            custom_fields
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            custom_fields, created_by_id, owner_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
         data.ticket_no,
         device_id,
@@ -5140,7 +5201,9 @@ app.post('/api/repairs', (req, res) => {
         data.parts_replaced || null,
         data.repair_cost || null,
         data.result_notes || null,
-        JSON.stringify(data.custom_fields || {})
+        JSON.stringify(data.custom_fields || {}),
+        actorId(),
+        actorId()
     );
     
     // Log Movement: Repair Out
@@ -5167,8 +5230,7 @@ app.post('/api/repairs', (req, res) => {
         'REPAIR_TICKET',
         info.lastInsertRowid as number,
         'CREATE',
-        `创建维修工单 ${data.ticket_no}，问题分类: ${data.problem_category}`,
-        'Admin'
+        `创建维修工单 ${data.ticket_no}，问题分类: ${data.problem_category}`
     );
     
     res.json({ id: info.lastInsertRowid });
@@ -5201,7 +5263,6 @@ app.put('/api/repairs/:id/status', (req, res) => {
         ticketId,
         'STATUS_CHANGE',
         `状态变更: ${oldTicket.status_name} → ${status}`,
-        'Admin',
         'status',
         oldTicket.status_name,
         status
@@ -5306,7 +5367,6 @@ app.put('/api/repairs/:id', (req, res) => {
                 ticketId,
                 'STATUS_CHANGE',
                 `状态变更: ${oldTicket.status_name} → ${data.status_name}`,
-                'Admin',
                 'status',
                 oldTicket.status_name,
                 data.status_name
@@ -5343,7 +5403,6 @@ app.put('/api/repairs/:id', (req, res) => {
                 ticketId,
                 'UPDATE',
                 `${fieldLabels[field]}变更: ${oldTicket[field] || '(空)'} → ${data[field] || '(空)'}`,
-                'Admin',
                 field,
                 String(oldTicket[field] || ''),
                 String(data[field] || '')
@@ -5437,13 +5496,13 @@ app.get('/api/customers/:id/sales-contracts', (req, res) => {
         SELECT 
             id, contract_no, customer_id, terminal_customer_id, terminal_customer_name,
             sign_company_name, project_name, total_amount, signed_date,
-            received_amount, warranty_start_date, warranty_end_date
+            received_amount, warranty_start_date, warranty_end_date, created_by_id, owner_id
         FROM sales_contracts 
         WHERE customer_id = ? 
         ORDER BY id DESC
     `).all(customerId) as any[];
     
-    res.json(contracts);
+    res.json(scopeFilter('SALES_CONTRACT', contracts));
 });
 
 // 10. RETURNS
@@ -5460,6 +5519,7 @@ app.get('/api/returns', (req, res) => {
     } else {
         rows = db.prepare('SELECT * FROM return_orders ORDER BY id DESC').all() as any[];
     }
+    rows = scopeFilter('RETURN', rows);
     res.json(rows.map((r:any)=>({...r,custom_fields:JSON.parse(r.custom_fields||'{}')})));
 });
 
@@ -5571,8 +5631,10 @@ app.post('/api/returns', (req, res) => {
             contract_line_id,
             return_quantity,
             unit_price,
-            suggested_deduction
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            suggested_deduction,
+            created_by_id,
+            owner_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
         data.rma_no,
         Number(data.customerId),
@@ -5591,7 +5653,9 @@ app.post('/api/returns', (req, res) => {
         contractLineId,
         returnQuantity,
         unitPrice,
-        suggestedDeduction
+        suggestedDeduction,
+        actorId(),
+        actorId()
     );
     // Update Device to RMA status
     db.prepare("UPDATE devices SET status_id='RMA', status_name='退货待检' WHERE serial_number=?").run(data.deviceSn);
@@ -5737,15 +5801,16 @@ app.put('/api/returns/:id/process', (req, res) => {
             db.prepare(`
                 INSERT INTO receipt_records (
                     contract_id, amount, receipt_date, receipt_method, 
-                    remarks, operator, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    remarks, operator, operator_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
                 rma.sales_contract_id,
                 -finalDeduction,  // 负数金额
                 new Date().toISOString().split('T')[0],
                 '退货抵扣',
                 `退货单 ${rma.rma_no} 抵扣`,
-                'system',
+                actorName(),
+                actorId(),
                 new Date().toISOString()
             );
         }
@@ -5792,7 +5857,7 @@ app.put('/api/returns/:id/process', (req, res) => {
 });
 
 // 11. LOANS
-app.get('/api/loans', (req, res) => res.json(db.prepare('SELECT * FROM loan_orders ORDER BY id DESC').all().map((r:any)=>({...r, device_sn_list: JSON.parse(r.device_sn_list||'[]'), custom_fields:JSON.parse(r.custom_fields||'{}')}))));
+app.get('/api/loans', (req, res) => res.json(scopeFilter('LOAN', db.prepare('SELECT * FROM loan_orders ORDER BY id DESC').all() as any[]).map((r:any)=>({...r, device_sn_list: JSON.parse(r.device_sn_list||'[]'), custom_fields:JSON.parse(r.custom_fields||'{}')}))));
 
 /**
  * 创建借出单 API
@@ -5878,8 +5943,10 @@ app.post('/api/loans', (req, res) => {
                 purpose,
                 custom_fields,
                 loan_contract_id,
-                loan_contract_no
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                loan_contract_no,
+                created_by_id,
+                owner_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
             data.loan_no,
             borrowerId,
@@ -5894,7 +5961,9 @@ app.post('/api/loans', (req, res) => {
             data.purpose || null,
             JSON.stringify(data.custom_fields || {}),
             loanContractId,
-            loanContractNo
+            loanContractNo,
+            actorId(),
+            actorId()
         );
 
         db.prepare(`UPDATE devices SET status_id='LOAN', status_name='借出中', current_company_name=? WHERE id IN (${placeholders})`)
@@ -6034,7 +6103,7 @@ app.get('/api/loan-contracts', (req, res) => {
             ORDER BY lc.id DESC
         `).all() as any[];
         
-        const result = contracts.map(c => ({
+        const result = scopeFilter('LOAN_CONTRACT', contracts).map(c => ({
             ...c,
             custom_fields: JSON.parse(c.custom_fields || '{}')
         }));
@@ -6115,8 +6184,10 @@ app.post('/api/loan-contracts', (req, res) => {
                 terms,
                 remarks,
                 created_at,
-                custom_fields
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                custom_fields,
+                created_by_id,
+                owner_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
             contractNo,
             customerId,
@@ -6131,7 +6202,9 @@ app.post('/api/loan-contracts', (req, res) => {
             data.terms || null,
             data.remarks || null,
             new Date().toISOString(),
-            JSON.stringify(data.custom_fields || {})
+            JSON.stringify(data.custom_fields || {}),
+            actorId(),
+            actorId()
         );
         
         res.json({ id: info.lastInsertRowid, contract_no: contractNo });
@@ -6344,8 +6417,9 @@ app.post('/api/loan-contracts/:id/deposit', (req, res) => {
                     payment_method,
                     remarks,
                     operator,
+                    operator_id,
                     created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
                 contractId,
                 data.type,
@@ -6353,7 +6427,8 @@ app.post('/api/loan-contracts/:id/deposit', (req, res) => {
                 recordDate,
                 data.payment_method,
                 data.remarks || null,
-                data.operator || 'Admin',
+                actorName(),
+                actorId(),
                 new Date().toISOString()
             );
             
@@ -6792,7 +6867,7 @@ app.delete('/api/custom-fields/:id', (req, res) => {
     db.prepare('DELETE FROM custom_field_definitions WHERE id=?').run(req.params.id); 
     res.json({ success: true }); 
 });
-app.get('/api/onetime', (req, res) => res.json(db.prepare('SELECT * FROM one_time_purchases ORDER BY id DESC').all()));
+app.get('/api/onetime', (req, res) => res.json(scopeFilter('ONE_TIME_PURCHASE', db.prepare('SELECT * FROM one_time_purchases ORDER BY id DESC').all() as any[])));
 app.post('/api/onetime', (req, res) => {
     const body = req.body || {};
     const textViolations = [
@@ -6839,7 +6914,9 @@ app.post('/api/onetime', (req, res) => {
             quantity,
             unit_price,
             amount,
-            notes
+            notes,
+            created_by_id,
+            owner_id
         ) VALUES (
             @record_no,
             @project_name,
@@ -6852,17 +6929,21 @@ app.post('/api/onetime', (req, res) => {
             @quantity,
             @unit_price,
             @amount,
-            @notes
+            @notes,
+            @created_by_id,
+            @owner_id
         )
     `).run({
         ...body,
+        created_by_id: actorId(),
+        owner_id: actorId(),
         quantity,
         unit_price: unitPrice,
         amount: amt,
     });
     res.json({ id: info.lastInsertRowid });
 });
-app.get('/api/improvements', (req, res) => res.json(db.prepare('SELECT * FROM improvement_suggestions ORDER BY id DESC').all()));
+app.get('/api/improvements', (req, res) => res.json(scopeFilter('IMPROVEMENT', db.prepare('SELECT * FROM improvement_suggestions ORDER BY id DESC').all() as any[])));
 app.post('/api/improvements', (req, res) => {
     const body = req.body || {};
 
@@ -6909,8 +6990,10 @@ app.post('/api/improvements', (req, res) => {
             defect_desc,
             suggestion,
             status_id,
-            created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            created_at,
+            created_by_id,
+            owner_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
         body.product_model_id,
         p.model_name,
@@ -6922,7 +7005,9 @@ app.post('/api/improvements', (req, res) => {
         body.defect_desc,
         body.suggestion,
         'PENDING',
-        new Date().toISOString().split('T')[0]
+        new Date().toISOString().split('T')[0],
+        actorId(),
+        actorId()
     );
 
     res.json({ success: true });
@@ -6957,7 +7042,7 @@ app.post('/api/purchase-contracts/:id/payments', (req, res) => {
     if (!parsed.success) {
         return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
     }
-    const { amount, payment_date, payment_method, bank_info, remarks, operator } = parsed.data as any;
+    const { amount, payment_date, payment_method, bank_info, remarks } = parsed.data as any;
     const financialSummary = getPurchaseFinancialSummary(contractId);
     const remainingAmount = Math.max(0, Number(contract.total_amount || 0) - Number(financialSummary.paid_amount || 0));
     const amountViolations = validateAmountNotExceedLimit(amount, remainingAmount, {
@@ -6972,9 +7057,9 @@ app.post('/api/purchase-contracts/:id/payments', (req, res) => {
     const tx = db.transaction(() => {
         // Insert payment record
         const info = db.prepare(`
-            INSERT INTO payment_records (contract_id, amount, payment_date, payment_method, bank_info, remarks, operator, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        `).run(contractId, amount, payment_date, payment_method || null, bank_info || null, remarks || null, operator || 'Admin');
+            INSERT INTO payment_records (contract_id, amount, payment_date, payment_method, bank_info, remarks, operator, operator_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        `).run(contractId, amount, payment_date, payment_method || null, bank_info || null, remarks || null, actorName(), actorId());
         
         const aggregates = syncPurchaseContractAggregates(contractId)!;
         
@@ -6985,7 +7070,6 @@ app.post('/api/purchase-contracts/:id/payments', (req, res) => {
             contractId,
             'PAYMENT',
             amount,
-            operator || 'Admin',
             `付款方式: ${paymentMethodLabel}，付款日期: ${payment_date}`
         );
         
@@ -7034,7 +7118,7 @@ app.post('/api/sales-contracts/:id/receipts', (req, res) => {
     if (!parsed.success) {
         return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
     }
-    const { amount, receipt_date, receipt_method, bank_info, remarks, operator } = parsed.data as any;
+    const { amount, receipt_date, receipt_method, bank_info, remarks } = parsed.data as any;
     const financialSummary = getSalesFinancialSummary(contractId);
     const remainingAmount = Math.max(0, Number(contract.total_amount || 0) - Number(financialSummary.received_amount || 0));
     const amountViolations = validateAmountNotExceedLimit(amount, remainingAmount, {
@@ -7049,9 +7133,9 @@ app.post('/api/sales-contracts/:id/receipts', (req, res) => {
     const tx = db.transaction(() => {
         // Insert receipt record
         const info = db.prepare(`
-            INSERT INTO receipt_records (contract_id, amount, receipt_date, receipt_method, bank_info, remarks, operator, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        `).run(contractId, amount, receipt_date, receipt_method || null, bank_info || null, remarks || null, operator || 'Admin');
+            INSERT INTO receipt_records (contract_id, amount, receipt_date, receipt_method, bank_info, remarks, operator, operator_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        `).run(contractId, amount, receipt_date, receipt_method || null, bank_info || null, remarks || null, actorName(), actorId());
         
         const aggregates = syncSalesContractAggregates(contractId)!;
         
@@ -7062,7 +7146,6 @@ app.post('/api/sales-contracts/:id/receipts', (req, res) => {
             contractId,
             'RECEIPT',
             amount,
-            operator || 'Admin',
             `收款方式: ${receiptMethodLabel}，收款日期: ${receipt_date}`
         );
         
@@ -7112,7 +7195,7 @@ app.post('/api/contracts/:id/invoices', (req, res) => {
     if (!parsed.success) {
         return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
     }
-    const { contract_type, invoice_no, amount, invoice_date, invoice_type, remarks, operator } = parsed.data as any;
+    const { contract_type, invoice_no, amount, invoice_date, invoice_type, remarks } = parsed.data as any;
     
     // Verify contract exists
     const tableName = contract_type === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts';
@@ -7144,9 +7227,9 @@ app.post('/api/contracts/:id/invoices', (req, res) => {
     const tx = db.transaction(() => {
         // Insert invoice record
         const info = db.prepare(`
-            INSERT INTO invoice_records (contract_id, contract_type, invoice_no, amount, invoice_date, invoice_type, remarks, operator, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        `).run(contractId, contract_type, invoice_no, amount, invoice_date, invoice_type || null, remarks || null, operator || 'Admin');
+            INSERT INTO invoice_records (contract_id, contract_type, invoice_no, amount, invoice_date, invoice_type, remarks, operator, operator_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        `).run(contractId, contract_type, invoice_no, amount, invoice_date, invoice_type || null, remarks || null, actorName(), actorId());
         
         const aggregates = contract_type === 'PURCHASE'
             ? syncPurchaseContractAggregates(contractId)!
@@ -7168,7 +7251,6 @@ app.post('/api/contracts/:id/invoices', (req, res) => {
             contractId,
             actionType,
             amount,
-            operator || 'Admin',
             `${actionLabel}，发票号: ${invoice_no}，发票日期: ${invoice_date}`
         );
         
@@ -7606,8 +7688,12 @@ app.get('/api/stats/repair-stats', (req, res) => {
 
 let server: ReturnType<typeof app.listen> | null = null;
 
+/** 供测试检查路由权限表覆盖全部接口 */
+export { app };
+
 export const startServer = (port: number = PORT) => {
     if (server) return server;
+    startAuthJobs(db);
     server = app.listen(port, () => {
         const actualPort = (server?.address() as any)?.port ?? port;
         console.log(`EMS Backend running on http://localhost:${actualPort}`);
@@ -7616,6 +7702,7 @@ export const startServer = (port: number = PORT) => {
 };
 
 export const stopServer = () => {
+    stopAuthJobs();
     if (!server) return;
     server.close();
     server = null;

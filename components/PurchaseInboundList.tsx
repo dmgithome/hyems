@@ -181,13 +181,14 @@ export const PurchaseInboundList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">采购入库</h1>
-          <p className="text-slate-500">独立录入采购入库单（必须关联合同）。</p>
+          <div className="ew-kicker">purchase inbound</div>
+          <h1 className="ew-page-title">采购入库</h1>
+          <p className="ew-page-subtitle">独立录入采购入库单（必须关联合同）。</p>
         </div>
         <div className="flex gap-3">
           <button
             onClick={openCreate}
-            className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700"
+            className="ew-btn-primary text-sm"
           >
             <ArrowDownToLine size={16} />
             新建入库
@@ -195,21 +196,21 @@ export const PurchaseInboundList: React.FC = () => {
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-200">
+      <div className="ew-card p-0 overflow-hidden">
+        <div className="p-4 border-b" style={{ borderColor: 'var(--ew-outline-soft)' }}>
           <div className="relative">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--ew-text-muted)' }} />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
+              className="w-full ew-input pl-9"
               placeholder="搜索单号/日期/仓库"
             />
           </div>
         </div>
 
-        <table className="w-full text-sm text-left">
-          <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+        <table className="ew-table w-full text-sm text-left">
+          <thead>
             <tr>
               <th className="px-6 py-4">单号</th>
               <th className="px-6 py-4">关联合同</th>
@@ -220,28 +221,28 @@ export const PurchaseInboundList: React.FC = () => {
               <th className="px-6 py-4">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody>
             {isLoading ? (
-              <tr><td colSpan={7} className="px-6 py-8 text-center text-slate-400">加载中...</td></tr>
+              <tr><td colSpan={7} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载中...</td></tr>
             ) : filteredDocs.length === 0 ? (
-              <tr><td colSpan={7} className="px-6 py-8 text-center text-slate-400">暂无入库单据</td></tr>
+              <tr><td colSpan={7} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">暂无入库单据</td></tr>
             ) : (
               filteredDocs.map(doc => (
                 <React.Fragment key={doc.id}>
                   {(() => {
                     const c = doc.contract_id ? contractMap[doc.contract_id] : undefined;
                     return (
-                  <tr className="hover:bg-slate-50 transition-colors">
-                    <td className="px-6 py-4 font-mono text-slate-700">{doc.doc_no}</td>
-                    <td className="px-6 py-4 text-slate-700 font-mono text-xs">{c?.contract_no || '-'}</td>
-                    <td className="px-6 py-4 text-slate-600">{c?.supplier_name || '-'}</td>
-                    <td className="px-6 py-4 text-slate-600">{doc.movement_date}</td>
-                    <td className="px-6 py-4 text-slate-600">{doc.warehouse || '-'}</td>
-                    <td className="px-6 py-4 text-right font-mono font-bold text-emerald-600">+{doc.total_quantity ?? '-'}</td>
+                  <tr>
+                    <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{doc.doc_no}</td>
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)] font-mono text-xs">{c?.contract_no || '-'}</td>
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{c?.supplier_name || '-'}</td>
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{doc.movement_date}</td>
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{doc.warehouse || '-'}</td>
+                    <td className="px-6 py-4 text-right font-mono font-bold text-[var(--ew-primary)]">+{doc.total_quantity ?? '-'}</td>
                     <td className="px-6 py-4">
                       <button
                         onClick={() => toggleDocDetail(doc.id)}
-                        className="px-2 py-1 text-xs rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 flex items-center gap-1"
+                        className="ew-btn-outline ew-btn-sm text-xs"
                       >
                         {expandedDocIds.has(doc.id) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                         明细
@@ -254,21 +255,21 @@ export const PurchaseInboundList: React.FC = () => {
 
                   {expandedDocIds.has(doc.id) && (
                     <tr>
-                      <td colSpan={7} className="px-6 py-3 bg-slate-50">
+                      <td colSpan={7} className="px-6 py-3 bg-[var(--ew-surface-low)]">
                         {docDetailsLoadingMap[doc.id] ? (
-                          <div className="text-xs text-slate-400">加载单据明细中...</div>
+                          <div className="text-xs text-[var(--ew-text-muted)]">加载单据明细中...</div>
                         ) : (
                           <div className="space-y-2">
                             {(docDetailsMap[doc.id]?.lines || []).length === 0 ? (
-                              <div className="text-xs text-slate-400">暂无单据行</div>
+                              <div className="text-xs text-[var(--ew-text-muted)]">暂无单据行</div>
                             ) : (
                               (docDetailsMap[doc.id]?.lines || []).map((line: any) => (
-                                <div key={line.id} className="p-2 bg-white border border-slate-100 rounded">
-                                  <div className="flex justify-between text-xs text-slate-600">
-                                    <div className="font-medium text-slate-800">{line.product_name || `型号#${line.product_model_id}`}</div>
+                                <div key={line.id} className="p-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded">
+                                  <div className="flex justify-between text-xs text-[var(--ew-text-secondary)]">
+                                    <div className="font-medium text-[var(--ew-text-primary)]">{line.product_name || `型号#${line.product_model_id}`}</div>
                                     <div>仓位: {line.warehouse || '-'} · 数量: {line.quantity}</div>
                                   </div>
-                                  <div className="mt-1 text-[11px] text-slate-500">
+                                  <div className="mt-1 text-[11px] text-[var(--ew-text-muted)]">
                                     SN（{line.serial_numbers?.length || 0}）: <span className="font-mono break-all">{(line.serial_numbers || []).join(', ') || '-'}</span>
                                   </div>
                                 </div>
@@ -295,7 +296,7 @@ export const PurchaseInboundList: React.FC = () => {
             <button
               type="button"
               onClick={() => setCreateModalOpen(false)}
-              className="px-4 py-2 text-slate-600 bg-slate-100 rounded-lg text-sm"
+              className="ew-btn-outline"
             >
               取消
             </button>
@@ -303,7 +304,7 @@ export const PurchaseInboundList: React.FC = () => {
               type="button"
               onClick={submitInbound}
               disabled={createStep !== 'FILL_SN'}
-              className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700 disabled:opacity-40"
+              className="ew-btn-primary disabled:opacity-40"
             >
               确认入库
             </button>
@@ -311,33 +312,33 @@ export const PurchaseInboundList: React.FC = () => {
         }
       >
         <div className="space-y-4">
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 space-y-1">
+          <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
             <div className="flex items-center justify-between">
               <div className="font-medium">入库单号</div>
-              <div className="font-mono text-xs text-slate-500">{generateCode('PI')}</div>
+              <div className="font-mono text-xs text-[var(--ew-text-muted)]">{generateCode('PI')}</div>
             </div>
-            <div className="text-xs text-slate-500">说明：采购入库必须关联合同与合同明细行，确认后立即影响库存。</div>
+            <div className="text-xs text-[var(--ew-text-muted)]">说明：采购入库必须关联合同与合同明细行，确认后立即影响库存。</div>
           </div>
 
           {/* Step 1: Select contract */}
           <div className="space-y-2">
-            <div className="text-sm font-bold text-slate-800">1) 选择采购合同</div>
-            <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg bg-white">
+            <div className="text-sm font-bold text-[var(--ew-text-primary)]">1) 选择采购合同</div>
+            <div className="max-h-40 overflow-y-auto border border-[var(--ew-outline-soft)] rounded-lg bg-[var(--ew-surface)]">
               {contracts.length === 0 ? (
-                <div className="p-3 text-sm text-slate-400">暂无采购合同</div>
+                <div className="p-3 text-sm text-[var(--ew-text-muted)]">暂无采购合同</div>
               ) : (
                 contracts.map(c => (
                   <button
                     key={c.id}
                     type="button"
                     onClick={() => selectContract(c)}
-                    className={`w-full text-left px-3 py-2 border-b border-slate-100 hover:bg-slate-50 text-sm ${selectedContract?.id === c.id ? 'bg-emerald-50' : ''}`}
+                    className={`w-full text-left px-3 py-2 border-b border-[var(--ew-outline-soft)] hover:bg-[var(--ew-surface-low)] text-sm ${selectedContract?.id === c.id ? 'bg-[var(--ew-primary-tint)]' : ''}`}
                   >
                     <div className="flex items-center justify-between">
-                      <div className="font-mono text-slate-800">{c.contract_no}</div>
-                      <div className="text-xs text-slate-500">{c.created_at}</div>
+                      <div className="font-mono text-[var(--ew-text-primary)]">{c.contract_no}</div>
+                      <div className="text-xs text-[var(--ew-text-muted)]">{c.created_at}</div>
                     </div>
-                    <div className="text-xs text-slate-500">供应商：{c.supplier_name || '-'}</div>
+                    <div className="text-xs text-[var(--ew-text-muted)]">供应商：{c.supplier_name || '-'}</div>
                   </button>
                 ))
               )}
@@ -346,15 +347,15 @@ export const PurchaseInboundList: React.FC = () => {
 
           {/* Step 2: Select line */}
           <div className="space-y-2">
-            <div className="text-sm font-bold text-slate-800">2) 选择合同明细行</div>
+            <div className="text-sm font-bold text-[var(--ew-text-primary)]">2) 选择合同明细行</div>
             {!selectedContract ? (
-              <div className="p-3 text-sm text-slate-400 border border-dashed border-slate-200 rounded-lg">请先选择采购合同</div>
+              <div className="p-3 text-sm text-[var(--ew-text-muted)] border border-dashed border-[var(--ew-outline-soft)] rounded-lg">请先选择采购合同</div>
             ) : isLoadingLines ? (
-              <div className="p-3 text-sm text-slate-400">加载明细中...</div>
+              <div className="p-3 text-sm text-[var(--ew-text-muted)]">加载明细中...</div>
             ) : (
-              <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg bg-white">
+              <div className="max-h-40 overflow-y-auto border border-[var(--ew-outline-soft)] rounded-lg bg-[var(--ew-surface)]">
                 {lines.length === 0 ? (
-                  <div className="p-3 text-sm text-slate-400">该合同暂无明细</div>
+                  <div className="p-3 text-sm text-[var(--ew-text-muted)]">该合同暂无明细</div>
                 ) : (
                   lines.map(l => {
                     const remaining = getRemaining(l);
@@ -363,11 +364,11 @@ export const PurchaseInboundList: React.FC = () => {
                         key={l.id}
                         type="button"
                         onClick={() => selectLine(l)}
-                        className={`w-full text-left px-3 py-2 border-b border-slate-100 hover:bg-slate-50 text-sm ${selectedLine?.id === l.id ? 'bg-emerald-50' : ''}`}
+                        className={`w-full text-left px-3 py-2 border-b border-[var(--ew-outline-soft)] hover:bg-[var(--ew-surface-low)] text-sm ${selectedLine?.id === l.id ? 'bg-[var(--ew-primary-tint)]' : ''}`}
                       >
                         <div className="flex items-center justify-between">
-                          <div className="font-medium text-slate-800">{l.product_name}</div>
-                          <div className="text-xs text-slate-500">剩余 {remaining} / {l.quantity}</div>
+                          <div className="font-medium text-[var(--ew-text-primary)]">{l.product_name}</div>
+                          <div className="text-xs text-[var(--ew-text-muted)]">剩余 {remaining} / {l.quantity}</div>
                         </div>
                       </button>
                     );
@@ -379,30 +380,30 @@ export const PurchaseInboundList: React.FC = () => {
 
           {/* Step 3: Fill SN */}
           <div className="space-y-2">
-            <div className="text-sm font-bold text-slate-800">3) 录入仓库与 SN</div>
+            <div className="text-sm font-bold text-[var(--ew-text-primary)]">3) 录入仓库与 SN</div>
             {!selectedLine ? (
-              <div className="p-3 text-sm text-slate-400 border border-dashed border-slate-200 rounded-lg">请先选择合同明细行</div>
+              <div className="p-3 text-sm text-[var(--ew-text-muted)] border border-dashed border-[var(--ew-outline-soft)] rounded-lg">请先选择合同明细行</div>
             ) : (
               <>
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">入库仓库/库位</label>
+                  <label className="ew-label">入库仓库/库位</label>
                   <EnumSelect
                     typeCode="WAREHOUSE"
                     value={warehouse}
                     onChange={setWarehouse}
                     required
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900"
+                    className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">设备 SN（每行一个，或用逗号/空格分隔）</label>
+                  <label className="ew-label">设备 SN（每行一个，或用逗号/空格分隔）</label>
                   <textarea
                     value={serialInput}
                     onChange={(e) => setSerialInput(e.target.value)}
-                    className="w-full h-28 px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 font-mono"
+                    className="w-full h-28 px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)] font-mono"
                     placeholder="SN001\nSN002\nSN003"
                   />
-                  <div className="mt-1 text-xs text-slate-500 flex items-center gap-2">
+                  <div className="mt-1 text-xs text-[var(--ew-text-muted)] flex items-center gap-2">
                     <FileText size={12} />
                     预计入库 {Array.from(new Set(parseSerialInput(serialInput))).length} 台
                   </div>

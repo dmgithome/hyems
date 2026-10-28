@@ -1,5 +1,6 @@
 
 import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { Can } from './Can';
 import { api, generateCode } from '../services/api';
 import { LoanOrder, Company, Device, EnumItem, SortState, EntityType, TerminalCustomer, LoanContract } from '../types';
 import { getColorMap } from './colorUtils';
@@ -9,6 +10,7 @@ import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DetailCustomFields } from './DetailCustomFields';
 import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
 import { DynamicFilterPanel } from './DynamicFilterPanel';
+import { ConfirmDialog } from './ConfirmDialog';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
 import { toast } from 'sonner';
 
@@ -44,9 +46,9 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
   return (
     <div 
       ref={containerRef}
-      className={`p-4 bg-slate-50 rounded-lg border border-slate-200 ${hasContent === null ? 'opacity-0' : ''}`}
+      className={`p-4 bg-[var(--ew-surface-low)] rounded-lg border border-[var(--ew-outline-soft)] ${hasContent === null ? 'opacity-0' : ''}`}
     >
-      <h4 className="text-sm font-bold text-slate-800 mb-3">扩展信息</h4>
+      <h4 className="text-sm font-bold text-[var(--ew-text-primary)] mb-3">扩展信息</h4>
       <DetailCustomFields
         entityType={entityType}
         record={record}
@@ -80,6 +82,7 @@ export const LoanList: React.FC = () => {
   // Detail Modal
   const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [selectedLoan, setSelectedLoan] = useState<LoanOrder | null>(null);
+  const [confirmReturnLoanId, setConfirmReturnLoanId] = useState<number | null>(null);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createForm, setCreateForm] = useState({
@@ -208,15 +211,19 @@ export const LoanList: React.FC = () => {
       }
   };
 
-  const handleReturn = async (id: number) => {
-      if (window.confirm("确认该借出单的所有设备均已完好归还入库?")) {
-          try {
-              await api.closeLoanOrder(id);
-              toast.success("归还入库成功");
-              loadData();
-          } catch(e) {
-              toast.error("操作失败");
-          }
+  const handleReturn = (id: number) => {
+      setConfirmReturnLoanId(id);
+  };
+
+  const confirmReturn = async () => {
+      if (confirmReturnLoanId === null) return;
+      try {
+          await api.closeLoanOrder(confirmReturnLoanId);
+          toast.success("归还入库成功");
+          loadData();
+      } catch (e) {
+          toast.error("操作失败");
+          throw e;
       }
   };
 
@@ -248,7 +255,7 @@ export const LoanList: React.FC = () => {
       const dict = loanStatusMap[code];
 
 	      if (dict) {
-	          const base = dict.color || 'slate';
+	          const base = dict.color || 'neutral';
 	          const font = code === 'OVERDUE' ? 'font-bold' : 'font-medium';
 	          const c = getColorMap(base);
 	          return (
@@ -263,12 +270,12 @@ export const LoanList: React.FC = () => {
 
       // Fallback to legacy badges
       if (item.status === 'RETURNED') {
-          return <span className="bg-slate-100 text-slate-600 px-2 py-1 rounded-full text-xs border border-slate-200">已结单</span>;
+          return <span className="bg-[var(--ew-surface-container)] text-[var(--ew-text-secondary)] px-2 py-1 rounded-full text-xs border border-[var(--ew-outline-soft)]">已结单</span>;
       }
       if (isOverdue) {
-          return <span className="bg-red-100 text-red-700 px-2 py-1 rounded-full text-xs font-bold border border-red-200">已逾期</span>;
+          return <span className="bg-[var(--ew-error-tint)] text-[var(--ew-error)] px-2 py-1 rounded-full text-xs font-bold border border-[var(--ew-outline-soft)]">已逾期</span>;
       }
-      return <span className="bg-indigo-100 text-indigo-700 px-2 py-1 rounded-full text-xs font-medium border border-indigo-200">借出中</span>;
+      return <span className="bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] px-2 py-1 rounded-full text-xs font-medium border border-[var(--ew-outline-soft)]">借出中</span>;
   };
 
   // 动态列排序处理 - Requirements: 3.2
@@ -302,36 +309,35 @@ export const LoanList: React.FC = () => {
 
   return (
     <div className="space-y-6">
-       <div className="flex justify-between items-center">
+       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">借出管理 (Loan/Demo)</h1>
-          <p className="text-slate-500">管理样机、测试机借出流程，监控归还期限。</p>
+          <div className="ew-kicker">loan orders</div>
+          <h1 className="ew-page-title">借出管理 (Loan/Demo)</h1>
+          <p className="ew-page-subtitle">管理样机、测试机借出流程，监控归还期限。</p>
         </div>
-        <button 
-            onClick={openCreate}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors shadow-sm"
-        >
-            <Plus size={18} />
-            新建借出
-        </button>
+        <Can perm="loan.edit">
+          <button
+              onClick={openCreate}
+              className="ew-btn-primary"
+          >
+              <Plus size={18} />
+              新建借出
+          </button>
+        </Can>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div className="ew-card p-0 overflow-hidden">
         {/* 工具栏 - 动态筛选按钮 */}
-        <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center justify-end gap-4">
+        <div className="p-4 border-b" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
           {filters.length > 0 && (
             <button
               onClick={() => setShowFilterPanel(!showFilterPanel)}
-              className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg border transition-colors ${
-                showFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k])
-                  ? 'bg-blue-50 border-blue-300 text-blue-700'
-                  : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-              }`}
+              className={showFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k]) ? 'ew-btn-secondary ew-btn-sm' : 'ew-btn-outline ew-btn-sm'}
             >
               <Filter size={16} />
               <span>筛选</span>
               {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length > 0 && (
-                <span className="bg-blue-500 text-white text-xs px-1.5 py-0.5 rounded-full">
+                <span className="ew-pill ew-pill-info">
                   {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length}
                 </span>
               )}
@@ -341,7 +347,7 @@ export const LoanList: React.FC = () => {
         
         {/* 动态筛选面板 - Requirements: 4.2, 4.3, 4.4 */}
         {showFilterPanel && filters.length > 0 && (
-          <div className="px-4 pb-4 border-b border-slate-200">
+          <div className="px-4 pb-4 border-b" style={{ borderColor: 'var(--ew-outline-soft)' }}>
             <DynamicFilterPanel
               filters={filters}
               values={dynamicFilterValues}
@@ -353,8 +359,8 @@ export const LoanList: React.FC = () => {
 
         {/* 表格容器 - 支持水平滚动 Requirements: 6.2 */}
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+          <table className="ew-table w-full text-sm text-left">
+            <thead>
               <tr>
                 <th className="px-6 py-4">借出单号</th>
                 {/* 出借合同编号列 - Requirements: 5.5 */}
@@ -376,44 +382,44 @@ export const LoanList: React.FC = () => {
                 <th className="px-6 py-4 text-right">操作</th>
               </tr>
             </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody>
             {isLoading ? (
-               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">加载数据中...</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载数据中...</td></tr>
             ) : processedLoans.length === 0 ? (
-               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-slate-400">暂无借出记录。</td></tr>
+               <tr><td colSpan={8 + columns.length} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">暂无借出记录。</td></tr>
             ) : (
               processedLoans.map((item) => {
                   const isOverdue = item.status === 'ACTIVE' && new Date(item.due_date) < new Date();
                   return (
                     // 逾期借出高亮显示 - Requirements: 7.4
-                    <tr key={item.id} className={`hover:bg-slate-50 transition-colors ${isOverdue ? 'bg-red-50' : ''}`}>
-                    <td className="px-6 py-4 font-mono font-medium text-slate-900">{item.loan_no}</td>
+                    <tr key={item.id} className={`hover:bg-[var(--ew-surface-low)] transition-colors ${isOverdue ? 'bg-[var(--ew-error-tint)]' : ''}`}>
+                    <td className="px-6 py-4 font-mono font-medium text-[var(--ew-text-primary)]">{item.loan_no}</td>
                     {/* 出借合同编号列 - Requirements: 5.5 */}
                     <td className="px-6 py-4">
                         {item.loan_contract_no ? (
-                            <span className="font-mono text-indigo-600 text-sm">{item.loan_contract_no}</span>
+                            <span className="font-mono text-[var(--ew-secondary)] text-sm">{item.loan_contract_no}</span>
                         ) : (
-                            <span className="text-slate-400 text-sm">-</span>
+                            <span className="text-[var(--ew-text-muted)] text-sm">-</span>
                         )}
                     </td>
                     <td className="px-6 py-4">
-                        <div className="font-medium text-slate-800">{item.borrower_name}</div>
-                        <div className="text-xs text-slate-500">{item.purpose}</div>
+                        <div className="font-medium text-[var(--ew-text-primary)]">{item.borrower_name}</div>
+                        <div className="text-xs text-[var(--ew-text-muted)]">{item.purpose}</div>
                     </td>
-                    <td className="px-6 py-4 text-slate-600">{(item as any).terminal_customer_name || '-'}</td>
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{(item as any).terminal_customer_name || '-'}</td>
                     <td className="px-6 py-4">
-                        <div className="text-slate-700 max-w-xs truncate" title={item.device_model_names}>
+                        <div className="text-[var(--ew-text-secondary)] max-w-xs truncate" title={item.device_model_names}>
                             {item.device_model_names}
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5">
+                        <div className="text-xs text-[var(--ew-text-muted)] mt-0.5">
                             共 {item.device_sn_list.length} 台
                         </div>
                     </td>
-                    <td className="px-6 py-4 text-slate-600">
+                    <td className="px-6 py-4 text-[var(--ew-text-secondary)]">
                         <div className="flex items-center gap-2 text-xs">
                             <Calendar size={12}/> {item.start_date}
                         </div>
-                        <div className={`flex items-center gap-2 text-xs mt-1 ${isOverdue ? 'text-red-600 font-bold' : ''}`}>
+                        <div className={`flex items-center gap-2 text-xs mt-1 ${isOverdue ? 'text-[var(--ew-error)] font-bold' : ''}`}>
                             <Clock size={12}/> {item.status === 'RETURNED' ? `已归还 (${item.return_date})` : `应还: ${item.due_date}`}
                         </div>
                     </td>
@@ -435,14 +441,14 @@ export const LoanList: React.FC = () => {
                         <div className="flex justify-end gap-2">
                              <button 
                                 onClick={() => { setSelectedLoan(item); setDetailModalOpen(true); }}
-                                className="text-slate-500 hover:text-slate-800 font-medium text-xs px-2"
+                        className="ew-btn-outline ew-btn-sm"
                             >
                                 详情
                             </button>
                             {item.status === 'ACTIVE' && (
                                 <button 
                                     onClick={() => handleReturn(item.id)}
-                                    className="flex items-center gap-1 text-emerald-600 hover:text-emerald-800 font-medium text-xs bg-emerald-50 px-3 py-1.5 rounded hover:bg-emerald-100 border border-emerald-200"
+                                    className="ew-btn-secondary ew-btn-sm"
                                 >
                                     <Undo2 size={12} /> 归还入库
                                 </button>
@@ -461,29 +467,29 @@ export const LoanList: React.FC = () => {
       <Modal isOpen={createModalOpen} onClose={() => setCreateModalOpen(false)} title="新建设备借出">
         <form id="createLoan" onSubmit={handleCreate} className="space-y-4">
              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">借出单号</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">借出单号</label>
                 <div className="relative">
                     <input 
                         type="text" 
                         value={createForm.loan_no}
                         readOnly
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none font-mono bg-slate-100 text-slate-500 cursor-not-allowed"
+                        className="w-full ew-input font-mono bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
                     />
-                    <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"/>
+                    <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>
                 </div>
             </div>
             
             {/* 出借合同选择 - Requirements: 5.1, 5.2 */}
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
                     <span className="flex items-center gap-1">
                         <FileText size={14} />
-                        出借合同 <span className="text-red-500">*</span>
+                        出借合同 <span className="text-[var(--ew-error)]">*</span>
                     </span>
                 </label>
                 <select 
                     required 
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    className="ew-input"
                     value={createForm.loanContractId} 
                     onChange={e => {
                         const contractId = Number(e.target.value);
@@ -514,15 +520,15 @@ export const LoanList: React.FC = () => {
                     ))}
                 </select>
                 {loanContracts.length === 0 && (
-                    <p className="text-xs text-amber-600 mt-1">暂无生效中的出借合同，请先创建出借合同</p>
+                    <p className="text-xs text-[var(--ew-tertiary)] mt-1">暂无生效中的出借合同，请先创建出借合同</p>
                 )}
             </div>
             
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">客户</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">客户</label>
                 <select 
                     required 
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-slate-100 text-slate-500 cursor-not-allowed"
+                    className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
                     value={createForm.borrowerId} 
                     disabled
                     onChange={e => setCreateForm({...createForm, borrowerId: Number(e.target.value), terminalCustomerId: 0})}
@@ -530,14 +536,14 @@ export const LoanList: React.FC = () => {
                     <option value={0}>选择出借合同后自动填充</option>
                     {borrowers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
-                <p className="text-xs text-slate-500 mt-1">客户信息从出借合同自动继承</p>
+                <p className="text-xs text-[var(--ew-text-muted)] mt-1">客户信息从出借合同自动继承</p>
             </div>
 
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">终端客户</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户</label>
                 <select
                     required
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-slate-100 text-slate-500 cursor-not-allowed"
+                    className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
                     value={createForm.terminalCustomerId}
                     disabled
                     onChange={e => setCreateForm({ ...createForm, terminalCustomerId: Number(e.target.value) })}
@@ -545,20 +551,20 @@ export const LoanList: React.FC = () => {
                     <option value={0}>选择出借合同后自动填充</option>
                     {terminalCustomers.map(tc => <option key={tc.id} value={tc.id}>{tc.name}</option>)}
                 </select>
-                <p className="text-xs text-slate-500 mt-1">终端客户信息从出借合同自动继承</p>
+                <p className="text-xs text-[var(--ew-text-muted)] mt-1">终端客户信息从出借合同自动继承</p>
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">借用用途</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">借用用途</label>
                 <input 
-                    type="text" required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    type="text" required className="ew-input"
                     placeholder="例如: 客户现场演示 / 临时周转"
                     value={createForm.purpose} onChange={e => setCreateForm({...createForm, purpose: e.target.value})}
                 />
             </div>
             <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">预计时长 (天)</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">预计时长 (天)</label>
                 <input 
-                    type="number" required className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none bg-white text-slate-900"
+                    type="number" required className="ew-input"
                     value={createForm.duration} onChange={e => setCreateForm({...createForm, duration: Number(e.target.value)})}
                 />
             </div>
@@ -571,42 +577,42 @@ export const LoanList: React.FC = () => {
                 record={createForm}
             />
 
-            <div className="border-t border-slate-200 pt-4 mt-2">
-                <label className="block text-sm font-medium text-slate-700 mb-2 flex justify-between">
+            <div className="border-t border-[var(--ew-outline-soft)] pt-4 mt-2">
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2 flex justify-between">
                     <span>选择设备</span>
-                    <span className="text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded text-xs font-bold">已选 {createForm.selectedDeviceIds.length} 台</span>
+                    <span className="text-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] px-2 py-0.5 rounded text-xs font-bold">已选 {createForm.selectedDeviceIds.length} 台</span>
                 </label>
                 
                 {/* Search Box inside Modal */}
                 <div className="relative mb-2">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" size={14} />
                     <input 
                         type="text"
                         placeholder="搜索SN或型号过滤..."
-                        className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900"
+                        className="w-full ew-input pl-9"
                         value={deviceFilter}
                         onChange={(e) => setDeviceFilter(e.target.value)}
                     />
                 </div>
 
-                <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg bg-slate-50 p-2">
+                <div className="max-h-48 overflow-y-auto border border-[var(--ew-outline-soft)] rounded-lg bg-[var(--ew-surface-low)] p-2">
                     {inventory.length === 0 ? (
-                        <p className="text-slate-400 text-xs p-2 text-center">库存中无可借出设备。</p>
+                        <p className="text-[var(--ew-text-muted)] text-xs p-2 text-center">库存中无可借出设备。</p>
                     ) : filteredInventory.length === 0 ? (
-                        <p className="text-slate-400 text-xs p-2 text-center">未找到匹配的设备。</p>
+                        <p className="text-[var(--ew-text-muted)] text-xs p-2 text-center">未找到匹配的设备。</p>
                     ) : (
                         filteredInventory.map(dev => (
-                            <label key={dev.id} className="flex items-center p-2 bg-white border border-slate-100 rounded cursor-pointer hover:border-indigo-300 mb-1">
+                            <label key={dev.id} className="flex items-center p-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded cursor-pointer hover:border-[var(--ew-secondary)] mb-1">
                                 <input 
                                     type="checkbox" 
-                                    className="mr-3 h-4 w-4 text-indigo-600"
+                                    className="mr-3 h-4 w-4 text-[var(--ew-secondary)]"
                                     checked={createForm.selectedDeviceIds.includes(dev.id)}
                                     onChange={() => toggleDeviceSelection(dev.id)}
                                 />
                                 <div className="text-sm">
-                                    <span className="font-mono text-slate-700 font-bold">{dev.serial_number}</span>
-                                    <span className="text-slate-400 mx-2">|</span>
-                                    <span className="text-slate-600">{dev.model_name}</span>
+                                    <span className="font-mono text-[var(--ew-text-secondary)] font-bold">{dev.serial_number}</span>
+                                    <span className="text-[var(--ew-text-muted)] mx-2">|</span>
+                                    <span className="text-[var(--ew-text-secondary)]">{dev.model_name}</span>
                                 </div>
                             </label>
                         ))
@@ -617,9 +623,9 @@ export const LoanList: React.FC = () => {
                 {selectedDevicesSummary.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-2">
                         {selectedDevicesSummary.map(d => (
-                             <span key={d.id} className="flex items-center gap-1 bg-indigo-50 text-indigo-700 text-xs px-2 py-1 rounded border border-indigo-100">
+                             <span key={d.id} className="flex items-center gap-1 bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] text-xs px-2 py-1 rounded border border-[var(--ew-outline-soft)]">
                                 {d.serial_number}
-                                <button type="button" onClick={() => toggleDeviceSelection(d.id)} className="hover:text-red-500"><X size={12}/></button>
+                                <button type="button" onClick={() => toggleDeviceSelection(d.id)} className="hover:text-[var(--ew-error)]"><X size={12}/></button>
                              </span>
                         ))}
                     </div>
@@ -627,8 +633,8 @@ export const LoanList: React.FC = () => {
             </div>
         </form>
         <div className="mt-6 flex justify-end gap-3">
-             <button type="button" onClick={() => setCreateModalOpen(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg font-medium text-sm">取消</button>
-             <button type="submit" form="createLoan" className="px-4 py-2 bg-indigo-600 text-white rounded-lg font-medium text-sm hover:bg-indigo-700">提交借出单</button>
+             <button type="button" onClick={() => setCreateModalOpen(false)} className="ew-btn-outline">取消</button>
+             <button type="submit" form="createLoan" className="ew-btn-primary">提交借出单</button>
         </div>
       </Modal>
 
@@ -636,17 +642,17 @@ export const LoanList: React.FC = () => {
       <Modal isOpen={detailModalOpen} onClose={() => setDetailModalOpen(false)} title="借出单详情">
          {selectedLoan && (
              <div className="space-y-4">
-                 <div className="bg-slate-50 p-4 rounded-lg space-y-2 text-sm border border-slate-200">
-                    <div className="flex justify-between"><span className="text-slate-500">单号:</span> <span className="font-mono">{selectedLoan.loan_no}</span></div>
+                 <div className="bg-[var(--ew-surface-low)] p-4 rounded-lg space-y-2 text-sm border border-[var(--ew-outline-soft)]">
+                    <div className="flex justify-between"><span className="text-[var(--ew-text-muted)]">单号:</span> <span className="font-mono">{selectedLoan.loan_no}</span></div>
                     {/* 显示关联出借合同编号 - Requirements: 5.5 */}
                     {selectedLoan.loan_contract_no && (
                         <div className="flex justify-between">
-                            <span className="text-slate-500">出借合同:</span> 
-                            <span className="font-mono text-indigo-600">{selectedLoan.loan_contract_no}</span>
+                            <span className="text-[var(--ew-text-muted)]">出借合同:</span> 
+                            <span className="font-mono text-[var(--ew-secondary)]">{selectedLoan.loan_contract_no}</span>
                         </div>
                     )}
-                    <div className="flex justify-between"><span className="text-slate-500">客户:</span> <span>{selectedLoan.borrower_name}</span></div>
-                    <div className="flex justify-between"><span className="text-slate-500">到期日:</span> <span>{selectedLoan.due_date}</span></div>
+                    <div className="flex justify-between"><span className="text-[var(--ew-text-muted)]">客户:</span> <span>{selectedLoan.borrower_name}</span></div>
+                    <div className="flex justify-between"><span className="text-[var(--ew-text-muted)]">到期日:</span> <span>{selectedLoan.due_date}</span></div>
                  </div>
                  
                  {/* 基本信息区块 - Requirements: 6.5, 6.6 */}
@@ -663,14 +669,22 @@ export const LoanList: React.FC = () => {
                  />
                 
                 <div>
-                    <h4 className="text-sm font-bold text-slate-700 mb-2">包含设备</h4>
-                    <ul className="list-disc pl-5 text-sm text-slate-600 max-h-40 overflow-y-auto">
+                    <h4 className="text-sm font-bold text-[var(--ew-text-secondary)] mb-2">包含设备</h4>
+                    <ul className="list-disc pl-5 text-sm text-[var(--ew-text-secondary)] max-h-40 overflow-y-auto">
                         {selectedLoan.device_sn_list.map(sn => <li key={sn} className="font-mono">{sn}</li>)}
                     </ul>
                 </div>
              </div>
          )}
       </Modal>
+      <ConfirmDialog
+        isOpen={confirmReturnLoanId !== null}
+        onClose={() => setConfirmReturnLoanId(null)}
+        onConfirm={confirmReturn}
+        title="归还借出设备"
+        message="确认该借出单的设备均已完好归还入库吗？"
+        confirmText="确认归还"
+      />
     </div>
   );
 };

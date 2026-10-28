@@ -71,7 +71,6 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     try {
       await api.createPaymentRecord(contractId, {
         ...form,
-        operator: '当前用户',
       });
       toast.success('付款登记成功');
       onSuccess();
@@ -94,8 +93,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       <form onSubmit={handleSubmit} className="space-y-4">
         {/* 金额 */}
         <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1">
-            金额 <span className="text-red-500">*</span>
+          <label className="ew-label">
+            金额 <span className="text-[var(--ew-error)]">*</span>
           </label>
           <input
             type="number"
@@ -104,11 +103,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             value={form.amount || ''}
             onChange={(e) => setForm({ ...form, amount: Number(e.target.value) })}
             placeholder={`剩余应付: ¥${remainingAmount.toLocaleString()}`}
-            className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+            className="ew-input"
             disabled={submitting}
           />
           {remainingAmount > 0 && (
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-1 text-xs text-[var(--ew-text-muted)]">
               合同总额: ¥{contractTotal.toLocaleString()} | 已付: ¥{paidAmount.toLocaleString()} | 剩余: ¥{remainingAmount.toLocaleString()}
             </p>
           )}
@@ -117,25 +116,25 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         {/* 日期和方式 */}
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              付款日期 <span className="text-red-500">*</span>
+            <label className="ew-label">
+              付款日期 <span className="text-[var(--ew-error)]">*</span>
             </label>
             <input
               type="date"
               value={form.payment_date}
               onChange={(e) => setForm({ ...form, payment_date: e.target.value })}
-              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+              className="ew-input"
               disabled={submitting}
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              付款方式 <span className="text-red-500">*</span>
+            <label className="ew-label">
+              付款方式 <span className="text-[var(--ew-error)]">*</span>
             </label>
             <select
               value={form.payment_method}
               onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
-              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+              className="ew-input"
               disabled={submitting}
             >
               <option value="银行转账">银行转账</option>
@@ -147,26 +146,26 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
         {/* 银行流水号 */}
         <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1">银行流水号</label>
+          <label className="ew-label">银行流水号</label>
           <input
             type="text"
             value={form.bank_info}
             onChange={(e) => setForm({ ...form, bank_info: e.target.value })}
             placeholder="可选，填写银行流水号便于对账"
-            className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+            className="ew-input"
             disabled={submitting}
           />
         </div>
 
         {/* 备注 */}
         <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1">备注</label>
+          <label className="ew-label">备注</label>
           <textarea
             value={form.remarks}
             onChange={(e) => setForm({ ...form, remarks: e.target.value })}
             rows={2}
             placeholder="可选，填写付款相关备注"
-            className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none resize-none"
+            className="ew-input resize-none"
             disabled={submitting}
           />
         </div>
@@ -177,14 +176,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             type="button"
             onClick={handleClose}
             disabled={submitting}
-            className="px-4 py-2 text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 disabled:opacity-50"
+            className="ew-btn-outline disabled:opacity-50"
           >
             取消
           </button>
           <button
             type="submit"
             disabled={submitting}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
+            className="ew-btn-primary disabled:opacity-50"
           >
             {submitting ? '提交中...' : '确认付款'}
           </button>

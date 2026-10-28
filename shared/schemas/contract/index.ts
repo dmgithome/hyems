@@ -53,7 +53,15 @@ const purchaseContractBaseSchema = z.object({
   lines: contractLinesPayloadSchema,
 });
 
-export const purchaseContractCreateSchema = purchaseContractBaseSchema.superRefine((data, ctx) => {
+// 合同负责人：仅新建时可指定（默认发起人）；之后通过“移交合同负责人”修改
+const contractOwnerField = {
+  owner_id: z.preprocess(
+    (v) => (v === '' || v === null ? undefined : v),
+    z.coerce.number().int().positive('请选择合同负责人').optional()
+  ),
+};
+
+export const purchaseContractCreateSchema = purchaseContractBaseSchema.extend(contractOwnerField).superRefine((data, ctx) => {
   for (const violation of validatePurchaseContractDates(data)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -113,7 +121,7 @@ const salesContractBaseSchema = z.object({
   lines: contractLinesPayloadSchema,
 });
 
-export const salesContractCreateSchema = salesContractBaseSchema.superRefine((data, ctx) => {
+export const salesContractCreateSchema = salesContractBaseSchema.extend(contractOwnerField).superRefine((data, ctx) => {
   for (const violation of validateSalesContractDates(data)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -183,6 +191,7 @@ export const paymentCreateSchema = z.object({
   payment_method: z.string().optional(),
   bank_info: z.string().optional(),
   remarks: z.string().optional(),
+  /** 已废弃：操作人取自登录会话，后端忽略该字段 */
   operator: z.string().optional(),
 });
 
@@ -192,6 +201,7 @@ export const receiptCreateSchema = z.object({
   receipt_method: z.string().optional(),
   bank_info: z.string().optional(),
   remarks: z.string().optional(),
+  /** 已废弃：操作人取自登录会话，后端忽略该字段 */
   operator: z.string().optional(),
 });
 
@@ -202,11 +212,13 @@ export const invoiceCreateSchema = z.object({
   invoice_date: z.string().min(1, '开票/到票日期必填'),
   invoice_type: z.string().optional(),
   remarks: z.string().optional(),
+  /** 已废弃：操作人取自登录会话，后端忽略该字段 */
   operator: z.string().optional(),
 });
 
 export const contractAuditUpdateSchema = z.object({
   audit_status: z.enum(CONTRACT_AUDIT_STATUSES),
+  /** 已废弃：操作人取自登录会话，后端忽略该字段 */
   operator: z.string().optional(),
   reason: z.string().optional(),
 });
@@ -216,6 +228,7 @@ const contractChangeMetaSchema = {
     required_error: '变更原因必填',
     invalid_type_error: '变更原因必填',
   }).trim().min(1, '变更原因必填'),
+  /** 已废弃：操作人取自登录会话，后端忽略该字段 */
   operator: z.string().optional(),
 };
 

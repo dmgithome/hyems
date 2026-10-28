@@ -46,9 +46,9 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
   return (
     <div 
       ref={containerRef}
-      className={`p-4 bg-slate-50 rounded-lg border border-slate-200 ${hasContent === null ? 'opacity-0' : ''}`}
+      className={`p-4 bg-[var(--ew-surface-low)] rounded-lg border border-[var(--ew-outline-soft)] ${hasContent === null ? 'opacity-0' : ''}`}
     >
-      <h4 className="text-sm font-bold text-slate-800 mb-3">扩展信息</h4>
+      <h4 className="text-sm font-bold text-[var(--ew-text-primary)] mb-3">扩展信息</h4>
       <DetailCustomFields
         entityType={entityType}
         record={record}
@@ -211,12 +211,12 @@ export const DeviceList: React.FC = () => {
 
   const getStatusColor = (statusName?: string) => {
     switch (statusName) {
-      case '在库': return 'bg-emerald-100 text-emerald-800';
-      case '已售出': return 'bg-blue-100 text-blue-800';
-      case '维修中': return 'bg-amber-100 text-amber-800';
-      case '已报废': return 'bg-slate-100 text-slate-800';
-      case '借出中': return 'bg-indigo-100 text-indigo-800';
-      case '退货待检': return 'bg-orange-100 text-orange-800';
+      case '在库': return 'bg-[var(--ew-primary-tint)] text-[var(--ew-primary)]';
+      case '已售出': return 'bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)]';
+      case '维修中': return 'bg-[var(--ew-tertiary-tint)] text-[var(--ew-tertiary)]';
+      case '已报废': return 'bg-[var(--ew-surface-container)] text-[var(--ew-text-primary)]';
+      case '借出中': return 'bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)]';
+      case '退货待检': return 'bg-[var(--ew-tertiary-tint)] text-[var(--ew-tertiary)]';
       default: return 'bg-gray-100 text-gray-800';
     }
   };
@@ -224,7 +224,7 @@ export const DeviceList: React.FC = () => {
   const renderStatusPill = (statusName?: string, statusId?: string, size: 'xs' | 'sm' = 'xs') => {
 	      if (statusId && deviceStatusMap[statusId]) {
 	          const dict = deviceStatusMap[statusId];
-	          const base = dict.color || 'slate';
+	          const base = dict.color || 'neutral';
 	          const sizeClasses = size === 'sm' ? 'px-3 py-1 text-sm' : 'px-2.5 py-0.5 text-xs';
 	          const c = getColorMap(base);
 	          return (
@@ -247,17 +247,17 @@ export const DeviceList: React.FC = () => {
   };
 
   const getWarrantyStatus = (endStr?: string) => {
-      if (!endStr) return <span className="text-slate-400 text-xs">无维保信息</span>;
+      if (!endStr) return <span className="text-[var(--ew-text-muted)] text-xs">无维保信息</span>;
       const end = new Date(endStr);
       const now = new Date();
       const isExpired = now > end;
       
       return isExpired ? (
-          <span className="inline-flex items-center gap-1 text-xs text-red-600 bg-red-50 px-2 py-0.5 rounded border border-red-100" title={`过期日: ${endStr}`}>
+          <span className="inline-flex items-center gap-1 text-xs text-[var(--ew-error)] bg-[var(--ew-error-tint)] px-2 py-0.5 rounded border border-[var(--ew-outline-soft)]" title={`过期日: ${endStr}`}>
               <ShieldAlert size={10} /> 已过保
           </span>
       ) : (
-          <span className="inline-flex items-center gap-1 text-xs text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-100" title={`有效期至: ${endStr}`}>
+          <span className="inline-flex items-center gap-1 text-xs text-[var(--ew-primary)] bg-[var(--ew-primary-tint)] px-2 py-0.5 rounded border border-[var(--ew-outline-soft)]" title={`有效期至: ${endStr}`}>
               <ShieldCheck size={10} /> 在保
           </span>
       );
@@ -276,29 +276,30 @@ export const DeviceList: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">设备台账</h1>
-          <p className="text-slate-500">管理所有单品级设备的生命周期、维保与状态。</p>
+          <div className="ew-kicker">device registry</div>
+          <h1 className="ew-page-title">设备台账</h1>
+          <p className="ew-page-subtitle">管理所有单品级设备的生命周期、维保与状态。</p>
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col min-h-[500px]">
+      <div className="ew-card p-0 overflow-hidden flex flex-col min-h-[500px]">
         {/* Toolbar */}
-        <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row gap-4 justify-between items-center">
+        <div className="p-4 border-b border-[var(--ew-outline-soft)] bg-[var(--ew-surface-low)] flex flex-col sm:flex-row gap-4 justify-between items-center">
           <div className="flex gap-4 w-full sm:w-auto">
               <div className="relative w-full sm:w-80">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                <input 
-                  type="text" 
-                  placeholder="搜索序列号、产品型号..." 
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" size={16} />
+                <input
+                  type="text"
+                  placeholder="搜索序列号、产品型号..."
                   value={searchTerm}
                   onChange={handleSearchChange}
-                  className="w-full pl-10 pr-4 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900"
+                  className="w-full ew-input pl-10"
                 />
               </div>
-              <select 
-                className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900"
+              <select
+                className="ew-input"
                 value={statusFilter}
                 onChange={handleStatusChange}
               >
@@ -314,28 +315,24 @@ export const DeviceList: React.FC = () => {
              {filters.length > 0 && (
                <button
                  onClick={() => setShowFilterPanel(!showFilterPanel)}
-                 className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg border transition-colors ${
-                   showFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k])
-                     ? 'bg-blue-50 border-blue-300 text-blue-700'
-                     : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-                 }`}
+                 className={showFilterPanel || Object.keys(dynamicFilterValues).some(k => dynamicFilterValues[k]) ? 'ew-btn-secondary ew-btn-sm' : 'ew-btn-outline ew-btn-sm'}
                >
                  <Filter size={16} />
                  <span>筛选</span>
                  {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length > 0 && (
-                   <span className="bg-blue-500 text-white text-xs px-1.5 py-0.5 rounded-full">
+                   <span className="bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] text-xs px-1.5 py-0.5 rounded-full">
                      {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length}
                    </span>
                  )}
                </button>
              )}
-             {isLoading && <Loader2 className="animate-spin text-blue-500" size={18} />}
+             {isLoading && <Loader2 className="animate-spin text-[var(--ew-secondary)]" size={18} />}
           </div>
         </div>
         
         {/* 动态筛选面板 - Requirements: 4.2, 4.3, 4.4 */}
         {showFilterPanel && filters.length > 0 && (
-          <div className="px-4 pb-4 border-b border-slate-200">
+          <div className="px-4 pb-4 border-b border-[var(--ew-outline-soft)]">
             <DynamicFilterPanel
               filters={filters}
               values={dynamicFilterValues}
@@ -347,8 +344,8 @@ export const DeviceList: React.FC = () => {
 
         {/* Table */}
         <div className="overflow-x-auto flex-1">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+          <table className="ew-table w-full text-sm text-left">
+            <thead>
               <tr>
                 <th className="px-6 py-4">设备序列号 (SN)</th>
                 <th className="px-6 py-4">产品信息</th>
@@ -367,26 +364,26 @@ export const DeviceList: React.FC = () => {
                 <th className="px-6 py-4 text-right">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-[color-mix(in_srgb,var(--ew-surface-highest)_65%,transparent)]">
               {isLoading ? (
-                <tr><td colSpan={6 + columns.length} className="px-6 py-12 text-center text-slate-400">加载设备数据中...</td></tr>
+                <tr><td colSpan={6 + columns.length} className="px-6 py-12 text-center text-[var(--ew-text-muted)]">加载设备数据中...</td></tr>
               ) : processedDevices.length === 0 ? (
-                <tr><td colSpan={6 + columns.length} className="px-6 py-12 text-center text-slate-400">未找到匹配的设备。</td></tr>
+                <tr><td colSpan={6 + columns.length} className="px-6 py-12 text-center text-[var(--ew-text-muted)]">未找到匹配的设备。</td></tr>
               ) : (
                 processedDevices.map((device) => (
-                  <tr key={device.id} className="hover:bg-slate-50 transition-colors">
+                  <tr key={device.id} className="hover:bg-[var(--ew-surface-low)] transition-colors">
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-3">
-                        <div className="p-2 bg-slate-100 rounded-lg text-slate-500">
+                        <div className="p-2 bg-[var(--ew-surface-container)] rounded-lg text-[var(--ew-text-muted)]">
                             <Tag size={16} />
                         </div>
-                        <span className="font-mono font-medium text-slate-700">{device.serial_number}</span>
+                        <span className="font-mono font-medium text-[var(--ew-text-secondary)]">{device.serial_number}</span>
                       </div>
                     </td>
                     <td className="px-6 py-4">
                       <div className="flex flex-col">
-                        <span className="font-medium text-slate-900">{device.model_name}</span>
-                        <span className="text-xs text-slate-400 font-mono">{device.model_code}</span>
+                        <span className="font-medium text-[var(--ew-text-primary)]">{device.model_name}</span>
+                        <span className="text-xs text-[var(--ew-text-muted)] font-mono">{device.model_code}</span>
                       </div>
                     </td>
                     <td className="px-6 py-4">
@@ -398,18 +395,18 @@ export const DeviceList: React.FC = () => {
                     <td className="px-6 py-4">
                       <div className="flex flex-col gap-1">
                         {device.current_company_name ? (
-                             <div className="flex items-center gap-1.5 text-slate-700">
-                                <Activity size={14} className="text-blue-500"/>
+                             <div className="flex items-center gap-1.5 text-[var(--ew-text-secondary)]">
+                                <Activity size={14} className="text-[var(--ew-secondary)]"/>
                                 <span>{device.current_company_name}</span>
                              </div>
                         ) : null}
                         {device.location ? (
-                            <div className="flex items-center gap-1.5 text-slate-500 text-xs">
+                            <div className="flex items-center gap-1.5 text-[var(--ew-text-muted)] text-xs">
                                 <MapPin size={12} />
                                 <span>{device.location}</span>
                             </div>
                         ) : (
-                            <span className="text-slate-400 text-xs italic">位置未登记</span>
+                            <span className="text-[var(--ew-text-muted)] text-xs italic">位置未登记</span>
                         )}
                       </div>
                     </td>
@@ -425,9 +422,9 @@ export const DeviceList: React.FC = () => {
                       </td>
                     ))}
                     <td className="px-6 py-4 text-right">
-                      <button 
+                      <button
                         onClick={() => openDetails(device)}
-                        className="text-blue-600 hover:text-blue-800 font-medium text-xs bg-blue-50 px-3 py-1.5 rounded"
+                        className="ew-btn-outline ew-btn-sm"
                       >
                         详情
                       </button>
@@ -450,26 +447,26 @@ export const DeviceList: React.FC = () => {
       <Modal isOpen={isDetailOpen} onClose={() => setIsDetailOpen(false)} title="设备生命周期档案">
         {selectedDevice && (
             <div className="space-y-6">
-                <div className="bg-slate-50 rounded-xl p-4 border border-slate-200">
+                <div className="ew-card" style={{ background: 'var(--ew-surface-low)' }}>
                     <div className="flex justify-between items-start mb-4">
                         <div>
-                            <h3 className="font-bold text-lg text-slate-800">{selectedDevice.model_name}</h3>
-                            <div className="text-slate-500 text-sm font-mono mt-1">SN: {selectedDevice.serial_number}</div>
+                            <h3 className="font-bold text-lg text-[var(--ew-text-primary)]">{selectedDevice.model_name}</h3>
+                            <div className="text-[var(--ew-text-muted)] text-sm font-mono mt-1">SN: {selectedDevice.serial_number}</div>
                         </div>
                         <div className="flex gap-2">
                              {renderStatusPill(selectedDevice.status_name, selectedDevice.status_id, 'sm')}
-                            <button onClick={() => setIsEditMode(!isEditMode)} className="p-1 text-blue-600 hover:bg-blue-100 rounded">
+                            <button onClick={() => setIsEditMode(!isEditMode)} className="ew-btn-outline ew-btn-icon-sm" title="编辑设备">
                                 <Edit size={16} />
                             </button>
                         </div>
                     </div>
                     
                     {isEditMode ? (
-                        <div className="space-y-3 bg-white p-3 rounded border border-slate-200">
+                        <div className="space-y-3 bg-[var(--ew-surface)] p-3 rounded border border-[var(--ew-outline-soft)]">
                             <div>
-                                <label className="block text-xs font-bold text-slate-500 mb-1">当前位置</label>
-                                <input 
-                                    className="w-full border border-slate-300 rounded px-2 py-1 text-sm bg-white text-slate-900"
+                                <label className="ew-label">当前位置</label>
+                                <input
+                                    className="ew-input"
                                     value={selectedDevice.location}
                                     onChange={(e) => setSelectedDevice({...selectedDevice, location: e.target.value})}
                                 />
@@ -482,7 +479,7 @@ export const DeviceList: React.FC = () => {
                                 record={selectedDevice}
                             />
                             <div className="flex justify-end mt-2">
-                                <button onClick={handleSave} className="bg-blue-600 text-white px-3 py-1 rounded text-sm hover:bg-blue-700">保存更改</button>
+                                <button onClick={handleSave} className="ew-btn-primary ew-btn-sm">保存更改</button>
                             </div>
                         </div>
                     ) : (
@@ -490,21 +487,21 @@ export const DeviceList: React.FC = () => {
                             {/* 基本信息区块 - Requirements: 6.1, 6.6 */}
                             <div className="grid grid-cols-2 gap-4 text-sm">
                                 <div>
-                                    <span className="text-slate-400 block text-xs uppercase tracking-wide">型号代码</span>
-                                    <span className="text-slate-700 font-medium">{selectedDevice.model_code}</span>
+                                    <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">型号代码</span>
+                                    <span className="text-[var(--ew-text-secondary)] font-medium">{selectedDevice.model_code}</span>
                                 </div>
                                 <div>
-                                    <span className="text-slate-400 block text-xs uppercase tracking-wide">当前位置</span>
-                                    <span className="text-slate-700 font-medium">{selectedDevice.location || 'N/A'}</span>
+                                    <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">当前位置</span>
+                                    <span className="text-[var(--ew-text-secondary)] font-medium">{selectedDevice.location || 'N/A'}</span>
                                 </div>
                                 <div>
-                                    <span className="text-slate-400 block text-xs uppercase tracking-wide">安装日期</span>
-                                    <span className="text-slate-700 font-medium">{selectedDevice.install_date || '-'}</span>
+                                    <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">安装日期</span>
+                                    <span className="text-[var(--ew-text-secondary)] font-medium">{selectedDevice.install_date || '-'}</span>
                                 </div>
                                 <div>
-                                    <span className="text-slate-400 block text-xs uppercase tracking-wide">维保到期</span>
+                                    <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">维保到期</span>
                                     <div className="flex items-center gap-2">
-                                        <span className="text-slate-700 font-medium">{selectedDevice.warranty_end_date || '-'}</span>
+                                        <span className="text-[var(--ew-text-secondary)] font-medium">{selectedDevice.warranty_end_date || '-'}</span>
                                         {getWarrantyStatus(selectedDevice.warranty_end_date)}
                                     </div>
                                 </div>
@@ -529,31 +526,31 @@ export const DeviceList: React.FC = () => {
                 )}
 
                 <div>
-                    <h4 className="text-sm font-bold text-slate-900 mb-4 flex items-center gap-2">
+                    <h4 className="text-sm font-bold text-[var(--ew-text-primary)] mb-4 flex items-center gap-2">
                         <Clock size={16} /> 
                         历史追溯
                     </h4>
                     
                     {isHistoryLoading ? (
-                        <div className="text-center py-8 text-slate-400 flex justify-center items-center gap-2">
+                        <div className="text-center py-8 text-[var(--ew-text-muted)] flex justify-center items-center gap-2">
                             <Loader2 className="animate-spin" size={16} /> 加载历史记录...
                         </div>
                     ) : (
-                        <div className="relative pl-6 border-l-2 border-slate-100 space-y-8 ml-3">
+                        <div className="relative pl-6 border-l-2 border-[var(--ew-outline-soft)] space-y-8 ml-3">
                             {history.length === 0 && (
-                                <div className="text-sm text-slate-400 italic">暂无历史记录</div>
+                                <div className="text-sm text-[var(--ew-text-muted)] italic">暂无历史记录</div>
                             )}
                             {history.map((event, idx) => {
                                 const Icon = getTimelineIcon(event.type);
                                 return (
                                     <div key={idx} className="relative">
-                                        <div className="absolute -left-[31px] bg-white border-2 border-slate-200 rounded-full p-1 text-slate-500">
+                                        <div className="absolute -left-[31px] bg-[var(--ew-surface)] border-2 border-[var(--ew-outline-soft)] rounded-full p-1 text-[var(--ew-text-muted)]">
                                             <Icon size={14} />
                                         </div>
                                         <div className="flex flex-col gap-1">
-                                            <span className="text-xs font-mono text-slate-400">{event.date}</span>
-                                            <span className="text-sm font-bold text-slate-800">{event.title}</span>
-                                            <span className="text-sm text-slate-600 bg-slate-50 p-2 rounded border border-slate-100 inline-block">
+                                            <span className="text-xs font-mono text-[var(--ew-text-muted)]">{event.date}</span>
+                                            <span className="text-sm font-bold text-[var(--ew-text-primary)]">{event.title}</span>
+                                            <span className="text-sm text-[var(--ew-text-secondary)] bg-[var(--ew-surface-low)] p-2 rounded border border-[var(--ew-outline-soft)] inline-block">
                                                 {event.description}
                                             </span>
                                         </div>

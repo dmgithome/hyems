@@ -226,14 +226,14 @@ export const DynamicFieldRenderer = forwardRef<DynamicFieldRendererRef, DynamicF
         getFields: () => visibleFields
     }), [validate, visibleFields]);
 
-    if (loading) return <div className="text-xs text-slate-400 py-2">加载扩展字段...</div>;
+    if (loading) return <div className="text-xs text-[var(--ew-text-muted)] py-2">加载扩展字段...</div>;
     if (fields.length === 0) return null;
     // 如果所有字段都因条件不满足而隐藏，也不显示整个区块
     if (visibleFields.length === 0) return null;
 
     return (
-        <div className="space-y-4 pt-4 border-t border-slate-100 mt-4">
-            <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3">
+        <div className="space-y-4 pt-4 border-t border-[var(--ew-outline-soft)] mt-4">
+            <h4 className="text-xs font-bold text-[var(--ew-text-muted)] uppercase tracking-wider mb-3">
                 {visibleFields.length > 0 ? '扩展信息' : ''}
             </h4>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -245,11 +245,11 @@ export const DynamicFieldRenderer = forwardRef<DynamicFieldRendererRef, DynamicF
                     
                     return (
                         <div key={field.id} className={field.field_type === 'TEXT' && fields.length % 2 !== 0 ? 'col-span-1' : ''}>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">
+                            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
                                 {field.label} 
-                                {field.required && <span className="text-red-500">*</span>}
+                                {field.required && <span className="text-[var(--ew-error)]">*</span>}
                                 {isComputed && (
-                                    <span className="ml-1 text-xs text-slate-400">
+                                    <span className="ml-1 text-xs text-[var(--ew-text-muted)]">
                                         ({field.value_source === 'FORMULA' ? '计算' : '条件'})
                                     </span>
                                 )}
@@ -257,7 +257,7 @@ export const DynamicFieldRenderer = forwardRef<DynamicFieldRendererRef, DynamicF
                             
                             {/* 显示计算错误 - Requirements: 5.5 */}
                             {fieldError && (
-                                <div className="text-xs text-red-500 mb-1">{fieldError}</div>
+                                <div className="text-xs text-[var(--ew-error)] mb-1">{fieldError}</div>
                             )}
                             
                             {/* SELECT (ENUM) */}
@@ -268,11 +268,11 @@ export const DynamicFieldRenderer = forwardRef<DynamicFieldRendererRef, DynamicF
                                     onChange={(val) => handleChange(field, val)}
                                     required={field.required}
                                     disabled={!editable}
-                                    className={`w-full px-3 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500 ${fieldError ? 'border-red-500' : 'border-slate-300'} ${!editable ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white text-slate-900'}`}
+                                    className={`w-full px-3 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] ${fieldError ? 'border-[var(--ew-outline-soft)]' : 'border-[var(--ew-outline-soft)]'} ${!editable ? 'bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed' : 'bg-[var(--ew-surface)] text-[var(--ew-text-primary)]'}`}
                                 />
                             ) : field.field_type === 'BOOLEAN' ? (
                                  <select
-                                    className={`w-full px-3 py-2 border rounded-lg outline-none ${fieldError ? 'border-red-500' : 'border-slate-300'} ${!editable ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white text-slate-900'}`}
+                                    className={`w-full px-3 py-2 border rounded-lg outline-none ${fieldError ? 'border-[var(--ew-outline-soft)]' : 'border-[var(--ew-outline-soft)]'} ${!editable ? 'bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed' : 'bg-[var(--ew-surface)] text-[var(--ew-text-primary)]'}`}
                                     value={displayValue ? 'true' : 'false'}
                                     onChange={(e) => handleChange(field, e.target.value === 'true')}
                                     onBlur={() => handleBlur(field)}
@@ -285,7 +285,7 @@ export const DynamicFieldRenderer = forwardRef<DynamicFieldRendererRef, DynamicF
                                 /* TEXT / NUMBER / DATE */
                                 <input 
                                     type={field.field_type === 'NUMBER' ? 'number' : field.field_type === 'DATE' ? 'date' : 'text'}
-                                    className={`w-full px-3 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500 ${fieldError ? 'border-red-500' : 'border-slate-300'} ${!editable ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white text-slate-900'}`}
+                                    className={`w-full px-3 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-[var(--ew-secondary)] ${fieldError ? 'border-[var(--ew-outline-soft)]' : 'border-[var(--ew-outline-soft)]'} ${!editable ? 'bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed' : 'bg-[var(--ew-surface)] text-[var(--ew-text-primary)]'}`}
                                     value={displayValue ?? ''}
                                     onChange={(e) => handleChange(field, e.target.value)}
                                     onBlur={() => handleBlur(field)}
@@ -298,7 +298,7 @@ export const DynamicFieldRenderer = forwardRef<DynamicFieldRendererRef, DynamicF
                             
                             {/* 显示验证错误 - Requirements: 7.2 */}
                             {fieldError && !computedValues[field.key]?.error && (
-                                <div className="text-xs text-red-500 mt-1">{fieldError}</div>
+                                <div className="text-xs text-[var(--ew-error)] mt-1">{fieldError}</div>
                             )}
                         </div>
                     );
