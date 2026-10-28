@@ -3,6 +3,7 @@
 // 遗留项进异常跟踪；不通过整改后新一轮；运维负责人可撤销（设备尚无巡查与维修时）
 // --------------------------------------------
 import { deviceWarrantyEnd, profileGaps, validateConclusion, validateTrial, type AcceptanceTest, type OpenItem } from '../../shared/domain/siteOps';
+import { localDate } from '../../shared/domain/workCalendar';
 import { FlowError } from '../flow/common';
 import { parseJson, SiteCore } from './core';
 import type { SiteConfirmResult, SiteConfirmService } from './confirm';
@@ -264,7 +265,8 @@ export class AcceptanceService extends SiteCore {
   acceptanceDate(contractId: number): string | null {
     if (!this.acceptanceDone(contractId)) return null;
     const r = this.db.prepare(`SELECT MAX(a.accepted_at) AS t FROM acceptances a WHERE a.sales_contract_id = ? AND a.status IN ('ACCEPTED', 'CONDITIONAL')`).get(contractId) as any;
-    return r?.t ? String(r.t).slice(0, 10) : null;
+    // accepted_at 为 UTC 时间戳，按业务日历换成本地日期
+    return r?.t ? localDate(Date.parse(r.t), this.deps.calendar()) : null;
   }
 
   summary(id: number) {

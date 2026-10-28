@@ -113,7 +113,8 @@ export class MaintenanceService extends SiteCore {
     this.tx(() => {
       for (const d of devices) {
         const cat = d.device_category || 'OTHER';
-        const since = String(d.commissioned_at || d.trial_started_at || '').slice(0, 10);
+        // 投用日期是本地日期；试运行开始是 UTC 时间戳，换成本地日期再比
+        const since = d.commissioned_at ? String(d.commissioned_at).slice(0, 10) : d.trial_started_at ? localDate(Date.parse(d.trial_started_at), cal) : '';
         const terminal = this.terminalOfDevice(d);
         for (const kind of Object.keys(CHECK_KIND_LABELS) as CheckKind[]) {
           if (kind === 'SPECIAL') continue;
@@ -474,7 +475,7 @@ export class MaintenanceService extends SiteCore {
       ${v.kind === 'SENSOR' ? `<tr><td>参考仪器：${esc(v.ref_tool_name)} ${esc(v.ref_tool_no)}</td><td>证书：${esc(v.ref_tool_cert_no)} 有效期至 ${esc(v.ref_tool_cert_expire)}</td></tr>` : ''}</table>
       <table><tr><th>序号</th><th>类别</th><th>检查项目及标准</th><th>检查结果</th><th>异常说明/处置</th></tr>${rows}</table>
       <p>结论：${v.outcome === 'ALL_OK' ? '☑正常' : v.outcome === 'HAS_ISSUE' ? '☑存在问题（已转异常跟踪 / 维修）' : esc(v.outcome ?? '')}</p>
-      <table class="meta"><tr><td>执行人：${esc(v.engineer_name)}</td><td>医院设备责任人：${signed ? `${esc(signed.signer_name ?? '')}（${signed.mode === 'SMS' ? '短信确认' : '现场签字'} ${esc(String(signed.confirmed_at).slice(0, 10))}）` : '（待确认）'}</td></tr></table>
+      <table class="meta"><tr><td>执行人：${esc(v.engineer_name)}</td><td>医院设备责任人：${signed ? `${esc(signed.signer_name ?? '')}（${signed.mode === 'SMS' ? '短信确认' : '现场签字'} ${esc(signed.confirmed_at ? localDate(Date.parse(signed.confirmed_at), this.deps.calendar()) : '')}）` : '（待确认）'}</td></tr></table>
       ${v.status === 'VOID' ? `<p style="color:#c00">已作废：${esc(v.void_reason)}</p>` : ''}${v.corrects_record_id ? `<p>更正记录（原记录 #${v.corrects_record_id}）：${esc(v.correct_reason)}</p>` : ''}
       <button onclick="window.print()">打印 / 存为 PDF</button></body></html>`;
   }
