@@ -204,6 +204,17 @@ export class RequestScope {
     return ids;
   }
 
+  private salesPartyCache = new Map<number, { customer_id: number | null; terminal_customer_id: number | null } | null>();
+
+  private salesParties(id: unknown) {
+    if (id === null || id === undefined) return null;
+    const key = Number(id);
+    if (!this.salesPartyCache.has(key)) {
+      this.salesPartyCache.set(key, (this.db.prepare('SELECT customer_id, terminal_customer_id FROM sales_contracts WHERE id = ?').get(key) as any) ?? null);
+    }
+    return this.salesPartyCache.get(key)!;
+  }
+
   private contractVisible(kind: ContractKind | null | undefined, id: unknown): boolean {
     if (!kind || id === null || id === undefined) return false;
     return this.visibleContractIds(kind).has(Number(id));
@@ -222,11 +233,16 @@ export class RequestScope {
         };
       case 'LOAN':
         return { created_by_id: row.created_by_id, owner_id: row.owner_id, customer_id: row.borrower_id, terminal_customer_id: row.terminal_customer_id };
-      case 'DEVICE':
+      case 'DEVICE': {
+        // 按客户 / 终端客户授权时，设备通过其销售合同的客户判定（与设备列表 deviceSql 口径一致）
+        const sales = this.salesParties(row.sales_contract_id);
         return {
           purchase_contract_visible: this.contractVisible('PURCHASE', row.purchase_contract_id),
           sales_contract_visible: this.contractVisible('SALES', row.sales_contract_id),
+          sales_customer_id: sales?.customer_id ?? null,
+          sales_terminal_customer_id: sales?.terminal_customer_id ?? null,
         };
+      }
       case 'STOCK_DOCUMENT': {
         const kind = row.contract_type === 'PURCHASE' || row.contract_type === 'SALES' ? (row.contract_type as ContractKind) : null;
         const visible = this.contractVisible(kind, row.contract_id);

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarDays, LogOut, Route, Settings, ShieldCheck, UserCog, Workflow } from 'lucide-react';
+import { BellRing, CalendarDays, LogOut, Route, Settings, ShieldCheck, Smartphone, UserCog, Workflow } from 'lucide-react';
 import { api } from '../services/api';
 import { useStore } from '../store/useStore';
 import { ProfileModal } from './ProfileModal';
@@ -93,6 +93,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { icon: ShieldCheck, label: '角色与权限', id: 'roles', perm: 'system.role.manage' },
       { icon: Workflow, label: '合同流程配置', id: 'flow-config', perm: 'flow.config.manage' },
       { icon: CalendarDays, label: '工作日历', id: 'work-calendar', perm: ['system.config.manage', 'flow.config.manage'] },
+      { icon: BellRing, label: '提醒规则', id: 'reminder-rules', perm: 'system.config.manage' },
     ],
   },
 ];
@@ -327,6 +328,9 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
                     <button type="button" className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-[var(--ew-surface-low)]" onClick={() => { setMenuOpen(false); setProfileOpen(true); }}>
                       <Settings size={15} /> 个人设置
                     </button>
+                    <a href="/mobile.html" target="_blank" rel="noreferrer" className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-[var(--ew-surface-low)]" onClick={() => setMenuOpen(false)}>
+                      <Smartphone size={15} /> 打开手机端
+                    </a>
                     <button type="button" className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-[var(--ew-surface-low)]" style={{ color: 'var(--ew-error)' }} onClick={logout}>
                       <LogOut size={15} /> 退出登录
                     </button>

@@ -821,7 +821,17 @@ export const api = {
     // Modules
     getRepairs: () => request('/repairs'),
     createRepair: (data: any) => request('/repairs', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
-    updateRepairStatus: (id: number, status: string, technician?: string) => request(`/repairs/${id}/status`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ status, technician }) }),
+    updateRepairStatus: (id: number, status: string, technician?: string, reason?: string) => request(`/repairs/${id}/status`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ status, technician, reason }) }),
+    // 维修工单重新打开（S4：原因必填）
+    reopenRepair: (id: number, reason: string) => mutate<any>(`/repairs/${id}/reopen`, json('POST', { reason }), ['devices']),
+    // 设备标签（S4）：返回可打印的 HTML
+    printDeviceLabels: (data: { device_ids?: number[]; serial_numbers?: string[]; layout?: 'LABEL' | 'A4' }) =>
+        request('/device-labels', json('POST', data)) as Promise<{ count: number; html: string }>,
+    // 提醒规则与通知设置（S4）
+    getReminderRules: () => request('/reminder-rules') as Promise<{ rules: any[]; channels: Array<{ channel: string; configured: boolean; failed_7d: number }>; settings: { after_sales_phone: string; ops_lead_user_id: number | null } }>,
+    updateReminderRule: (code: string, data: Record<string, unknown>) => request(`/reminder-rules/${code}`, json('PUT', data)),
+    updateNotifySettings: (data: { after_sales_phone?: string; ops_lead_user_id?: number | null }) => request('/notify-settings', json('PUT', data)),
+    unbindUserWechat: (userId: number) => mutate<{ success: boolean }>('/wechat/unbind', json('POST', { user_id: userId }), ['users']),
     
     getReturnOrders: () => request('/returns'),
     getReturnOrdersBySalesContract: (salesContractId: number) =>

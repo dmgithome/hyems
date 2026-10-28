@@ -18,6 +18,15 @@ export default defineConfig(({ mode }) => {
         // 现有测试不登录；需要登录的测试文件在导入后端前把它改为 on
         env: { EMS_AUTH_MODE: 'off' },
       },
+      // 电脑端 index.html 与手机端 mobile.html 两个入口（S4）
+      build: {
+        rollupOptions: {
+          input: {
+            main: path.resolve(__dirname, 'index.html'),
+            mobile: path.resolve(__dirname, 'mobile.html'),
+          },
+        },
+      },
       plugins: [react(), tailwindcss()],
       define: {
         'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),

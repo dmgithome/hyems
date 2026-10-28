@@ -112,6 +112,40 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'GET', path: '/api/stock-documents/:id/reverse-check', permission: 'stock.view' },
   { method: 'POST', path: '/api/stock-documents/:id/reverse', permission: 'stock.reverse' },
 
+  // 消息中心、个人提醒设置、提醒规则（S4）
+  { method: 'GET', path: '/api/notifications', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/notifications/read', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/me/notify-prefs', permission: 'LOGIN' },
+  { method: 'PUT', path: '/api/me/notify-prefs', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/reminder-rules', permission: 'system.config.manage' },
+  { method: 'PUT', path: '/api/reminder-rules/:code', permission: 'system.config.manage' },
+  { method: 'PUT', path: '/api/notify-settings', permission: 'system.config.manage' },
+  // 微信：授权回调免登录；绑定、解绑、JS-SDK 需登录（解绑他人在接口内校验 system.user.manage）
+  { method: 'GET', path: '/api/wechat/status', permission: 'PUBLIC' },
+  { method: 'GET', path: '/api/wechat/oauth/start', permission: 'PUBLIC' },
+  { method: 'GET', path: '/api/wechat/oauth/callback', permission: 'PUBLIC' },
+  { method: 'POST', path: '/api/wechat/bind', permission: 'LOGIN' },
+  { method: 'POST', path: '/api/wechat/unbind', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/wechat/jssdk-config', permission: 'LOGIN' },
+  // 手机端（数据范围在接口内判断）
+  { method: 'GET', path: '/api/mobile/home', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/mobile/task-ref/:id', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/mobile/contracts/:type/:id/summary', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/mobile/stock-tasks', permission: (req) => (String(req.query.direction || '').toUpperCase() === 'OUT' ? 'stock.outbound' : 'stock.inbound') },
+  { method: 'GET', path: '/api/mobile/stock-check', permission: (req) => (String(req.query.direction || '').toUpperCase() === 'OUT' ? 'stock.outbound' : 'stock.inbound') },
+  { method: 'GET', path: '/api/scan/resolve', permission: 'LOGIN' },
+  { method: 'GET', path: '/api/devices/by-sn/:sn/card', permission: 'device.view' },
+  { method: 'POST', path: '/api/devices/:id/location', permission: 'device.edit' },
+  { method: 'POST', path: '/api/device-labels', permission: ['device.edit', 'stock.inbound'] },
+  { method: 'POST', path: '/api/repairs/:id/accept', permission: 'repair.edit' },
+  { method: 'POST', path: '/api/repairs/:id/progress', permission: 'repair.edit' },
+  { method: 'POST', path: '/api/repairs/:id/complete', permission: 'repair.edit' },
+  { method: 'POST', path: '/api/repairs/:id/reopen', permission: 'repair.edit' },
+  // 医院人员扫码报修（免登录；只返回白名单字段，校验设备码签名、限流）
+  { method: 'GET', path: '/api/public/devices/:sn', permission: 'PUBLIC' },
+  { method: 'POST', path: '/api/public/attachments', permission: 'PUBLIC' },
+  { method: 'POST', path: '/api/public/repairs', permission: 'PUBLIC' },
+
   // 合作伙伴（列表供各业务下拉选择，登录即可读）
   { method: 'GET', path: '/api/companies', permission: 'LOGIN' },
   { method: 'POST', path: '/api/companies', permission: 'partner.edit' },

@@ -475,43 +475,31 @@
 
 ---
 
-## 5. 维修工单
+## 5. 维修工单（S4 调整：编号生成、来源、完成前必填、重新打开；代码在 `backend/mobile/repairs.ts`）
 
 ### `POST /api/repairs`
-- 必填：
-  - `ticket_no`、`deviceSn`、`customerId`、`terminalCustomerId`、`issue`、`problem_category`
-- 类型 / 枚举：
-  - `problem_category` 必须在允许枚举内
-- 关系：
-  - 设备 SN 必须存在
-  - 客户必须存在
-  - 终端客户必须属于该客户
-- 派生：
-  - 创建设备维修流水
-  - 设备状态切换到 `REPAIR`
-- 权限：`repair.edit`（编辑维修工单）
-- 操作人：取自登录会话写 `operator` / `operator_id`，忽略请求体 `operator`
+- 必填：`deviceSn`、`issue`
+- 缺省：`ticket_no` 不填时生成 `BX-YYYYMMDD-NNN`（当天顺序号）；`customerId`、`terminalCustomerId` 不填时取设备销售合同的客户与终端客户
+- 来源：`source` 为 `PC`（默认，手机会话默认 `MOBILE`）/ `MOBILE` / `PUBLIC_SCAN` / `PROXY`（代录，可填报修人与手机号）
+- 问题分类：电脑端创建时必填；手机、扫码、代录可暂不填，完成前必填；填写时必须在允许枚举内
+- 关系：设备 SN 必须存在；客户必须存在；终端客户必须属于该客户（扫码报修设备未售出时允许为空）
+- 派生：报修时间 `reported_at`；创建设备维修流水；设备状态切换到 `REPAIR`；事件 `REPAIR_CREATED` 通知数据范围含该终端客户（或其客户）的运维工程师，没有则通知运维负责人
+- 权限：`repair.edit`；操作人取自登录会话
 - 当前状态：`已落地`
 
-### `PUT /api/repairs/:id/status`
-- 必须校验：
-  - 工单存在
-  - 状态只能在 `待处理 / 维修中 / 已完成` 中取值
-- 派生：
-  - 状态日志留痕
-  - 完成时设备状态恢复并生成维修归还流水
-- 权限：`repair.edit`（编辑维修工单）
-- 操作人：取自登录会话写 `operator` / `operator_id`，忽略请求体 `operator`
+### `POST /api/repairs/:id/accept | progress | complete | reopen`（`PUT /api/repairs/:id/status`、`PUT /api/repairs/:id` 的状态变化走同一规则）
+- 状态只在 `待处理 → 维修中 → 已完成`、`已完成 → 维修中`（重新打开）之间变化；不能退回待处理（409）
+- 接单：仅 `PENDING`（否则 409）；处理人记为本人（`technician_id`），记录 `accepted_at`
+- 记录：问题分类、故障原因、处理方案、更换配件、费用（不能为负）、结果说明；已完成的工单不能再改（409，先重新打开）
+- 完成：仅 `PROCESSING`；问题分类与结果说明必填（400“请先选择问题分类”“请填写结果说明”，先校验后保存）；记录 `completed_at`；设备回库并生成维修归还流水
+- 重新打开：仅 `COMPLETED`；原因必填（400“请填写重新打开的原因”）；`reopen_count + 1`；设备回到维修状态并生成维修出库流水；设备时间线记“维修重新打开”；事件 `REPAIR_REOPENED`
+- 每一步写操作日志，手机端操作注明“（手机）”
+- 权限：`repair.edit`
 - 当前状态：`已落地`
 
 ### `PUT /api/repairs/:id`
-- 必须校验：
-  - 工单存在
-  - 若更新 `problem_category`，值必须有效
-  - 若更新 `status_name`，值必须有效
-  - 若更新 `repair_cost`，金额不能为负
-- 权限：`repair.edit`（编辑维修工单）
-- 操作人：取自登录会话写 `operator` / `operator_id`，忽略请求体 `operator`
+- 必须校验：工单存在；`problem_category`、`status_name` 值有效；`repair_cost` 不能为负；已完成工单只改字段时 409
+- 权限：`repair.edit`；操作人取自登录会话
 - 当前状态：`已落地`
 
 ---
@@ -943,36 +931,77 @@
 
 ---
 
-## 16. 手机端与通知（规划中，见 `.kiro/specs/mobile-notify`）
+## 16. 手机端与通知（见 `.kiro/specs/mobile-notify`，代码在 `backend/notify/`、`backend/mobile/`、`mobile/`）
 
-### `PUT /api/reminder-rules/:code`、`PUT /api/me/notify-prefs`
-- 规则：参数为正数；接收人配置合法；免打扰时间格式 `HH:mm`
-- 当前状态：`待补齐`
+### 通知分发（`backend/notify/dispatcher.ts`，每分钟；测试用 `runDispatcherOnce(now)`）
+- 规则：`domain_events` 按事件类型找启用的提醒规则；接收人按规则展开（事件接收人 / 负责人 / 发起人 / 维修处理人 / 运维负责人 / 指定角色 / 指定人员），去掉停用用户、去重
+- 消息：每人一条，`(user_id, dedupe_key)` 唯一（事件为 `EV:{事件 ID}`，每日扫描为“规则 + 对象 + 日期”）；保留 180 天
+- 必达：规则设为必达；加急合同的环节到达 / 超时；第 3 次起的催办；超时转交、找不到处理人。必达立即推送、不合并、不受免打扰与个人关闭影响；未绑定微信直接发短信；微信最终失败补发短信
+- 普通：免打扰时段（默认 20:00～08:00）不推送，标记 `held_by_quiet`，并入次日早报；否则按个人类别开关进入 10 分钟合并窗口（同一用户、渠道、类别合并为一条“你有 N 条…提醒”）；短信只在个人开启该类别短信时发送
+- 发送：失败在 1、5、30 分钟后重试，第 4 次失败为 `FAILED`；渠道未配置、用户未绑定时为 `SKIPPED`（消息仍在消息中心）
+- 当前状态：`已落地`
 
-### `POST /api/wechat/bind`、`/unbind`
-- 规则：已登录；openid 未绑定其他账号；一个账号只绑定一个微信
-- 派生：解绑撤销手机端会话
-- 当前状态：`待补齐`
+### 每日扫描（`backend/notify/scanRules.ts`，每天 8:00；维修类每小时）
+- 维保：销售合同（已审核、有设备）维保截止在 30 天内、7 天内各提醒一次；无销售合同的设备按设备
+- 借出 3 天内到期（每单一次）、逾期（逾期首日与每周一）；出借合同 7 天内到期；押金已收未退（每周一）
+- 维修工单待接单超过 N 小时（默认 4）、维修中超过 N 天（默认 3，每次接单各一次）；退货单待处理超过 N 天（默认 3）
+- 款项到期由 S3、流程类由 S2 产生，不重复
+- 当前状态：`已落地`
 
-### `POST /api/public/repairs`（免登录）
-- 必填：`sn`、`k`、`symptom`、`reporter_phone`（11 位）
-- 规则：设备码签名校验；同手机号 1 小时 ≤ 5 次；同设备 10 分钟内已有扫码报修待处理则返回该单
-- 派生：工单编号、客户与终端客户取自设备销售合同、`source = PUBLIC_SCAN`、事件、短信回执
-- 当前状态：`待补齐`
+### 早报与周报（`backend/notify/digest.ts`）
+- 早报：工作日 8:30；待我处理数（含超时）、卡住的合同前 3、今天到期的款项、我处理中的维修单、昨晚免打扰期间的消息；没有内容不发；不受免打扰与合并限制
+- 周报：每周一 9:00，部门负责人；卡点看板摘要（超时待办最多的处理人、近 30 天最慢的环节）；微信 + 邮件
+- 当前状态：`已落地`
 
-### 维修工单（第 5 节调整）
-- `POST /api/repairs`：`ticket_no` 缺省时生成；客户、终端客户缺省时由设备推导；来源为手机或扫码时问题分类可空
-- `POST /api/repairs/:id/accept | progress | complete | reopen`：接单仅限 `PENDING`；完成时问题分类与结果说明必填；重新打开仅限 `COMPLETED` 且原因必填
-- 当前状态：`待补齐`
+### `GET /api/notifications`、`POST /api/notifications/read`
+- 规则：只看自己的消息；按类别（审批与流程、款项、设备与售后、系统）、未读筛选；`{ ids }` 或 `{ all, category? }` 标为已读
+- 当前状态：`已落地`
 
-### `POST /api/devices/:id/location`
-- 规则：`device.edit`；位置非空
-- 派生：设备时间线、操作日志
-- 当前状态：`待补齐`
+### `GET|PUT /api/me/notify-prefs`、`GET /api/reminder-rules`、`PUT /api/reminder-rules/:code`、`PUT /api/notify-settings`
+- 个人：类别微信 / 短信开关；免打扰时间格式 `HH:MM`（400）
+- 规则：`system.config.manage`；参数为不小于 0 的数字（400）；接收人格式合法且不为空；规则只控制提醒，不改变业务
+- 设置：售后电话、运维负责人（须为在职用户）
+- 当前状态：`已落地`
+
+### 微信：`GET /api/wechat/oauth/start | callback`（免登录）、`POST /api/wechat/bind | unbind`、`GET /api/wechat/jssdk-config`
+- 授权：`snsapi_base` 取 openid；已绑定直接建 30 天手机端会话；未绑定的 openid 暂存在 10 分钟有效的签名 Cookie，登录后 `bind`
+- 绑定：须在微信内打开（400）；openid 已绑定他人 409“该微信已绑定 {姓名}，请先在电脑端解绑”；账号已绑定其他微信 409
+- 解绑：本人或 `system.user.manage`（403）；解绑后该用户手机端会话立即失效
+- 未配置服务号时 `status.enabled = false`，手机端用手机号密码登录
+- 当前状态：`已落地`
+
+### 扫码与设备卡：`GET /api/scan/resolve`、`GET /api/devices/by-sn/:sn/card`、`POST /api/devices/:id/location`
+- 设备码：`{EMS_PUBLIC_BASE_URL}/mobile.html#/d/{序列号}?k={校验码}`，校验码为 HMAC-SHA256 前 8 位 base32（密钥 `EMS_QR_SECRET`，未设置时生成并保存在系统设置）；不含账号、密码、网络地址
+- 解析：设备码校验失败 404“二维码无效，请联系售后”；原始文本按序列号精确匹配（不区分大小写）；不存在或不在数据范围内返回 `found: false`，有入库权限时可去入库
+- 设备卡：`device.view` 且在数据范围内（客户 / 终端客户授权按设备的销售合同判定）；合同编号按合同查看权限显示；操作按权限与设备状态给出（报修、处理维修、更新位置、借出、归还、退货收货）
+- 位置：`device.edit`；非空、≤ 100 字；写操作日志（字段 `location`）与设备时间线
+- 当前状态：`已落地`
+
+### 免登录报修：`GET /api/public/devices/:sn?k=`、`POST /api/public/attachments`、`POST /api/public/repairs`
+- 简卡只返回白名单字段：序列号、型号名称、型号编码、所在单位、售后电话、进行中的报修单号
+- 照片：同一设备码签名；仅照片、≤ 5MB；每台设备 1 小时最多 10 张未关联的照片；24 小时未关联工单的自动清理
+- 报修：故障现象、称呼、11 位手机号必填；照片 ≤ 3；同一设备 10 分钟内已有扫码报修待处理则返回原单号；同一手机号 1 小时最多 5 次（429）
+- 派生：工单（`source = PUBLIC_SCAN`，客户与终端客户取自设备销售合同）、照片关联到工单、通知负责工程师、按规则给报修人发短信回执
+- 当前状态：`已落地`
+
+### 手机出入库：`GET /api/mobile/stock-tasks`、`GET /api/mobile/stock-check`
+- 权限：入库 `stock.inbound`，出库 `stock.outbound`
+- 待办：已审核、流程未终止 / 取消、明细未完成的合同与剩余数量
+- 扫码校验：入库时序列号不得已存在（已冲红的可复用）；出库时设备须在库且型号与明细一致；确认时调用现有入库 / 出库接口并触发 S2 自动环节
+- 当前状态：`已落地`
+
+### `GET /api/mobile/home`、`GET /api/mobile/task-ref/:id`、`GET /api/mobile/contracts/:type/:id/summary`
+- 首页：待办（S2 环节、维修工单、待确认收款、跟进到期）按已超时 / 今天 / 其他分组；卡住的合同数；7 天内到期款项；维保与借出到期；未读数；快捷入口按权限
+- 合同摘要：经办过该合同的人或数据范围内可见；审批人按 S1 规则可见金额
+- 当前状态：`已落地`
+
+### `POST /api/device-labels`
+- 权限：`device.edit` 或 `stock.inbound`；一次 ≤ 500 张；50×30mm 不干胶或 A4 排版；含二维码、序列号、型号、售后电话；记录 `qr_printed_at`
+- 当前状态：`已落地`
 
 ### 手机端写请求通用
-- 规则：携带 `X-Request-Id`；24 小时内重复提交返回首次结果
-- 当前状态：`待补齐`
+- 规则：携带 `X-Request-Id` 时，同一用户同一请求号只执行一次，重复提交返回首次结果（响应头 `X-Idempotent-Replay: 1`）；5xx、401、403、429 不记录（可重试）；记录保留 24 小时
+- 当前状态：`已落地`
 
 ---
 

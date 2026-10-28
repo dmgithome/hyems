@@ -193,7 +193,13 @@ export const RepairList: React.FC = () => {
   const handleStatusUpdate = async (status: string) => {
       if (!selectedTicket) return;
       try {
-          await api.updateRepairStatus(selectedTicket.id, status, status === '维修中' ? 'CurrentUser' : undefined);
+          // 已完成的工单问题复现：重新打开，原因必填
+          let reason: string | undefined;
+          if (status === '维修中' && selectedTicket.status_name === '已完成') {
+              reason = window.prompt('请填写重新打开的原因（如：问题复现）')?.trim() || undefined;
+              if (!reason) return;
+          }
+          await api.updateRepairStatus(selectedTicket.id, status, status === '维修中' ? 'CurrentUser' : undefined, reason);
           setProcessModalOpen(false);
           loadData();
       } catch (e: any) {
@@ -357,6 +363,9 @@ export const RepairList: React.FC = () => {
                   <tr key={item.id}>
                     <td className="px-6 py-4 font-mono font-medium text-[var(--ew-text-primary)]">
                       {item.ticket_no}
+                      {(item as any).source === 'PUBLIC_SCAN' && <div className="ew-pill ew-pill-info mt-1 font-sans">扫码报修</div>}
+                      {(item as any).source === 'MOBILE' && <div className="ew-pill ew-pill-neutral mt-1 font-sans">手机</div>}
+                      {(item as any).reporter_phone && <div className="text-xs font-sans text-[var(--ew-text-muted)]">报修人 {(item as any).reporter_name || ''} {(item as any).reporter_phone}</div>}
                     </td>
                     <td className="px-6 py-4">
                       <div className="flex flex-col">

@@ -129,29 +129,12 @@ export function registerAttachmentRoutes(app: Express, db: Database.Database) {
     const buffer = file ? file.buffer : typeof req.body?.data_base64 === 'string'
       ? Buffer.from(String(req.body.data_base64).replace(/^data:[^;]+;base64,/, ''), 'base64')
       : null;
-    if (!buffer || buffer.length === 0) return res.status(400).json({ error: '请选择文件' });
-    if (!fileName) return res.status(400).json({ error: '缺少文件名' });
-    if (buffer.length > ATTACHMENT_MAX_BYTES) return res.status(413).json({ error: '文件不能超过 20MB' });
-    const mime = sniffMime(buffer.subarray(0, 16), fileName);
-    if (!mime) return res.status(415).json({ error: '不支持的文件类型（支持 PDF、JPG、PNG、HEIC、DOCX、XLSX）' });
-
-    const sha256 = createHash('sha256').update(buffer).digest('hex');
-    const now = new Date();
-    const relative = path.join(String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, '0'), `${sha256}.${EXT[mime]}`);
-    const absolute = path.join(UPLOAD_DIR, relative);
-    if (!fs.existsSync(absolute)) {
-      fs.mkdirSync(path.dirname(absolute), { recursive: true });
-      fs.writeFileSync(absolute, buffer);
-    }
-    const id = Number(db.prepare(`
-      INSERT INTO attachments (entity_type, entity_id, kind, file_name, mime, size, sha256, storage_path, remark, uploaded_by, uploaded_at, source)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      entity_type, entityId, kind, fileName.slice(0, 200), mime, buffer.length, sha256, relative,
-      typeof remark === 'string' && remark ? remark : null, actorId() ?? 0, now.toISOString(),
-      req.body?.source === 'MOBILE' ? 'MOBILE' : 'PC'
-    ).lastInsertRowid);
-    res.json(listAttachments(db, entity_type, entityId).find((r: any) => r.id === id));
+    const stored = storeAttachment(db, {
+      entity_type, entity_id: entityId, kind, file_name: fileName, buffer, remark: typeof remark === 'string' && remark ? remark : null,
+      uploaded_by: actorId() ?? 0, source: req.body?.source === 'MOBILE' || currentUser()?.client === 'MOBILE' ? 'MOBILE' : 'PC',
+    });
+    if ('error' in stored) return res.status(stored.status).json({ error: stored.error });
+    res.json(listAttachments(db, entity_type, entityId).find((r: any) => r.id === stored.id));
   });
 
   app.get('/api/attachments', (req, res) => {
@@ -186,6 +169,50 @@ export function registerAttachmentRoutes(app: Express, db: Database.Database) {
     res.json({ success: true });
   });
 }
+
+/**
+ * 存文件并登记附件（文件按 sha256 存盘，同内容只存一份；写盘在事务外）。
+ * imagesOnly / maxBytes 供免登录报修照片使用。
+ */
+export function storeAttachment(db: Database.Database, input: {
+  entity_type: string; entity_id: number; kind: string; file_name: string; buffer: Buffer | null; remark?: string | null;
+  uploaded_by: number; source: 'PC' | 'MOBILE' | 'PUBLIC'; imagesOnly?: boolean; maxBytes?: number;
+}): { id: number } | { error: string; status: number } {
+  const maxBytes = input.maxBytes ?? ATTACHMENT_MAX_BYTES;
+  if (!input.buffer || input.buffer.length === 0) return { error: '请选择文件', status: 400 };
+  if (!input.file_name) return { error: '缺少文件名', status: 400 };
+  if (input.buffer.length > maxBytes) return { error: `文件不能超过 ${Math.round(maxBytes / 1024 / 1024)}MB`, status: 413 };
+  const mime = sniffMime(input.buffer.subarray(0, 16), input.file_name);
+  if (!mime || (input.imagesOnly && !mime.startsWith('image/'))) {
+    return { error: input.imagesOnly ? '只能上传照片（JPG、PNG、HEIC）' : '不支持的文件类型（支持 PDF、JPG、PNG、HEIC、DOCX、XLSX）', status: 415 };
+  }
+  const sha256 = createHash('sha256').update(input.buffer).digest('hex');
+  const now = new Date();
+  const relative = path.join(String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, '0'), `${sha256}.${EXT[mime]}`);
+  const absolute = path.join(UPLOAD_DIR, relative);
+  if (!fs.existsSync(absolute)) {
+    fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    fs.writeFileSync(absolute, input.buffer);
+  }
+  const id = Number(db.prepare(`
+    INSERT INTO attachments (entity_type, entity_id, kind, file_name, mime, size, sha256, storage_path, remark, uploaded_by, uploaded_at, source)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    input.entity_type, input.entity_id, input.kind, input.file_name.slice(0, 200), mime, input.buffer.length, sha256, relative,
+    input.remark ?? null, input.uploaded_by, now.toISOString(), input.source
+  ).lastInsertRowid);
+  return { id };
+}
+
+/** multipart 单文件解析（公开报修照片用，限 5MB） */
+export const parsePublicPhoto = (req: Request, res: Response, next: NextFunction) => {
+  if (!req.is('multipart/form-data')) return next();
+  multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 }, defParamCharset: 'utf8' }).single('file')(req, res, (err: any) => {
+    if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: '照片不能超过 5MB' });
+    if (err) return res.status(400).json({ error: '照片上传失败' });
+    next();
+  });
+};
 
 /** 某对象上是否已有某种附件（环节必传附件、线下签字页） */
 export function hasAttachment(db: Database.Database, refs: Array<{ entity_type: string; entity_id: number }>, kind: string): boolean {

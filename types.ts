@@ -2185,6 +2185,8 @@ export interface UserSummary {
 }
 
 export interface UserDetail extends UserSummary {
+  /** S4：已绑定微信 */
+  wx_bound?: boolean;
   mobile: string;
   email?: string | null;
   manager_id?: number | null;

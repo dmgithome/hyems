@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import * as fc from 'fast-check';
 import { RepairCategory, RepairTicketExtended } from '../types';
+import { nextRepairStatus, validateRepairCreate, type RepairSource } from '../shared/domain/repairFlow';
 
 // 有效的问题分类值
 const validCategories: RepairCategory[] = ['HARDWARE', 'SOFTWARE', 'HUMAN_DAMAGE', 'OTHER'];
@@ -58,17 +59,10 @@ function isValidProblemCategory(category: any): category is RepairCategory {
 function validateRepairTicketCreation(data: {
   problem_category?: any;
   [key: string]: any;
-}): { valid: boolean; error?: string } {
-  // Property 8: 维修工单问题分类必填
-  if (!data.problem_category) {
-    return { valid: false, error: '问题分类(problem_category)为必填字段' };
-  }
-  
-  if (!isValidProblemCategory(data.problem_category)) {
-    return { valid: false, error: '无效的问题分类值' };
-  }
-  
-  return { valid: true };
+}, source: RepairSource = 'PC'): { valid: boolean; error?: string } {
+  // S4 调整：电脑端创建时必填；手机、扫码报修、代录可暂不填，完成前必填（见 shared/domain/repairFlow.ts）
+  const violations = validateRepairCreate({ source, problem_category: data.problem_category });
+  return violations.length ? { valid: false, error: violations[0].message } : { valid: true };
 }
 
 describe('Repair Ticket Problem Category - Property Tests', () => {
@@ -282,5 +276,19 @@ describe('Repair Ticket Problem Category - Property Tests', () => {
       }),
       { numRuns: 100 }
     );
+  });
+
+  /**
+   * S4：手机、扫码报修、代录创建时可暂不填问题分类，但完成前必须补齐
+   */
+  it('Property 8 (S4): non-PC sources may omit category at creation but must set it before completion', () => {
+    fc.assert(
+      fc.property(fc.constantFrom<RepairSource>('MOBILE', 'PUBLIC_SCAN', 'PROXY'), fc.option(validCategoryArb, { nil: null }), (source, category) => {
+        expect(validateRepairTicketCreation({ problem_category: category }, source).valid).toBe(true);
+        const r = nextRepairStatus({ status_id: 'PROCESSING', problem_category: category, result_notes: '已修复' }, 'COMPLETE');
+        expect('status' in r).toBe(Boolean(category));
+      })
+    );
+    expect(validateRepairTicketCreation({ problem_category: 'BAD' }, 'MOBILE').valid).toBe(false);
   });
 });

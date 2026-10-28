@@ -58,6 +58,11 @@ import { localDate } from '../shared/domain/workCalendar';
 import { FlowError, FlowViews, initFlowSchema, runFlowSchedulerOnce, setupFlow, startFlowScheduler, type ContractOps } from './flow';
 import { FinanceService, initFinanceSchema, notifyPendingReceipt, receiptConfirmStatus, registerFinanceRoutes, runPaymentTermScheduler } from './finance';
 import { registerStockReversalRoutes } from './stock/reversal';
+import { initNotifySchema, NotifyService, registerNotifyRoutes, runDailyDigest, runDailyScan, runNotifyTick, runWeeklyDigest, startNotifyJobs, type DigestDeps } from './notify';
+import { createIdempotencyMiddleware, registerMobileRoutes, registerWechatRoutes, RepairService } from './mobile';
+import { loadAuthUser, RequestScope } from './auth/service';
+import { signDeviceCode } from '../shared/domain/deviceCode';
+import { createHmac } from 'node:crypto';
 import { validateTermsTotal } from '../shared/domain/paymentTerms';
 import { getCompanyTypeLabel } from '../shared/domain/company';
 import {
@@ -120,6 +125,8 @@ app.use((req, res, next) => {
 
 // 登录、权限、数据范围、金额脱敏（见 backend/auth）
 setupAuth(app, db);
+// 手机端写请求带 X-Request-Id 时去重（S4）
+app.use(createIdempotencyMiddleware(db));
 
 const getFirstValidationMessage = (
     flattened: { fieldErrors?: Record<string, string[] | undefined>; formErrors?: string[] },
@@ -1751,8 +1758,12 @@ initSchema();
 initAuthSchema(db);
 initFlowSchema(db);
 initFinanceSchema(db);
+initNotifySchema(db);
 // 款项、分摊（S3）；在合同快照、流程事实、收付款登记中使用
 const financeService = new FinanceService(db);
+// 通知中心（S4）：消费 domain_events，写消息中心并推送
+const notifyService = new NotifyService(db);
+const qrSecret = () => process.env.EMS_QR_SECRET || notifyService.setting('qr_secret');
 ensureEnumSeed();
 
 // --- HELPERS ---
@@ -1907,7 +1918,8 @@ type OperationAction =
     | 'INVOICE_OUT'      // 开票（销售）
     | 'STATUS_CHANGE'    // 状态变更
     | 'INBOUND'          // 入库
-    | 'OUTBOUND';        // 出库
+    | 'OUTBOUND'         // 出库
+    | 'REOPEN';          // 重新打开（维修工单）
 
 // 实体类型定义
 type EntityType = 
@@ -1993,7 +2005,8 @@ const logFinancialOperation = (
         'INVOICE_OUT': '开票',
         'STATUS_CHANGE': '状态变更',
         'INBOUND': '入库',
-        'OUTBOUND': '出库'
+        'OUTBOUND': '出库',
+        'REOPEN': '重新打开'
     };
     
     const label = actionLabels[action] || action;
@@ -3066,6 +3079,60 @@ registerStockReversalRoutes(app, db, {
     logOperation: (type, contractId, description) =>
         createOperationLog(type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', contractId, 'UPDATE', description),
     recheck: (type, id) => flowEngine.recheckAuto(type, id),
+});
+
+// 维修工单（S4：编号生成、来源、接单 / 记录 / 完成 / 重新打开）
+const repairService = new RepairService(db, {
+    createMovement: (modelId, modelName, warehouse, typeId, typeName, qty, docNo, contractId, contractType, companyId, companyName, terminalId, terminalName) =>
+        createMovement(modelId, modelName, warehouse, typeId, typeName, qty, docNo, contractId, contractType, companyId, companyName, terminalId, terminalName),
+    log: (entityId, action, description, fieldName, oldValue, newValue) =>
+        createOperationLog('REPAIR_TICKET', entityId, action as OperationAction, description, fieldName, oldValue, newValue),
+    customerCompany: (id) => getCustomerCompany(id),
+    terminalOfCompany: (companyId, terminalId) => getTerminalCustomerOfCompany(companyId, terminalId),
+    opsLeadId: () => notifyService.opsLeadId(),
+});
+
+// 下一笔未结款项（合同跟踪、手机“我的合同”）
+flowViews.nextTermOf = (type, id) => {
+    const next = financeService.termsView(type, id).terms.find((t) => t.status !== 'SETTLED');
+    return next ? { name: next.name, plan_date: next.plan_date, status: next.status, unsettled_amount: next.unsettled_amount } : null;
+};
+
+/** 早报、周报所需数据（S2 日报与看板、S3 款项） */
+const digestDeps: DigestDeps = {
+    flowDigest: (userId) => flowViews.digest(userId) as any,
+    termsDueToday: (userId, today) => {
+        const out: Array<{ contract_no: string; term_name: string; amount: number | null }> = [];
+        for (const type of ['PURCHASE', 'SALES'] as const) {
+            const rows = db.prepare(`
+                SELECT id, contract_no FROM ${getContractTableName(type)} WHERE COALESCE(owner_id, created_by_id) = ? AND COALESCE(audit_status, 'DRAFT') = 'APPROVED'
+                  AND id IN (SELECT contract_id FROM contract_payment_terms WHERE contract_type = ?)
+            `).all(userId, type) as any[];
+            for (const c of rows) {
+                for (const t of financeService.termsView(type, c.id, today).terms) {
+                    if (t.plan_date === today && t.status !== 'SETTLED') out.push({ contract_no: c.contract_no, term_name: t.name, amount: t.unsettled_amount });
+                }
+            }
+        }
+        return out;
+    },
+    board: (userId) => {
+        const user = loadAuthUser(db, userId);
+        const scope = user ? new RequestScope(db, user) : null;
+        return flowViews.board((type, id) => (scope ? scope.visibleContractIds(type).has(id) : false));
+    },
+};
+
+registerNotifyRoutes(app, db, notifyService);
+registerWechatRoutes(app, db, qrSecret);
+registerMobileRoutes(app, db, {
+    views: flowViews,
+    finance: financeService,
+    notify: notifyService,
+    repairs: repairService,
+    deviceHistory: (sn) => buildDeviceHistory(sn),
+    deviceLog: (deviceId, description, oldValue, newValue) => createOperationLog('DEVICE', deviceId, 'UPDATE', description, 'location', oldValue, newValue),
+    qrSecret,
 });
 
 /** 登记收付款、发票后返回的款项与当前环节（S3） */
@@ -5048,8 +5115,8 @@ app.put('/api/devices/:id', (req, res) => {
     );
     res.json({success: true});
 });
-app.get('/api/device-history/:sn', (req, res) => {
-    const sn = req.params.sn;
+/** 设备生命周期时间线：出入库与冲红、维修（含重新打开）、退货、借出与归还、位置变更 */
+const buildDeviceHistory = (sn: string) => {
     const events: any[] = [];
     
     const device = db.prepare('SELECT * FROM devices WHERE serial_number=?').get(sn) as any;
@@ -5075,15 +5142,37 @@ app.get('/api/device-history/:sn', (req, res) => {
     if (device && docs.length === 0) events.push({ date: device.install_date, title: '设备入库', description: `初始入库, 位置: ${device.location}`, type: 'INBOUND' });
     
     const repairs = db.prepare('SELECT * FROM repair_tickets WHERE device_sn=?').all(sn) as any[];
-    repairs.forEach(r => events.push({ date: r.created_at, title: '维修工单', description: `${r.status_name}: ${r.issue_description}`, type: 'REPAIR' }));
-    
+    const SOURCE_LABEL: Record<string, string> = { PUBLIC_SCAN: '扫码报修', MOBILE: '手机报修', PROXY: '代录报修' };
+    repairs.forEach(r => events.push({
+        date: r.reported_at ?? r.created_at,
+        title: `维修工单 ${r.ticket_no}`,
+        description: `${r.status_name}${SOURCE_LABEL[r.source] ? `（${SOURCE_LABEL[r.source]}）` : ''}: ${r.issue_description}${r.result_notes && r.status_id === 'COMPLETED' ? `；结果：${r.result_notes}` : ''}`,
+        type: 'REPAIR',
+    }));
+    if (repairs.length) {
+        const reopenLogs = db.prepare(`SELECT * FROM operation_logs WHERE entity_type = 'REPAIR_TICKET' AND action = 'REOPEN' AND entity_id IN (${repairs.map(() => '?').join(',')})`).all(...repairs.map((r) => r.id)) as any[];
+        reopenLogs.forEach(l => events.push({ date: l.created_at, title: '维修重新打开', description: `${repairs.find((r) => r.id === l.entity_id)?.ticket_no ?? ''} ${l.description}`, type: 'REPAIR' }));
+    }
+
     const returns = db.prepare('SELECT * FROM return_orders WHERE device_sn=?').all(sn) as any[];
     returns.forEach(r => events.push({ date: r.created_at, title: 'RMA退货', description: `${r.type} - ${r.reason}`, type: 'RMA' }));
 
-    const loans = db.prepare('SELECT * FROM loan_orders WHERE device_sn_list LIKE ?').all(`%${sn}%`) as any[];
-    loans.forEach(l => events.push({ date: l.start_date, title: '设备借出', description: `借用方: ${l.borrower_name}`, type: 'LOAN' }));
+    const loans = db.prepare('SELECT * FROM loan_orders WHERE device_sn_list LIKE ?').all(`%"${sn}"%`) as any[];
+    loans.forEach(l => {
+        events.push({ date: l.start_date, title: '设备借出', description: `${l.loan_no ?? ''} 借用方: ${l.borrower_name}`, type: 'LOAN' });
+        if (l.return_date) events.push({ date: l.return_date, title: '借出归还', description: `${l.loan_no ?? ''} 已归还入库`, type: 'LOAN' });
+    });
 
-    res.json(events.sort((a,b) => (new Date(b.date).getTime() - new Date(a.date).getTime()) || ((b.seq ?? 0) - (a.seq ?? 0))));
+    if (device) {
+        const moves = db.prepare(`SELECT * FROM operation_logs WHERE entity_type = 'DEVICE' AND entity_id = ? AND field_name = 'location' ORDER BY id`).all(device.id) as any[];
+        moves.forEach(l => events.push({ date: l.created_at, title: '位置变更', description: l.description || `${l.old_value || '未填写'} → ${l.new_value}`, type: 'LOCATION', operator: l.operator }));
+    }
+
+    return events.sort((a,b) => (new Date(b.date).getTime() - new Date(a.date).getTime()) || ((b.seq ?? 0) - (a.seq ?? 0)));
+};
+
+app.get('/api/device-history/:sn', (req, res) => {
+    res.json(buildDeviceHistory(req.params.sn));
 });
 
 // 8. INVENTORY & STATS
@@ -5287,166 +5376,40 @@ app.get('/api/repairs/:id', (req, res) => {
     });
 });
 
-// 创建维修工单 - 扩展支持问题分类等字段
-// Requirements: 5.1 - 创建维修工单时要求选择问题分类
+// 创建维修工单（S4：编号缺省自动生成；客户与终端客户缺省取设备销售合同；手机、代录报修可暂不填问题分类，完成前必填）
 app.post('/api/repairs', (req, res) => {
-    const data = req.body;
-    const requiredTextViolations = [
-        ...validateRequiredText(data?.ticket_no, { field: 'ticket_no', label: '工单编号' }),
-        ...validateRequiredText(data?.deviceSn, { field: 'deviceSn', label: '设备序列号' }),
-        ...validateRequiredText(data?.issue, { field: 'issue', label: '故障描述' }),
-    ];
-    if (requiredTextViolations.length > 0) {
-        return res.status(400).json({ error: requiredTextViolations[0].message, details: requiredTextViolations });
+    try {
+        res.json(repairService.create(req.body || {}));
+    } catch (e: any) {
+        if (e instanceof FlowError) return res.status(e.status).json({ error: e.message, details: e.details });
+        console.error('创建维修工单失败', e);
+        res.status(500).json({ error: '创建维修工单失败' });
     }
-    
-    // 验证问题分类必填 (Property 8: 维修工单问题分类必填)
-    if (!data.problem_category) {
-        return res.status(400).json({ error: '问题分类(problem_category)为必填字段' });
-    }
-    
-    // 验证问题分类值有效性
-    const validCategories = ['HARDWARE', 'SOFTWARE', 'HUMAN_DAMAGE', 'OTHER'];
-    if (!validCategories.includes(data.problem_category)) {
-        return res.status(400).json({ error: '无效的问题分类值' });
-    }
-    
-    const device = db.prepare('SELECT * FROM devices WHERE serial_number=?').get(String(data.deviceSn).trim()) as any;
-    if (!device) {
-        return res.status(404).json({ error: '设备 SN 不存在' });
-    }
-    const product_name = device.model_name;
-    const device_id = device.id;
-
-    if (!data.customerId) return res.status(400).json({ error: '请选择客户' });
-    if (!data.terminalCustomerId) return res.status(400).json({ error: '请选择终端客户' });
-
-    const customerCompany = getCustomerCompany(Number(data.customerId));
-    if (!customerCompany) return res.status(400).json({ error: '请选择有效客户' });
-
-    const terminal = getTerminalCustomerOfCompany(Number(data.customerId), Number(data.terminalCustomerId));
-    if (!terminal) return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
-
-    if (device) db.prepare("UPDATE devices SET status_id='REPAIR', status_name='维修中' WHERE id=?").run(device.id);
-
-    const info = db.prepare(`
-        INSERT INTO repair_tickets (
-            ticket_no, device_id, device_sn, product_name, customer_id, customer_name,
-            terminal_customer_id, terminal_customer_name,
-            issue_description, status_id, status_name, created_at,
-            problem_category, fault_reason, solution, parts_replaced, repair_cost, result_notes,
-            custom_fields, created_by_id, owner_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-        data.ticket_no,
-        device_id,
-        data.deviceSn,
-        product_name,
-        Number(data.customerId),
-        customerCompany.name,
-        Number(data.terminalCustomerId),
-        terminal.name,
-        data.issue,
-        'PENDING',
-        '待处理',
-        new Date().toISOString().split('T')[0],
-        data.problem_category,
-        data.fault_reason || null,
-        data.solution || null,
-        data.parts_replaced || null,
-        data.repair_cost || null,
-        data.result_notes || null,
-        JSON.stringify(data.custom_fields || {}),
-        actorId(),
-        actorId()
-    );
-    
-    // Log Movement: Repair Out
-    if (device) {
-        createMovement(
-            device.product_model_id,
-            device.model_name,
-            device.location,
-            'REPAIR_OUT',
-            '维修出库',
-            -1,
-            data.ticket_no,
-            null,
-            null,
-            Number(data.customerId),
-            customerCompany.name,
-            Number(data.terminalCustomerId),
-            terminal.name
-        );
-    }
-    
-    // 记录操作日志 - 创建维修工单
-    createOperationLog(
-        'REPAIR_TICKET',
-        info.lastInsertRowid as number,
-        'CREATE',
-        `创建维修工单 ${data.ticket_no}，问题分类: ${data.problem_category}`
-    );
-    
-    res.json({ id: info.lastInsertRowid });
 });
 
-// 更新维修工单状态
-// Requirements: 5.3 - 维修工单状态变更时自动记录状态变更时间和操作人
+// 更新维修工单状态（S4：只允许 待处理→维修中→已完成、已完成→维修中（重新打开，需原因）；完成前问题分类与结果说明必填）
 app.put('/api/repairs/:id/status', (req, res) => {
-    const { status, technician } = req.body;
+    const { status, technician, reason } = req.body || {};
     const ticketId = parseInt(req.params.id);
-    
-    // 获取旧状态用于日志记录
-    const oldTicket = db.prepare('SELECT status_name, status_id FROM repair_tickets WHERE id = ?').get(ticketId) as any;
-    if (!oldTicket) {
-        return res.status(404).json({ error: '维修工单不存在' });
-    }
-    if (!REPAIR_STATUS_NAMES.includes(status)) {
-        return res.status(400).json({ error: '维修状态值无效' });
-    }
-    
-    let status_id = 'PENDING';
-    if(status === '维修中') status_id = 'PROCESSING';
-    if(status === '已完成') status_id = 'COMPLETED';
-
-    db.prepare('UPDATE repair_tickets SET status_name=?, status_id=?, technician=? WHERE id=?').run(status, status_id, technician, ticketId);
-    
-    // 记录状态变更日志 (Requirements: 5.3)
-    createOperationLog(
-        'REPAIR_TICKET',
-        ticketId,
-        'STATUS_CHANGE',
-        `状态变更: ${oldTicket.status_name} → ${status}`,
-        'status',
-        oldTicket.status_name,
-        status
-    );
-    
-    if (status_id === 'COMPLETED') {
-        const ticket = db.prepare('SELECT device_sn, ticket_no, customer_id, customer_name, terminal_customer_id, terminal_customer_name FROM repair_tickets WHERE id=?').get(ticketId) as any;
-        if(ticket) {
-             db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库' WHERE serial_number=?").run(ticket.device_sn);
-             const dev = db.prepare("SELECT * FROM devices WHERE serial_number=?").get(ticket.device_sn) as any;
-             // Log Movement: Repair In
-             createMovement(
-                 dev.product_model_id,
-                 dev.model_name,
-                 dev.location,
-                 'REPAIR_IN',
-                 '维修归还',
-                 1,
-                 ticket.ticket_no,
-                 null,
-                 null,
-                 ticket.customer_id || null,
-                 ticket.customer_name || null,
-                 ticket.terminal_customer_id || null,
-                 ticket.terminal_customer_name || null
-             );
+    const ticket = repairService.get(ticketId);
+    if (!ticket) return res.status(404).json({ error: '维修工单不存在' });
+    if (!REPAIR_STATUS_NAMES.includes(status)) return res.status(400).json({ error: '维修状态值无效' });
+    try {
+        if (status === ticket.status_name) return res.json({ success: true });
+        if (status === '维修中') {
+            if (ticket.status_id === 'COMPLETED') repairService.reopen(ticketId, reason);
+            else repairService.accept(ticketId, technician);
+        } else if (status === '已完成') {
+            repairService.complete(ticketId, req.body || {});
+        } else {
+            return res.status(409).json({ error: '工单不能退回到待处理' });
         }
+        res.json({ success: true });
+    } catch (e: any) {
+        if (e instanceof FlowError) return res.status(e.status).json({ error: e.message });
+        console.error('更新维修状态失败', e);
+        res.status(500).json({ error: '更新维修状态失败' });
     }
-    res.json({success: true});
 });
 
 // 完整更新维修工单 - 支持故障原因、处理方案、配件、费用等字段
@@ -5503,45 +5466,23 @@ app.put('/api/repairs/:id', (req, res) => {
         }
     });
     
-    // 处理状态更新
-    if (data.status_name !== undefined) {
-        updates.push('status_name = ?');
-        params.push(data.status_name);
-        
-        let status_id = 'PENDING';
-        if (data.status_name === '维修中') status_id = 'PROCESSING';
-        if (data.status_name === '已完成') status_id = 'COMPLETED';
-        
-        updates.push('status_id = ?');
-        params.push(status_id);
-        
-        // 记录状态变更日志
-        if (oldTicket.status_name !== data.status_name) {
-            createOperationLog(
-                'REPAIR_TICKET',
-                ticketId,
-                'STATUS_CHANGE',
-                `状态变更: ${oldTicket.status_name} → ${data.status_name}`,
-                'status',
-                oldTicket.status_name,
-                data.status_name
-            );
-        }
-    }
-    
     // 处理自定义字段
     if (data.custom_fields !== undefined) {
         updates.push('custom_fields = ?');
         params.push(JSON.stringify(data.custom_fields));
     }
     
-    if (updates.length === 0) {
+    const statusChange = data.status_name !== undefined && data.status_name !== oldTicket.status_name;
+    if (updates.length === 0 && !statusChange) {
         return res.status(400).json({ error: '没有要更新的字段' });
+    }
+    if (oldTicket.status_id === 'COMPLETED' && updates.length > 0 && !statusChange) {
+        return res.status(409).json({ error: '工单已完成，如问题复现请重新打开' });
     }
     
     params.push(ticketId);
     
-    db.prepare(`UPDATE repair_tickets SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+    if (updates.length > 0) db.prepare(`UPDATE repair_tickets SET ${updates.join(', ')} WHERE id = ?`).run(...params);
     
     // 记录关键字段变更日志
     const keyFields = ['problem_category', 'fault_reason', 'solution', 'repair_cost'];
@@ -5565,29 +5506,20 @@ app.put('/api/repairs/:id', (req, res) => {
         }
     });
     
-    // 如果状态变为已完成，处理设备状态
-    if (data.status_name === '已完成' && oldTicket.status_name !== '已完成') {
-        const ticket = db.prepare('SELECT device_sn, ticket_no, customer_id, customer_name, terminal_customer_id, terminal_customer_name FROM repair_tickets WHERE id=?').get(ticketId) as any;
-        if (ticket && ticket.device_sn) {
-            db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库' WHERE serial_number=?").run(ticket.device_sn);
-            const dev = db.prepare("SELECT * FROM devices WHERE serial_number=?").get(ticket.device_sn) as any;
-            if (dev) {
-                createMovement(
-                 dev.product_model_id,
-                 dev.model_name,
-                 dev.location,
-                 'REPAIR_IN',
-                 '维修归还',
-                 1,
-                 ticket.ticket_no,
-                 null,
-                 null,
-                 ticket.customer_id || null,
-                 ticket.customer_name || null,
-                 ticket.terminal_customer_id || null,
-                 ticket.terminal_customer_name || null
-             );
+    // 状态按维修流转规则变化（S4）：接单、完成（分类与结果必填）、重新打开（原因必填）
+    if (statusChange) {
+        try {
+            if (data.status_name === '维修中') {
+                if (oldTicket.status_id === 'COMPLETED') repairService.reopen(ticketId, data.reopen_reason ?? data.reason);
+                else repairService.accept(ticketId, data.technician);
+            } else if (data.status_name === '已完成') {
+                repairService.complete(ticketId);
+            } else {
+                return res.status(409).json({ error: '工单不能退回到待处理' });
             }
+        } catch (e: any) {
+            if (e instanceof FlowError) return res.status(e.status).json({ error: e.message });
+            throw e;
         }
     }
     
@@ -7881,6 +7813,16 @@ let stopFlowScheduler: (() => void) | null = null;
 
 /** 供测试按指定时间跑一次合同流程调度 */
 export const runFlowScheduler = (now?: Date) => runFlowSchedulerOnce(flowEngine, now);
+/** 供测试：通知分发、每日扫描、早报 / 周报、一次完整调度 */
+export const runDispatcherOnce = (now?: Date) => notifyService.runOnce(now);
+export const runNotifyScan = (now?: Date) => runDailyScan(db, notifyService, now);
+export const runDigest = (kind: 'DAILY' | 'WEEKLY', now?: Date) =>
+    kind === 'DAILY' ? runDailyDigest(db, notifyService, digestDeps, now) : runWeeklyDigest(db, notifyService, digestDeps, now);
+export const runNotifyTickAt = (now: Date) => runNotifyTick(db, notifyService, digestDeps, now, () => flowEngine.calendar());
+export { setChannelAdapters } from './notify';
+/** 供测试：生成设备码校验码 */
+export const deviceCodeSig = (sn: string) => signDeviceCode(sn, qrSecret(), (key, msg) => new Uint8Array(createHmac('sha256', key).update(msg).digest()));
+
 /** 供测试按指定时间跑一次款项到期提醒 */
 export const runFinanceScheduler = (now?: Date) => runPaymentTermScheduler(db, financeService, now);
 
@@ -7902,9 +7844,12 @@ export const startServer = (port: number = PORT) => {
     const termTimer = setInterval(runTerms, 60 * 60 * 1000);
     termTimer.unref?.();
     runTerms();
+    // 通知调度：EMS_NO_LISTEN=1（测试）时不自动启动，测试用 runDispatcherOnce / runNotifyTickAt 指定时间驱动
+    const stopNotify = process.env.EMS_NO_LISTEN === '1' ? () => undefined : startNotifyJobs(db, notifyService, digestDeps, () => flowEngine.calendar());
     stopFlowScheduler = () => {
         stopFlow();
         clearInterval(termTimer);
+        stopNotify();
     };
     server = app.listen(port, () => {
         const actualPort = (server?.address() as any)?.port ?? port;

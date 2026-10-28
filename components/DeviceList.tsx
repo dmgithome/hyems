@@ -3,8 +3,10 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { api } from '../services/api';
 import { Device, DeviceTimelineEvent, EnumItem, SortState, EntityType } from '../types';
-import { Search, MapPin, Tag, Activity, Clock, Box, Wrench, Truck, Briefcase, RefreshCcw, Edit, Loader2, ShieldCheck, ShieldAlert, Filter, Undo2 } from 'lucide-react';
+import { Search, MapPin, Tag, Activity, Clock, Box, Wrench, Truck, Briefcase, RefreshCcw, Edit, Loader2, ShieldCheck, ShieldAlert, Filter, Undo2, QrCode } from 'lucide-react';
 import { AttachmentPanel } from './AttachmentPanel';
+import { useCan } from '../store/useStore';
+import { openLabelWindow } from './deviceLabels';
 import { Modal } from './Modal';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DetailCustomFields } from './DetailCustomFields';
@@ -61,6 +63,16 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
 
 export const DeviceList: React.FC = () => {
   const [devices, setDevices] = useState<Device[]>([]);
+  // 设备二维码标签（S4）：扫码查看档案、医院人员扫码报修
+  const canPrintLabels = useCan(['device.edit', 'stock.inbound']);
+  const printLabels = async (ids: number[]) => {
+    try {
+      const r = await api.printDeviceLabels({ device_ids: ids });
+      openLabelWindow(r.html);
+    } catch (e: any) {
+      toast.error(e?.message || '生成标签失败');
+    }
+  };
   const [isLoading, setIsLoading] = useState(true);
   
   // Pagination & Search State
@@ -310,6 +322,7 @@ export const DeviceList: React.FC = () => {
                   <option value="SOLD">已售出 (Sold)</option>
                   <option value="LOAN">借出中 (On Loan)</option>
                   <option value="REPAIR">维修/RMA (Service)</option>
+                  <option value="REVERSED">已冲红</option>
               </select>
           </div>
           <div className="flex gap-2 items-center">
@@ -326,6 +339,12 @@ export const DeviceList: React.FC = () => {
                      {Object.keys(dynamicFilterValues).filter(k => dynamicFilterValues[k]).length}
                    </span>
                  )}
+               </button>
+             )}
+             {canPrintLabels && devices.length > 0 && (
+               <button onClick={() => void printLabels(devices.map((d) => d.id))} className="ew-btn-outline ew-btn-sm" title="为本页设备打印二维码标签（50×30mm）">
+                 <QrCode size={16} />
+                 <span>打印本页标签</span>
                </button>
              )}
              {isLoading && <Loader2 className="animate-spin text-[var(--ew-secondary)]" size={18} />}

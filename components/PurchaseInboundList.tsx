@@ -6,6 +6,7 @@ import { Modal } from './Modal';
 import { ArrowDownToLine, ChevronDown, ChevronRight, FileText, Search, Undo2 } from 'lucide-react';
 import { useCan } from '../store/useStore';
 import { StockReversalModal } from './finance/StockReversalModal';
+import { openLabelWindow } from './deviceLabels';
 import { EnumSelect } from './EnumSelect';
 
 type CreateStep = 'SELECT_CONTRACT' | 'SELECT_LINE' | 'FILL_SN';
@@ -153,7 +154,18 @@ export const PurchaseInboundList: React.FC = () => {
         warehouse: warehouse || '主仓库-A区',
         serial_numbers: unique,
       });
-      toast.success(`入库成功：${unique.length} 台`);
+      // 入库完成提示打印本批设备标签（S4 需求 12.4）
+      toast.success(`入库成功：${unique.length} 台`, {
+        duration: 10000,
+        action: {
+          label: '打印本批标签',
+          onClick: () => {
+            api.printDeviceLabels({ serial_numbers: unique })
+              .then((r) => openLabelWindow(r.html))
+              .catch((e: any) => toast.error(e?.message || '生成标签失败'));
+          },
+        },
+      });
       setCreateModalOpen(false);
       await loadData();
     } catch (err: any) {

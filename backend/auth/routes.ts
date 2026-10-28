@@ -213,7 +213,7 @@ function userDetail(db: Database.Database, id: number) {
   const row = db.prepare(`
     SELECT u.id, u.mobile, u.display_name, u.email, u.department_id, d.name AS department_name, u.title,
            u.manager_id, m.display_name AS manager_name, u.status, u.must_change_password, u.locked_until,
-           u.last_login_at, u.created_at, u.updated_at
+           u.last_login_at, u.created_at, u.updated_at, (u.wx_openid IS NOT NULL) AS wx_bound
     FROM users u
     LEFT JOIN departments d ON d.id = u.department_id
     LEFT JOIN users m ON m.id = u.manager_id
@@ -223,6 +223,7 @@ function userDetail(db: Database.Database, id: number) {
   return {
     ...row,
     must_change_password: Boolean(row.must_change_password),
+    wx_bound: Boolean(row.wx_bound),
     roles: rolesOf(db, id),
     data_scopes: scopesWithNames(db, id),
   };

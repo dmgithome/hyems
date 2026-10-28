@@ -429,6 +429,35 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
           </button>
         </div>
 
+        {activeTicket.status_name === '已完成' && (
+          <div className="flex items-center justify-between gap-3 rounded-[1rem] p-3" style={{ background: 'var(--ew-surface-low)' }}>
+            <span className="text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
+              问题复现时可重新打开，回到维修中{(activeTicket as any).reopen_count ? `（已重新打开 ${(activeTicket as any).reopen_count} 次）` : ''}
+            </span>
+            <button
+              type="button"
+              className="ew-btn-outline ew-btn-sm"
+              disabled={isUpdatingStatus}
+              onClick={async () => {
+                const reason = window.prompt('请填写重新打开的原因')?.trim();
+                if (!reason) return;
+                setIsUpdatingStatus(true);
+                try {
+                  setCurrentTicket(await api.reopenRepair(activeTicket.id, reason));
+                  onUpdate();
+                  toast.success('已重新打开');
+                } catch (e: any) {
+                  toast.error(e?.message || '重新打开失败');
+                } finally {
+                  setIsUpdatingStatus(false);
+                }
+              }}
+            >
+              重新打开
+            </button>
+          </div>
+        )}
+
         {/* 保存按钮 */}
         <div className="flex justify-end gap-3 pt-4 border-t" style={{ borderColor: 'var(--ew-outline-soft)' }}>
           <button

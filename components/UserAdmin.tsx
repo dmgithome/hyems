@@ -339,6 +339,7 @@ export const UserAdmin: React.FC = () => {
                     {u.status === 'DISABLED' && <span className="ew-pill ew-pill-neutral ml-2">已停用</span>}
                     {u.must_change_password && u.status === 'ACTIVE' && <span className="ew-pill ew-pill-warning ml-2">待改密</span>}
                     {u.locked_until && new Date(u.locked_until) > new Date() && <span className="ew-pill ew-pill-danger ml-2">已锁定</span>}
+                    {u.wx_bound && <span className="ew-pill ew-pill-success ml-2" title="已绑定微信，可在手机端自动登录、接收推送">微信</span>}
                   </td>
                   <td className="px-4 py-3 font-mono text-[var(--ew-text-secondary)]" style={{ whiteSpace: 'nowrap' }}>{u.mobile}</td>
                   <td className="px-4 py-3 text-[var(--ew-text-secondary)]" style={{ minWidth: 180 }}>{u.department_name}{u.title ? ` / ${u.title}` : ''}</td>
@@ -354,6 +355,24 @@ export const UserAdmin: React.FC = () => {
                     <div className="flex justify-end gap-1">
                       <button className="ew-btn-outline ew-btn-sm" onClick={() => openUserModal(u)} title="编辑"><Edit2 size={14} /></button>
                       <button className="ew-btn-outline ew-btn-sm" onClick={() => setConfirmReset(u)} title="重置密码"><KeyRound size={14} /></button>
+                      {u.wx_bound && (
+                        <button
+                          className="ew-btn-outline ew-btn-sm"
+                          title="解绑微信（换手机或换微信时使用，手机端会话立即失效）"
+                          onClick={async () => {
+                            if (!window.confirm(`解绑 ${u.display_name} 的微信？其手机端需重新登录。`)) return;
+                            try {
+                              await api.unbindUserWechat(u.id);
+                              toast.success('已解绑微信');
+                              await loadUsers();
+                            } catch (e: any) {
+                              toast.error(e.message);
+                            }
+                          }}
+                        >
+                          解绑微信
+                        </button>
+                      )}
                       {u.status === 'ACTIVE'
                         ? u.id !== me?.id && <button className="ew-btn-outline ew-btn-sm" onClick={() => startDisable(u)} title="停用"><UserX size={14} /></button>
                         : <button className="ew-btn-outline ew-btn-sm" onClick={() => enable(u)} title="启用"><UserCheck size={14} /></button>}

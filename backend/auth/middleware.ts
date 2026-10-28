@@ -149,7 +149,8 @@ function isApproverOfRequestedContract(db: Database.Database, req: Request, user
   if (user.id <= 0) return false;
   const m =
     /^\/api\/(purchase|sales)-contracts\/(\d+)(?:\/|$)/.exec(req.path) ??
-    /^\/api\/contracts\/(purchase|sales)\/(\d+)(?:\/|$)/i.exec(req.path);
+    /^\/api\/contracts\/(purchase|sales)\/(\d+)(?:\/|$)/i.exec(req.path) ??
+    /^\/api\/mobile\/contracts\/(purchase|sales)\/(\d+)(?:\/|$)/i.exec(req.path);
   if (!m) return false;
   try {
     return Boolean(db.prepare(`

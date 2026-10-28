@@ -34,6 +34,9 @@ const prefixOf = (type: ContractKindCode) => (type === 'PURCHASE' ? 'purchase_co
 const CHANGE_KIND_LABEL: Record<string, string> = { MODIFY: '变更单', TERMINATE: '终止申请', REVOKE_APPROVAL: '撤销审核申请' };
 
 export class FlowViews {
+  /** 下一笔未结款项（S3 注入；未设置时为 null） */
+  nextTermOf?: (type: ContractKindCode, id: number) => { name: string; plan_date: string | null; status: string; unsettled_amount: number } | null;
+
   constructor(private engine: FlowEngine) {}
 
   private get db() {
@@ -294,7 +297,7 @@ export class FlowViews {
       created_by_id: contract.created_by_id ?? null,
       current_steps: current,
       progress: this.progress(type, contract.id),
-      next_term: null,
+      next_term: this.nextTermOf?.(type, contract.id) ?? null,
       stuck: stuck.stuck,
       stuck_reasons: stuck.reasons,
       flow_status: this.engine.getFlow(type, contract.id)?.status ?? null,

@@ -46,8 +46,15 @@ pnpm tsc -p "tsconfig.json" --noEmit
 - `EMS_CORS_ORIGIN`：允许携带 Cookie 直连后端的前端来源（逗号分隔，默认 `http://localhost:3000`）；开发时前端经 Vite 代理同源访问 `/api`，一般不需要。
 - `EMS_API_TARGET`（前端 `.env.local`）：Vite 代理 `/api` 的目标，默认 `http://localhost:3001`。
 - `EMS_UPLOAD_DIR`：附件存放目录（默认 `backend/uploads`，已在 `.gitignore`）。
+- 手机端与通知（S4）环境变量，未配置的渠道自动跳过、消息只进消息中心：
+  - `EMS_PUBLIC_BASE_URL`：对外 HTTPS 地址（微信回调、推送跳转、设备二维码）。
+  - `EMS_WX_APPID` / `EMS_WX_SECRET`：微信服务号；`EMS_WX_TEMPLATE_TODO` / `EMS_WX_TEMPLATE_DUE` / `EMS_WX_TEMPLATE_REPAIR`：待办、到期、报修三个模板；`EMS_WX_TEMPLATE_KEYS`：模板关键词（标题,内容,时间，默认 `thing1,thing2,time3`）。
+  - `EMS_SMS_PROVIDER`（`aliyun` 或 `console`）、`EMS_SMS_KEY`、`EMS_SMS_SECRET`、`EMS_SMS_SIGN`、`EMS_SMS_TEMPLATE_TODO`、`EMS_SMS_TEMPLATE_RECEIPT`（模板变量 `content`）。
+  - `EMS_SMTP_URL`、`EMS_SMTP_FROM`：周报邮件。
+  - `EMS_QR_SECRET`：设备码签名密钥；不设置时首次启动生成并存在 `system_settings.qr_secret`（换密钥会使已贴标签失效）。
 - 合同流程（S2）代码在 `backend/flow/`：引擎 `engine.ts`（审批、办理、自动环节、逆向流程、不卡壳）、视图 `views.ts`（当前环节、流程轴、跟踪、看板）、调度 `scheduler.ts`（预警、超时、转交、代理、跟进，每 5 分钟）、接口 `routes.ts`；规则在 `shared/domain/contractFlow.ts`、`shared/domain/workCalendar.ts`。合同审核状态只能经由流程变化（`PUT .../audit-status` 只保留作废）；入库、出库、收付款、发票要求合同已审核；执行类写接口成功后调用 `flowEngine.recheckAuto`。测试里用 `tests/helpers/flow.ts` 的 `approveContractViaFlow` 让合同审核通过。
 - 款项、附件与更正（S3）：款项读写与分摊视图 `backend/finance/service.ts`（分摊在读取时计算，不改写记录）、冲销 / 红冲 / 收款确认 / 系统设置 / 到期提醒 `backend/finance/routes.ts`、出入库冲红 `backend/stock/reversal.ts`、附件 `backend/flow/attachments.ts`（multer，`file` 字段）；规则在 `shared/domain/paymentTerms.ts`、`shared/domain/reversal.ts`。已确认的财务与执行记录只追加：错了用负数记录（`record_kind = 'REVERSAL'`）或反向单据更正，不改不删原记录；收款合计只计 `confirm_status = 'CONFIRMED'`。
+- 手机端与通知（S4）：通知中心 `backend/notify/`（`dispatcher.ts` 事件 → 规则 → 消息 → 投递，`scanRules.ts` 每日扫描，`digest.ts` 早报 / 周报，`channels.ts` 微信 / 短信 / 邮件适配器，测试用 `setChannelAdapters` 换成替身）；手机与公开接口 `backend/mobile/`（`repairs.ts` 维修工单创建与状态流转，电脑端接口也走这里；`wechat.ts` 授权与绑定；`idempotency.ts` 按 `X-Request-Id` 去重）；手机 H5 是第二个入口 `mobile.html` + `mobile/`（hash 路由，不依赖电脑端 store）。规则在 `shared/domain/notify.ts`、`deviceCode.ts`、`repairFlow.ts`。新业务事件用 `emitEvent` 写 `domain_events`，再在 `REMINDER_RULE_SEEDS` 加规则和 `renderNotification` 文案；`EMS_NO_LISTEN=1` 时不启动通知调度，测试用 `runDispatcherOnce(now)` / `runNotifyScan` / `runDigest` 指定时间驱动。
 - 用户体系代码在 `backend/auth/`：路由权限表 `routePermissions.ts`、认证 / 权限 / 数据范围 / 金额脱敏中间件 `middleware.ts`、组织接口 `routes.ts`。新增接口必须在路由权限表登记（`tests/auth.api.test.ts` 会检查）；写库时操作人用 `actorName()` / `actorId()`，不要读请求体 `operator`。
 
 ## 架构总览（先看这一段就能开工）
