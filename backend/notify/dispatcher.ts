@@ -57,6 +57,7 @@ const parse = <T,>(s: string | null | undefined, fallback: T): T => {
 
 /** 针对某个待办的提醒：发出前检查任务是否仍待处理 */
 const TASK_EVENTS = new Set(['TASK_ARRIVED', 'WARN', 'OVERDUE', 'OVERDUE_REPEAT']);
+const CONFIRM_TASK_EVENTS = new Set(['CONFIRM_ARRIVED', 'CONFIRM_WARN', 'CONFIRM_OVERDUE']);
 
 export const templateOf = (category: NotifyCategory, ruleCode: string | null): RenderedMessage['template'] =>
   category === 'MONEY' ? 'DUE' : category === 'DEVICE' ? (ruleCode?.startsWith('REPAIR') ? 'REPAIR' : 'DUE') : 'TODO';
@@ -231,8 +232,10 @@ export class NotifyService {
         const rule = byEvent.get(ev.event_type);
         const payload = parse<Record<string, any>>(ev.payload_json, {});
         // 待办类提醒发出前任务已办结（如自动通过、已被他人处理）时不再提醒
-        const staleTask = TASK_EVENTS.has(ev.event_type) && payload.task_id
-          && (this.db.prepare('SELECT status FROM contract_flow_tasks WHERE id = ?').get(payload.task_id) as any)?.status !== 'PENDING';
+        const staleTask = (TASK_EVENTS.has(ev.event_type) && payload.task_id
+          && (this.db.prepare('SELECT status FROM contract_flow_tasks WHERE id = ?').get(payload.task_id) as any)?.status !== 'PENDING')
+          || (CONFIRM_TASK_EVENTS.has(ev.event_type) && payload.confirm_task_id
+          && (this.db.prepare('SELECT status FROM confirm_tasks WHERE id = ?').get(payload.confirm_task_id) as any)?.status !== 'PENDING');
         if (rule && rule.enabled && !staleTask) {
           const { ownerId, submitterId } = this.ownerAndSubmitter(ev.biz_type, ev.biz_id, payload);
           const receivers = expandReceivers(rule.receivers, {

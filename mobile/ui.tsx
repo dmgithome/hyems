@@ -1,9 +1,9 @@
 // --------------------------------------------
 // 手机端通用组件：页头、卡片、按钮、底部弹层、提示、照片选择、人员选择、状态标签
 // --------------------------------------------
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Camera, X, Mic } from 'lucide-react';
-import { back, http } from './lib';
+import { back, http, type ProductLite } from './lib';
 
 export interface MeUser {
   id: number;
@@ -215,6 +215,34 @@ export function UserSelect({ value, onChange, placeholder = '搜索姓名' }: { 
           {u.display_name} <span className="m-muted">{u.department_name}</span>
         </button>
       ))}
+    </div>
+  );
+}
+
+/** 选产品型号 / 物料（按名称或编码搜索） */
+export function ProductSelect({ products, value, onChange, placeholder = '搜索型号名称或编码' }: { products: ProductLite[]; value: ProductLite | null; onChange: (p: ProductLite | null) => void; placeholder?: string }) {
+  const [q, setQ] = useState('');
+  const list = useMemo(() => {
+    const k = q.trim().toLowerCase();
+    return (k ? products.filter((p) => `${p.model_name} ${p.model_code ?? ''}`.toLowerCase().includes(k)) : products).slice(0, 8);
+  }, [q, products]);
+  if (value) {
+    return (
+      <div className="m-row between m-input">
+        <span className="m-ellipsis">{value.model_name} <span className="m-muted">{value.model_code}</span></span>
+        <button type="button" className="m-btn sm" onClick={() => onChange(null)}>更换</button>
+      </div>
+    );
+  }
+  return (
+    <div className="m-stack">
+      <input className="m-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={placeholder} />
+      {list.map((p) => (
+        <button type="button" key={p.id} className="m-btn" style={{ justifyContent: 'flex-start' }} onClick={() => { onChange(p); setQ(''); }}>
+          <span className="m-ellipsis">{p.model_name} <span className="m-muted">{p.model_code}</span></span>
+        </button>
+      ))}
+      {products.length === 0 && <div className="m-muted">没有可选的物料</div>}
     </div>
   );
 }

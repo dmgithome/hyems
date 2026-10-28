@@ -462,6 +462,13 @@ describe('手机端与通知（S4）', () => {
 
     const requestId = randomUUID();
     const serials = [sn(), sn()];
+    // 校验失败不记录：改正后用同一请求号重试会重新执行
+    const invalid = await fetch(`${baseUrl}/purchase-contracts/${p.id}/inbound`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Request-Id': requestId, cookie: U.W.client.cookie },
+      body: JSON.stringify({ contract_line_id: entry.lines[0].id, warehouse: '主仓', serial_numbers: [serials[0], serials[0]] }),
+    });
+    expect(invalid.status).toBe(400);
     const post = () => fetch(`${baseUrl}/purchase-contracts/${p.id}/inbound`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Request-Id': requestId, cookie: U.W.client.cookie },

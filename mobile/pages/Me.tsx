@@ -1,13 +1,13 @@
-// 我的：代理设置、提醒设置（类别开关、免打扰）、微信绑定与解绑、深色模式、退出
+// 我的：仓储作业入口、代理设置、提醒设置（类别开关、免打扰）、微信绑定与解绑、深色模式、退出
 import React, { useEffect, useState } from 'react';
-import { LogOut, Moon, Sun } from 'lucide-react';
+import { ArrowLeftRight, ClipboardCheck, ClipboardList, LogOut, Moon, PackageCheck, Stamp, Sun } from 'lucide-react';
 import { http, shortTime } from '../lib';
-import { Card, Empty, Field, Page, Sheet, UserSelect, useApp } from '../ui';
+import { Card, Empty, Field, Item, Page, Sheet, UserSelect, useApp } from '../ui';
 
 const toLocalInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 
 export function MePage() {
-  const { me, toast, refreshMe } = useApp();
+  const { me, toast, refreshMe, can } = useApp();
   const [prefs, setPrefs] = useState<any>(null);
   const [delegations, setDelegations] = useState<any[]>([]);
   const [sheet, setSheet] = useState(false);
@@ -87,6 +87,16 @@ export function MePage() {
       <Card>
         <div className="m-strong" style={{ fontSize: 17 }}>{me.display_name}</div>
         <div className="m-muted">{me.department_name ?? ''} · {me.mobile}</div>
+      </Card>
+
+      <Card title="仓储">
+        <div className="m-list">
+          <Item href="#/stocktake" icon={<ClipboardList size={18} />} title="盘点任务" />
+          <Item href="#/transfer" icon={<ArrowLeftRight size={18} />} title="调拨签收" />
+          {can('stock.inbound') && <Item href="#/inspection" icon={<PackageCheck size={18} />} title="到货验收" />}
+          {can(['stock.issue', 'stock.view']) && <Item href="#/issue" icon={<ClipboardCheck size={18} />} title="我的领用" />}
+          <Item href="#/confirm" icon={<Stamp size={18} />} title="我的确认" />
+        </div>
       </Card>
 
       <Card title="代理" count={<button className="m-btn sm" onClick={() => setSheet(true)}>设置代理</button>}>

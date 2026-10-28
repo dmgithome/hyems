@@ -20,14 +20,15 @@ import { ContractLinesTable } from './ContractLinesTable';
 import { FinancialRecordsPanel } from './FinancialRecordsPanel';
 import { OperationLogsPanel } from './OperationLogsPanel';
 import { DetailCustomFields } from './DetailCustomFields';
-import { FileText, Package, CreditCard, History, ClipboardList, ChevronDown, ChevronRight, Route, CalendarClock, Paperclip, Undo2 } from 'lucide-react';
+import { FileText, Package, CreditCard, History, ClipboardList, ChevronDown, ChevronRight, Route, CalendarClock, Paperclip, Undo2, Lock } from 'lucide-react';
 import { FlowPanel } from './flow/FlowPanel';
 import { useCan, useCanViewAmounts } from '../store/useStore';
 import { AttachmentPanel } from './AttachmentPanel';
 import { PaymentTermsPanel } from './finance/PaymentTerms';
-import { DOC_TYPE_LABELS, REVERSIBLE_DOC_TYPES, StockReversalModal } from './finance/StockReversalModal';
+import { docTypeLabel, REVERSIBLE_DOC_TYPES, StockReversalModal } from './finance/StockReversalModal';
+import { ReservationPanel } from './warehouse/ReservationPanel';
 
-type TabKey = 'flow' | 'basic' | 'lines' | 'terms' | 'financial' | 'docs' | 'attachments' | 'versions' | 'logs';
+type TabKey = 'flow' | 'basic' | 'lines' | 'reservations' | 'terms' | 'financial' | 'docs' | 'attachments' | 'versions' | 'logs';
 
 interface ContractDetailTabsProps {
   contract: PurchaseContract | SalesContract;
@@ -182,6 +183,8 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
     { key: 'flow', label: '流程', icon: <Route size={16} /> },
     { key: 'basic', label: '基本信息', icon: <FileText size={16} /> },
     { key: 'lines', label: '合同明细', icon: <Package size={16} /> },
+    // S5：销售合同库存预留
+    ...(type === 'sales' ? [{ key: 'reservations' as TabKey, label: '预留', icon: <Lock size={16} /> }] : []),
     // 无金额权限时不显示款项与财务记录（后端同样置空金额）
     ...(canViewAmounts ? [
       { key: 'terms' as TabKey, label: '款项', icon: <CalendarClock size={16} /> },
@@ -215,6 +218,8 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
             {activeTab === 'lines' && (
               <ContractLinesTable contractId={contract.id} type={type} lines={lines as any} auditStatus={contract.audit_status} onRefresh={handleRefresh} />
             )}
+
+            {activeTab === 'reservations' && type === 'sales' && <ReservationPanel contractId={contract.id} auditStatus={contract.audit_status} />}
 
             {activeTab === 'terms' && <PaymentTermsPanel type={type} contractId={contract.id} />}
 
@@ -325,7 +330,7 @@ export const ContractDetailTabs: React.FC<ContractDetailTabsProps> = ({ contract
                               {!!doc.reversed && <span className="ew-pill ew-pill-neutral">已冲红</span>}
                             </div>
                             <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>
-                              {doc.direction === 'IN' ? '入库单' : '出库单'} · {DOC_TYPE_LABELS[doc.business_type || ''] || doc.business_type} · {doc.warehouse || '多仓位/未指定'}
+                              {doc.direction === 'IN' ? '入库单' : doc.direction === 'OUT' ? '出库单' : '移库单'} · {docTypeLabel(doc.business_type)} · {doc.warehouse || '多仓位/未指定'}
                               {doc.reversal_reason ? ` · 原因：${doc.reversal_reason}` : ''}
                             </div>
                           </div>

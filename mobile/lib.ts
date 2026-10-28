@@ -127,6 +127,79 @@ export const loadList = (key: string): string[] => {
 export const saveList = (key: string, list: string[]) => localStorage.setItem(draftKey(key), JSON.stringify(list));
 export const clearList = (key: string) => localStorage.removeItem(draftKey(key));
 
+/** 本机 JSON（键名带用户 ID）：离线扫码队列、上次加载的内容 */
+export function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(draftKey(key));
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+export function saveJson(key: string, value: unknown) {
+  try {
+    localStorage.setItem(draftKey(key), JSON.stringify(value));
+  } catch {
+    // 存储已满时忽略
+  }
+}
+export const removeJson = (key: string) => localStorage.removeItem(draftKey(key));
+
+/** 本机生成的唯一号（离线扫码的 client_scan_id） */
+export const newId = newRequestId;
+
+/** 读接口并存在本机；断网时返回上次的内容（stale = true） */
+export async function getCached<T>(path: string, key: string): Promise<{ data: T; stale: boolean }> {
+  try {
+    const data = await http<T>(path);
+    saveJson(`cache:${key}`, data);
+    return { data, stale: false };
+  } catch (e: any) {
+    const cached = e?.status === 0 ? loadJson<T | null>(`cache:${key}`, null) : null;
+    if (cached != null) return { data: cached, stale: true };
+    throw e;
+  }
+}
+
+/** 写请求失败后是否换新的请求号：业务校验失败（4xx）的结果会被服务端按请求号记住，改了内容要换号；断网、5xx 用原号重试 */
+export const shouldRenewRequestId = (e: any) => Number(e?.status) >= 400 && Number(e?.status) < 500;
+
+// --------------------------------------------
+// 产品（物料）清单：扫物料码、选型号用；断网时用本机缓存
+// --------------------------------------------
+export interface ProductLite {
+  id: number;
+  model_name: string;
+  model_code: string | null;
+  track_mode: 'SERIAL' | 'QUANTITY';
+  material_attribute: string | null;
+  unit: string | null;
+}
+let productsReady: Promise<ProductLite[]> | null = null;
+export function loadProducts(): Promise<ProductLite[]> {
+  productsReady ??= http<any[]>('/products')
+    .then((rows) => {
+      const list: ProductLite[] = rows.map((p) => ({
+        id: Number(p.id), model_name: String(p.model_name ?? ''), model_code: p.model_code ?? null,
+        track_mode: p.track_mode === 'QUANTITY' ? 'QUANTITY' : 'SERIAL', material_attribute: p.material_attribute ?? null, unit: p.unit ?? null,
+      }));
+      saveJson('cache:products', list);
+      return list;
+    })
+    .catch((e) => {
+      productsReady = null;
+      const cached = loadJson<ProductLite[] | null>('cache:products', null);
+      if (cached) return cached;
+      throw e;
+    });
+  return productsReady;
+}
+/** 按物料编码（型号编码）找产品，不区分大小写 */
+export const productByCode = (products: ProductLite[], code: string) => {
+  const k = code.trim().toUpperCase();
+  return k ? products.find((p) => (p.model_code ?? '').trim().toUpperCase() === k) ?? null : null;
+};
+
 // --------------------------------------------
 // 照片：长边压到 2000px、JPEG 0.85；返回拍摄时间（文件修改时间）
 // --------------------------------------------

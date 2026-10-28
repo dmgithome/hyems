@@ -91,7 +91,7 @@ export const AUTO_CONDITIONS: AutoConditionDef[] = [
   { code: 'DATE_REACHED', name: '合同日期已到', types: ['PURCHASE', 'SALES'], param: 'DATE_FIELD', available: true },
   { code: 'SIGNED_COPY', name: '双方盖章版已上传', types: ['PURCHASE', 'SALES'], param: null, available: true },
   { code: 'TERM_SETTLED', name: '指定款项已结清', types: ['PURCHASE', 'SALES'], param: 'TERM_NAME', available: true },
-  { code: 'RESERVED_ALL', name: '库存已全部预留', types: ['SALES'], param: null, available: false, requires: 'S5' },
+  { code: 'RESERVED_ALL', name: '库存已全部预留', types: ['SALES'], param: null, available: true },
   { code: 'ACCEPTANCE_DONE', name: '安装验收完成', types: ['SALES'], param: null, available: false, requires: 'S6' },
 ];
 
@@ -358,6 +358,8 @@ export interface ContractFacts {
   signed_copy?: boolean;
   /** S3：按款项名称（name_code）是否已全部结清 */
   term_settled?: Record<string, boolean>;
+  /** S5：销售合同有效预留数量（已出库 + 有效预留 ≥ 计划数量即“全部预留”） */
+  reserved_quantity?: number;
 }
 
 const cents = (n: number) => Math.round(Number(n || 0) * 100);
@@ -383,6 +385,8 @@ export function evaluateAutoCondition(code: string | null | undefined, param: st
       return Boolean(f.signed_copy);
     case 'TERM_SETTLED':
       return Boolean(param && f.term_settled?.[param]);
+    case 'RESERVED_ALL':
+      return f.planned_quantity > 0 && f.executed_quantity + Number(f.reserved_quantity || 0) >= f.planned_quantity;
     default:
       return false;
   }

@@ -10,6 +10,10 @@ export const REFRESH_DOMAINS = [
   'devices',
   'stockDocuments',
   'users',
+  // S5：仓库与库位、验收、调拨、领用、报废
+  'warehouse',
+  'stocktake',
+  'confirm',
 ] as const;
 
 export type RefreshDomain = typeof REFRESH_DOMAINS[number];

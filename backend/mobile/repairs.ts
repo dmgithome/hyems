@@ -129,7 +129,7 @@ export class RepairService {
         input.repair_cost ?? null, input.result_notes || null, JSON.stringify(input.custom_fields || {}), me, me, source,
         input.reporter_name || null, input.reporter_phone || null, input.symptom || null, now
       ).lastInsertRowid);
-      this.db.prepare(`UPDATE devices SET status_id = 'REPAIR', status_name = '维修中' WHERE id = ?`).run(device.id);
+      this.db.prepare(`UPDATE devices SET status_id = 'REPAIR', status_name = '维修中', last_seen_at = ? WHERE id = ?`).run(now, device.id);
       this.deps.createMovement(
         device.product_model_id, device.model_name, device.location || '未指定', 'REPAIR_OUT', '维修出库', -1, ticketNo, null, null,
         customer?.id ?? null, customer?.name ?? null, terminal?.id ?? null, terminal?.name ?? null
@@ -206,7 +206,7 @@ export class RepairService {
       if (!ticket.technician) this.db.prepare('UPDATE repair_tickets SET technician = ?, technician_id = ? WHERE id = ?').run(actorName(), actorId() || null, id);
       const dev = this.db.prepare('SELECT * FROM devices WHERE serial_number = ?').get(ticket.device_sn) as any;
       if (dev) {
-        this.db.prepare(`UPDATE devices SET status_id = 'STOCK', status_name = '在库' WHERE id = ?`).run(dev.id);
+        this.db.prepare(`UPDATE devices SET status_id = 'STOCK', status_name = '在库', last_seen_at = ? WHERE id = ?`).run(nowIso(), dev.id);
         this.deps.createMovement(
           dev.product_model_id, dev.model_name, dev.location || '未指定', 'REPAIR_IN', '维修归还', 1, ticket.ticket_no, null, null,
           ticket.customer_id ?? null, ticket.customer_name ?? null, ticket.terminal_customer_id ?? null, ticket.terminal_customer_name ?? null

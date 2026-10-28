@@ -141,3 +141,16 @@ textarea.m-input { min-height: 88px; resize: vertical; }
 .m-scan-list .m-item { padding: 8px 0; min-height: 40px; }
 .m-progress { height: 6px; border-radius: 3px; background: var(--ew-surface-high); overflow: hidden; }
 .m-progress > div { height: 100%; background: var(--ew-primary); }
+
+/* 仓储作业（S5）：扫码提示、进度数字、勾选行 */
+.m-banner.info { background: var(--ew-surface-high); color: var(--ew-text-secondary); }
+.m-hint { font-size: 16px; font-weight: 600; padding: 14px; }
+.m-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.m-stat { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 4px; border-radius: 12px; border: none; background: var(--ew-surface-low); font-size: 12px; color: var(--ew-text-muted); cursor: pointer; }
+.m-stat b { font-size: 22px; line-height: 1.2; color: var(--ew-text-primary); }
+.m-stat.bad b { color: var(--ew-error); }
+.m-stat.warn b { color: var(--ew-tertiary); }
+.m-place { display: flex; align-items: center; gap: 6px; font-size: 17px; font-weight: 600; }
+.m-check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.m-check input[type='checkbox'] { width: 22px; height: 22px; flex: none; accent-color: var(--ew-primary); }
+.m-item.done { opacity: 0.55; }

@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { api, generateCode } from '../services/api';
-import { Device, SalesContract, SalesContractLine, StockDocument } from '../types';
+import { SalesContract, SalesContractLine, StockDocument } from '../types';
 import { Modal } from './Modal';
-import { ArrowUpFromLine, ChevronDown, ChevronRight, FileText, Search, Wand2, Undo2 } from 'lucide-react';
+import { ArrowUpFromLine, ChevronDown, ChevronRight, FileText, Search, Undo2 } from 'lucide-react';
 import { useCan } from '../store/useStore';
 import { StockReversalModal } from './finance/StockReversalModal';
+import { useProducts } from './warehouse/common';
+import { OutboundDevicePicker, QuantityOutboundFields } from './warehouse/StockExecFields';
 
 type CreateStep = 'SELECT_CONTRACT' | 'SELECT_LINE' | 'SELECT_DEVICES';
 
@@ -25,10 +27,15 @@ export const SalesOutboundList: React.FC = () => {
   const [isLoadingLines, setIsLoadingLines] = useState(false);
   const [selectedLine, setSelectedLine] = useState<SalesContractLine | null>(null);
 
-  const [devices, setDevices] = useState<Device[]>([]);
-  const [isLoadingDevices, setIsLoadingDevices] = useState(false);
-  const [deviceSearch, setDeviceSearch] = useState('');
   const [selectedSerials, setSelectedSerials] = useState<string[]>([]);
+  // S5：数量物料按仓库 + 数量出库
+  const [warehouseId, setWarehouseId] = useState<number | null>(null);
+  const [binId, setBinId] = useState<number | null>(null);
+  const [quantityInput, setQuantityInput] = useState('');
+  const products = useProducts();
+  const selectedProduct = selectedLine ? products.find((p) => p.id === selectedLine.product_model_id) : undefined;
+  const byQuantity = selectedProduct?.track_mode === 'QUANTITY';
+  const unit = byQuantity ? selectedProduct?.unit || '' : '台';
 
   const [expandedDocIds, setExpandedDocIds] = useState<Set<number>>(() => new Set());
   const [docDetailsMap, setDocDetailsMap] = useState<Record<number, any>>({});
@@ -81,9 +88,10 @@ export const SalesOutboundList: React.FC = () => {
     setSelectedContract(null);
     setLines([]);
     setSelectedLine(null);
-    setDevices([]);
-    setDeviceSearch('');
     setSelectedSerials([]);
+    setWarehouseId(null);
+    setBinId(null);
+    setQuantityInput('');
   };
 
   const getRemaining = (line: SalesContractLine): number => {
@@ -106,53 +114,18 @@ export const SalesOutboundList: React.FC = () => {
   const selectContract = async (contract: SalesContract) => {
     setSelectedContract(contract);
     setSelectedLine(null);
-    setDevices([]);
     setSelectedSerials([]);
-    setDeviceSearch('');
     setCreateStep('SELECT_LINE');
     await loadLines(contract);
   };
 
-  const loadDevicesForLine = async (line: SalesContractLine) => {
-    setIsLoadingDevices(true);
-    try {
-      const res = await api.getDevices({ status: 'STOCK', limit: 1000, product_model_id: line.product_model_id });
-      setDevices(res.data);
-    } catch (err: any) {
-      toast.error(err?.message || '加载可出库设备失败');
-      setDevices([]);
-    } finally {
-      setIsLoadingDevices(false);
-    }
-  };
-
-  const selectLine = async (line: SalesContractLine) => {
+  const selectLine = (line: SalesContractLine) => {
     setSelectedLine(line);
     setSelectedSerials([]);
+    setWarehouseId(null);
+    setBinId(null);
+    setQuantityInput(String(getRemaining(line)));
     setCreateStep('SELECT_DEVICES');
-    await loadDevicesForLine(line);
-  };
-
-  const filteredDevices = useMemo(() => {
-    if (createStep !== 'SELECT_DEVICES') return [];
-    const q = deviceSearch.trim().toLowerCase();
-    if (!q) return devices;
-    return devices.filter(d => {
-      return d.serial_number.toLowerCase().includes(q) ||
-        (d.model_name || '').toLowerCase().includes(q) ||
-        (d.model_code || '').toLowerCase().includes(q);
-    });
-  }, [devices, deviceSearch, createStep]);
-
-  const toggleSelectedSn = (sn: string) => {
-    setSelectedSerials(prev => prev.includes(sn) ? prev.filter(x => x !== sn) : [...prev, sn]);
-  };
-
-  const autoSelectRemaining = () => {
-    if (!selectedLine) return;
-    const remaining = getRemaining(selectedLine);
-    const candidates = filteredDevices.slice(0, remaining).map(d => d.serial_number);
-    setSelectedSerials(candidates);
   };
 
   const submitOutbound = async () => {
@@ -162,6 +135,36 @@ export const SalesOutboundList: React.FC = () => {
     }
     if (!selectedLine) {
       toast.error('请先选择合同明细行');
+      return;
+    }
+    if (byQuantity) {
+      const qty = Number(quantityInput);
+      const left = getRemaining(selectedLine);
+      if (!warehouseId) {
+        toast.error('请选择出库仓库');
+        return;
+      }
+      if (!(qty > 0)) {
+        toast.error('请填写出库数量');
+        return;
+      }
+      if (qty > left) {
+        toast.error(`出库数量超过剩余数量（剩余 ${left}）`);
+        return;
+      }
+      try {
+        await api.salesContractOutbound(selectedContract.id, {
+          contract_line_id: selectedLine.id,
+          quantity: qty,
+          warehouse_id: warehouseId,
+          ...(binId ? { bin_id: binId } : {}),
+        });
+        toast.success(`出库成功：${qty}${unit}`);
+        setCreateModalOpen(false);
+        await loadData();
+      } catch (err: any) {
+        toast.error(err?.message || '出库失败');
+      }
       return;
     }
     if (selectedSerials.length === 0) {
@@ -416,87 +419,44 @@ export const SalesOutboundList: React.FC = () => {
 
           {/* Step 3: Select devices */}
           <div className="space-y-2">
-            <div className="text-sm font-bold text-[var(--ew-text-primary)]">3) 选择出库设备 SN</div>
-            {!selectedLine ? (
+            <div className="text-sm font-bold text-[var(--ew-text-primary)]">3) {byQuantity ? '选择出库仓库与数量' : '选择出库设备 SN'}</div>
+            {!selectedLine || !selectedContract ? (
               <div className="p-3 text-sm text-[var(--ew-text-muted)] border border-dashed border-[var(--ew-outline-soft)] rounded-lg">请先选择合同明细行</div>
             ) : (
               <>
                 <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
-                  <div>产品：<span className="font-medium">{selectedLine.product_name}</span></div>
-                  <div>计划 {selectedLine.quantity} 台 · 已出库 {selectedLine.shipped_quantity || 0} 台 · 剩余 {getRemaining(selectedLine)} 台</div>
+                  <div>产品：<span className="font-medium">{selectedLine.product_name}</span>{byQuantity && <span className="ew-pill ew-pill-neutral ml-2">按数量管理</span>}</div>
+                  <div>计划 {selectedLine.quantity}{unit} · 已出库 {selectedLine.shipped_quantity || 0}{unit} · 剩余 {getRemaining(selectedLine)}{unit}</div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div>
-                    <label className="ew-label">搜索 SN / 型号</label>
-                    <div className="relative">
-                      <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" />
-                      <input
-                        type="text"
-                        value={deviceSearch}
-                        onChange={e => setDeviceSearch(e.target.value)}
-                        className="w-full ew-input pl-8"
-                        placeholder="输入 SN 或型号关键字"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex items-end gap-2">
-                    <button
-                      type="button"
-                      onClick={autoSelectRemaining}
-                      className="px-3 py-2 bg-[var(--ew-surface-container)] text-[var(--ew-text-secondary)] rounded-lg text-sm hover:bg-[var(--ew-surface-low)] flex items-center gap-2"
-                    >
-                      <Wand2 size={14} />
-                      自动选择剩余数量
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedSerials([])}
-                      className="ew-btn-subtle ew-btn-sm"
-                    >
-                      清空
-                    </button>
-                  </div>
-                </div>
+                {byQuantity ? (
+                  <QuantityOutboundFields
+                    key={selectedLine.id}
+                    productId={selectedLine.product_model_id}
+                    unit={selectedProduct?.unit}
+                    remaining={getRemaining(selectedLine)}
+                    warehouseId={warehouseId}
+                    binId={binId}
+                    quantity={quantityInput}
+                    onWarehouseChange={setWarehouseId}
+                    onBinChange={setBinId}
+                    onQuantityChange={setQuantityInput}
+                  />
+                ) : (
+                  <OutboundDevicePicker
+                    key={selectedLine.id}
+                    productId={selectedLine.product_model_id}
+                    contractId={selectedContract.id}
+                    remaining={getRemaining(selectedLine)}
+                    selected={selectedSerials}
+                    onChange={setSelectedSerials}
+                  />
+                )}
 
-                <div className="border border-[var(--ew-outline-soft)] rounded-lg max-h-64 overflow-y-auto bg-[var(--ew-surface-low)]">
-                  {isLoadingDevices ? (
-                    <div className="py-6 text-center text-[var(--ew-text-muted)] text-sm">加载可出库设备中...</div>
-                  ) : filteredDevices.length === 0 ? (
-                    <div className="py-6 text-center text-[var(--ew-text-muted)] text-sm">当前条件下没有可出库的设备。</div>
-                  ) : (
-                    <table className="w-full text-xs">
-                      <thead className="bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] border-b border-[var(--ew-outline-soft)]">
-                        <tr>
-                          <th className="px-3 py-2 w-10"></th>
-                          <th className="px-3 py-2 text-left">SN</th>
-                          <th className="px-3 py-2 text-left">仓库/位置</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[color-mix(in_srgb,var(--ew-surface-highest)_65%,transparent)]">
-                        {filteredDevices.map(d => (
-                          <tr key={d.serial_number} className="hover:bg-[var(--ew-surface-low)]">
-                            <td className="px-3 py-1.5 text-center">
-                              <input
-                                type="checkbox"
-                                checked={selectedSerials.includes(d.serial_number)}
-                                onChange={() => toggleSelectedSn(d.serial_number)}
-                              />
-                            </td>
-                            <td className="px-3 py-1.5 font-mono text-[var(--ew-text-secondary)]">{d.serial_number}</td>
-                            <td className="px-3 py-1.5 text-[var(--ew-text-muted)]">{d.location || '未指定'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-
-                <div className="flex justify-between items-center text-xs text-[var(--ew-text-muted)]">
-                  <span>已选择 {selectedSerials.length} 台设备</span>
+                <div className="flex justify-end items-center text-xs text-[var(--ew-text-muted)]">
                   <span className="flex items-center gap-1">
                     <FileText size={12} />
-                    设备来源：库存状态=在库
+                    待检、不合格、维修、在途仓库的设备及预留给其他合同的设备不能出库
                   </span>
                 </div>
               </>

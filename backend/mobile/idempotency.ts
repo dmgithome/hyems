@@ -31,8 +31,8 @@ export function createIdempotencyMiddleware(db: Database.Database) {
     }
     const json = res.json.bind(res);
     res.json = (body: unknown) => {
-      // 只记录成功或业务校验失败（4xx 中的 409 / 400 也记录，避免重复提交产生两条）；5xx 允许重试
-      if (res.statusCode < 500 && res.statusCode !== 401 && res.statusCode !== 403 && res.statusCode !== 429) {
+      // 只记录成功：重复提交返回首次结果；校验失败（4xx）没有写入任何数据，改正后用同一请求号重试应重新执行；5xx 允许重试
+      if (res.statusCode >= 200 && res.statusCode < 300) {
         try {
           save.run(key, userId, `${req.method} ${req.path}`, res.statusCode, JSON.stringify(body ?? null), new Date().toISOString());
         } catch {

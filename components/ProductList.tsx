@@ -10,6 +10,18 @@ import { Modal } from './Modal';
 import { EnumSelect } from './EnumSelect';
 import { ConfirmDialog } from './ConfirmDialog';
 import { toast } from 'sonner';
+import { useCan } from '../store/useStore';
+import { TRACK_MODE_LABELS, type TrackMode } from '../shared/domain/inventory';
+
+/** 库存设置（S5）：安全 / 最高库存按全部计入可用的仓库合计 */
+interface StockForm {
+  track_mode: TrackMode;
+  unit: string;
+  safety_qty: string;
+  max_qty: string;
+}
+
+const numOrNull = (v: string) => (v.trim() === '' ? null : Number(v));
 
 export const ProductList: React.FC = () => {
   const [products, setProducts] = useState<ProductModel[]>([]);
@@ -23,6 +35,10 @@ export const ProductList: React.FC = () => {
   
   // BOM state
   const [bomRows, setBomRows] = useState<BOMItem[]>([]);
+  const canEditProduct = useCan('product.edit');
+  const [stockForm, setStockForm] = useState<StockForm>({ track_mode: 'SERIAL', unit: '', safety_qty: '', max_qty: '' });
+  const [savingStock, setSavingStock] = useState(false);
+  const editingProduct = editId ? products.find(p => p.id === editId) : undefined;
 
   const [formData, setFormData] = useState({
     model_name: '',
@@ -32,7 +48,10 @@ export const ProductList: React.FC = () => {
     specs: '',
     description: '',
     standard_price: 0,
-    material_attribute: 'FINISHED' as 'FINISHED' | 'PART'
+    material_attribute: 'FINISHED' as 'FINISHED' | 'PART',
+    // 管理方式（S5）：新建时选择；之后在“库存设置”中修改（已有库存或单据时不能改）
+    track_mode: 'SERIAL' as TrackMode,
+    unit: ''
   });
 
   const loadData = () => {
@@ -59,7 +78,7 @@ export const ProductList: React.FC = () => {
   const openCreate = () => {
       setFormData({ 
           model_name: '', model_code: '', version: '', manufacturer: '', specs: '', description: '',
-          material_attribute: 'FINISHED', standard_price: 0
+          material_attribute: 'FINISHED', standard_price: 0, track_mode: 'SERIAL', unit: ''
       });
       setBomRows([]);
       setEditId(null);
@@ -76,7 +95,15 @@ export const ProductList: React.FC = () => {
           specs: product.specs || '',
           description: product.description || '',
           material_attribute: product.material_attribute || 'FINISHED',
-          standard_price: product.standard_price || 0
+          standard_price: product.standard_price || 0,
+          track_mode: product.track_mode || 'SERIAL',
+          unit: product.unit || ''
+      });
+      setStockForm({
+          track_mode: product.track_mode || 'SERIAL',
+          unit: product.unit || '',
+          safety_qty: product.safety_qty != null ? String(product.safety_qty) : '',
+          max_qty: product.max_qty != null ? String(product.max_qty) : ''
       });
       setBomRows(product.bom ? [...product.bom] : []);
       setEditId(product.id);
@@ -137,24 +164,60 @@ export const ProductList: React.FC = () => {
         return;
     }
 
+    const { track_mode, unit, ...baseData } = formData;
     const payload = {
-        ...formData,
+        ...baseData,
         model_code: normalizedModelCode,
         bom: formData.material_attribute === 'FINISHED' ? bomRows.filter(r => r.material_id > 0) : []
     };
 
     try {
         if (isEditMode && editId) {
+            // 管理方式、单位、安全 / 最高库存在“库存设置”中单独保存
             await api.updateProduct(editId, payload);
             toast.success("更新成功");
         } else {
-            await api.createProduct(payload);
+            await api.createProduct({
+                ...payload,
+                track_mode: formData.material_attribute === 'PART' ? track_mode : 'SERIAL',
+                unit: unit.trim() || null,
+            });
             toast.success("创建成功");
         }
         setIsModalOpen(false);
         loadData();
     } catch (err) {
         toast.error((err as any)?.message || '操作失败');
+    }
+  };
+
+  const saveStockSettings = async () => {
+    if (!editId) return;
+    const safety = numOrNull(stockForm.safety_qty);
+    const max = numOrNull(stockForm.max_qty);
+    if ((safety != null && !(safety >= 0)) || (max != null && !(max >= 0))) {
+        toast.error('安全库存、最高库存不能为负');
+        return;
+    }
+    if (safety != null && max != null && max > 0 && safety > max) {
+        toast.error('最高库存不能小于安全库存');
+        return;
+    }
+    setSavingStock(true);
+    try {
+        await api.updateProductStockSettings(editId, {
+            track_mode: stockForm.track_mode,
+            unit: stockForm.unit.trim() || null,
+            safety_qty: safety,
+            max_qty: max,
+        });
+        toast.success('库存设置已保存');
+        loadData();
+    } catch (err: any) {
+        // 已有库存或单据时后端返回 409：已有库存或单据，不能修改管理方式
+        toast.error(err?.message || '保存库存设置失败');
+    } finally {
+        setSavingStock(false);
     }
   };
 
@@ -201,6 +264,7 @@ export const ProductList: React.FC = () => {
             <tr>
               <th className="px-6 py-4">物料名称</th>
               <th className="px-6 py-4">物料属性</th>
+              <th className="px-6 py-4">库存管理</th>
               <th className="px-6 py-4">型号编码 (SKU)</th>
               <th className="px-6 py-4">生产商</th>
               <th className="px-6 py-4 text-right">标准成本</th>
@@ -210,9 +274,9 @@ export const ProductList: React.FC = () => {
           </thead>
           <tbody>
             {isLoading ? (
-               <tr><td colSpan={7} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载物料字典...</td></tr>
+               <tr><td colSpan={8} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">加载物料字典...</td></tr>
             ) : filteredProducts.length === 0 ? (
-               <tr><td colSpan={7} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">未找到匹配的物料。</td></tr>
+               <tr><td colSpan={8} className="px-6 py-8 text-center text-[var(--ew-text-muted)]">未找到匹配的物料。</td></tr>
             ) : (
               filteredProducts.map((item) => (
                 <tr key={item.id}>
@@ -232,6 +296,14 @@ export const ProductList: React.FC = () => {
                         ? <span className="ew-pill ew-pill-info">成品</span>
                         : <span className="ew-pill ew-pill-neutral">BOM子件</span>
                       }
+                  </td>
+                  <td className="px-6 py-4 text-[var(--ew-text-secondary)]">
+                      <div>{TRACK_MODE_LABELS[item.track_mode || 'SERIAL']}{item.unit ? ` · ${item.unit}` : ''}</div>
+                      {(item.safety_qty != null || item.max_qty != null) && (
+                        <div className="text-xs text-[var(--ew-text-muted)]">
+                          安全 {item.safety_qty ?? '—'} / 最高 {item.max_qty ?? '—'}
+                        </div>
+                      )}
                   </td>
                   <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{item.model_code}</td>
                   <td className="px-6 py-4 text-[var(--ew-text-secondary)]">{item.manufacturer || '-'}</td>
@@ -331,6 +403,31 @@ export const ProductList: React.FC = () => {
                         ))}
                     </select>
                 </div>
+                {!isEditMode && (
+                  <>
+                    <div>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">管理方式</label>
+                        <select
+                            className="ew-input"
+                            value={formData.material_attribute === 'PART' ? formData.track_mode : 'SERIAL'}
+                            onChange={e => setFormData({...formData, track_mode: e.target.value as TrackMode})}
+                        >
+                            <option value="SERIAL">序列号（逐台扫码）</option>
+                            <option value="QUANTITY" disabled={formData.material_attribute !== 'PART'}>数量（只记数量）{formData.material_attribute !== 'PART' ? '——成品只能按序列号' : ''}</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">单位</label>
+                        <input
+                            type="text"
+                            value={formData.unit}
+                            onChange={e => setFormData({...formData, unit: e.target.value})}
+                            className="ew-input"
+                            placeholder="如 台、个、米、卷"
+                        />
+                    </div>
+                  </>
+                )}
                 <div className="col-span-2">
                     <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">规格摘要</label>
                     <input 
@@ -414,6 +511,50 @@ export const ProductList: React.FC = () => {
             )}
 
         </form>
+        {isEditMode && editId && (
+            <div className="mt-4 border-t border-[var(--ew-outline-soft)] pt-4 space-y-3">
+                <div className="flex items-center justify-between">
+                    <label className="block text-sm font-bold text-[var(--ew-text-primary)]">库存设置</label>
+                    <span className="text-xs text-[var(--ew-text-muted)]">单独保存；安全 / 最高库存按总仓 + 现场备件仓合计</span>
+                </div>
+                <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+                    <div>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">管理方式</label>
+                        <select
+                            className="ew-input"
+                            value={stockForm.track_mode}
+                            disabled={!canEditProduct}
+                            onChange={e => setStockForm({...stockForm, track_mode: e.target.value as TrackMode})}
+                        >
+                            <option value="SERIAL">序列号</option>
+                            <option value="QUANTITY" disabled={(editingProduct?.material_attribute || 'FINISHED') !== 'PART'}>数量</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">单位</label>
+                        <input type="text" className="ew-input" value={stockForm.unit} disabled={!canEditProduct} onChange={e => setStockForm({...stockForm, unit: e.target.value})} placeholder="台 / 个" />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">安全库存</label>
+                        <input type="number" min="0" step="any" className="ew-input" value={stockForm.safety_qty} disabled={!canEditProduct} onChange={e => setStockForm({...stockForm, safety_qty: e.target.value})} placeholder="不设" />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">最高库存</label>
+                        <input type="number" min="0" step="any" className="ew-input" value={stockForm.max_qty} disabled={!canEditProduct} onChange={e => setStockForm({...stockForm, max_qty: e.target.value})} placeholder="不设" />
+                    </div>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-[var(--ew-text-muted)]">
+                        成品只能按序列号管理；已有库存或单据的物料不能修改管理方式。低于安全库存时每天 8:00 提醒库管。
+                    </span>
+                    {canEditProduct && (
+                        <button type="button" className="ew-btn-outline whitespace-nowrap" onClick={() => void saveStockSettings()} disabled={savingStock}>
+                            {savingStock ? '保存中…' : '保存库存设置'}
+                        </button>
+                    )}
+                </div>
+            </div>
+        )}
         <div className="mt-6 flex justify-end gap-3">
              <button type="button" onClick={() => setIsModalOpen(false)} className="ew-btn-outline">取消</button>
              <button type="submit" form="productForm" className="ew-btn-primary">保存</button>

@@ -47,7 +47,15 @@ import type {
     FlowStepConfig, AutoConditionDef, ContractDateField, WorkCalendarView, FlowContractType, FlowAxis, FlowPreview,
     MyTaskItem, ContractTrackingRow, TrackingBoard,
     AttachmentItem, PaymentTermDraft, PaymentTermPresets, PaymentTermsView, StockReverseCheck,
+    // 仓储作业（S5）
+    Warehouse, WarehouseDetail, WarehouseInput, BinLabels, StockSummary, StockSerialRow, StockSettingsInput,
+    InspectionLine, InspectionResultInput, ReservationsView, ReservationCreateInput,
+    TransferOrder, TransferCreateInput, TransferReceiveInput, MaterialIssue, MaterialIssueCreateInput,
+    ScrapOrder, ScrapInput, ConfirmConfigs, ConfirmFlowView, MyConfirmTask, ConfirmTaskDetail,
+    StocktakeListItem, StocktakeDetail, StocktakeCreateInput, StocktakeProgress, StocktakeDiffsView,
+    StocktakeSchedule, StocktakeScheduleInput, AssetCheck,
 } from '../types';
+import type { ConfirmBizType, ConfirmStepConfig } from '../shared/domain/confirmFlow';
 import type { PermissionDef } from '../shared/domain/permissions';
 
 // 开发时由 Vite 代理到后端（同源，登录 Cookie 直接生效）
@@ -641,8 +649,9 @@ export const api = {
         mutate<{ value: boolean }>('/system-settings/receipt-requires-confirm', json('PUT', { value }), ['contracts']),
     // 出入库冲红（S3）
     getStockReverseCheck: (docId: number) => request(`/stock-documents/${docId}/reverse-check`) as Promise<StockReverseCheck>,
-    reverseStockDocument: (docId: number, data: { serial_numbers?: string[]; reason: string }) =>
-        mutate<{ success: boolean; reversal_doc_no: string; count: number }>(`/stock-documents/${docId}/reverse`, json('POST', data), ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats']),
+    /** 序列号冲红传 serial_numbers；数量行（S5 通用冲红）传 quantities：{ 单据行 id: 数量 } */
+    reverseStockDocument: (docId: number, data: { serial_numbers?: string[]; quantities?: Record<number, number>; reason: string }) =>
+        mutate<{ success: boolean; reversal_doc_no: string; count: number }>(`/stock-documents/${docId}/reverse`, json('POST', data), ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats', 'warehouse', 'stocktake']),
     transferContractOwner: (type: 'purchase' | 'sales', id: number, owner_id: number, reason?: string) =>
         mutate<{ success: boolean; owner_id: number; owner_name: string }>(
             `/${type}-contracts/${id}/owner`, json('PUT', { owner_id, reason }), ['contracts']
@@ -712,8 +721,9 @@ export const api = {
         mutate<{ success: boolean; audit_status: string; change_request: { id: number; change_no: string; status: string; apply_error: string | null } }>(`/purchase-contracts/${id}/change`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'stats']),
     getPurchaseContractVersions: (id: number) =>
         request(`/purchase-contracts/${id}/versions`) as Promise<ContractVersion[]>,
+    /** S5：返回 inspection=true 表示“到货需验收”已开启，本次入库进入待检区 */
     purchaseContractInbound: (id: number, data: PurchaseInboundInput) =>
-        mutate<StockOperationResult>(`/purchase-contracts/${id}/inbound`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats']),
+        mutate<StockOperationResult & { doc_no?: string; inspection?: boolean }>(`/purchase-contracts/${id}/inbound`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats', 'warehouse']),
     getContractLogs: (id: number) => request(`/contract-logs/${id}`),
 
     // Sales Contracts
@@ -727,7 +737,7 @@ export const api = {
     getSalesContractVersions: (id: number) =>
         request(`/sales-contracts/${id}/versions`) as Promise<ContractVersion[]>,
     salesContractOutbound: (id: number, data: SalesOutboundInput) =>
-        mutate<StockOperationResult>(`/sales-contracts/${id}/outbound`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats']),
+        mutate<StockOperationResult & { doc_no?: string }>(`/sales-contracts/${id}/outbound`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['contracts', 'inventory', 'devices', 'stockDocuments', 'stats', 'warehouse']),
     
     // Devices
     getDevices: (params?: { page?: number, limit?: number, q?: string, status?: string, product_model_id?: number }) => {
@@ -1044,4 +1054,155 @@ export const api = {
     // 注意：此方法与 getSalesContractLines 功能相同，但语义更明确用于退货场景
     getContractLinesForReturn: (contractId: number) => 
         request(`/sales-contracts/${contractId}/lines`) as Promise<SalesContractLine[]>,
+
+    // ============================================
+    // 仓储作业（S5）
+    // ============================================
+    // 仓库与库位
+    getWarehouses: (all = false) => request(`/warehouses${all ? '?all=1' : ''}`) as Promise<Warehouse[]>,
+    getWarehouse: (id: number) => request(`/warehouses/${id}`) as Promise<WarehouseDetail>,
+    createWarehouse: (data: WarehouseInput) => mutate<WarehouseDetail>('/warehouses', json('POST', data), ['warehouse', 'inventory']),
+    updateWarehouse: (id: number, data: WarehouseInput) => mutate<WarehouseDetail>(`/warehouses/${id}`, json('PUT', data), ['warehouse', 'inventory']),
+    addWarehouseBin: (id: number, data: { code: string; remark?: string }) => mutate<WarehouseDetail>(`/warehouses/${id}/bins`, json('POST', data), ['warehouse']),
+    updateWarehouseBin: (id: number, binId: number, data: { remark?: string; status?: 'ACTIVE' | 'DISABLED' }) =>
+        mutate<WarehouseDetail>(`/warehouses/${id}/bins/${binId}`, json('PUT', data), ['warehouse']),
+    getBinLabels: (id: number) => request(`/warehouses/${id}/bin-labels`) as Promise<BinLabels>,
+
+    // 库存查看、产品库存设置
+    getStockSummary: (params: { q?: string; warehouse_id?: number | null; product_id?: number | null } = {}) =>
+        request(`/stock/summary${toQuery(params)}`) as Promise<StockSummary>,
+    getStockSerials: (params: { product_id?: number | null; warehouse_id?: number | null }) =>
+        request(`/stock/serials${toQuery(params)}`) as Promise<StockSerialRow[]>,
+    updateProductStockSettings: (id: number, data: StockSettingsInput) => mutate<any>(`/products/${id}/stock-settings`, json('PUT', data), ['inventory']),
+
+    // 到货验收
+    getArrivalInspectionSetting: () => request('/system-settings/arrival-inspection') as Promise<{ enabled: boolean; check_items: Array<{ code: string; label: string }> }>,
+    setArrivalInspection: (enabled: boolean) => mutate<{ enabled: boolean }>('/system-settings/arrival-inspection', json('PUT', { enabled }), ['warehouse']),
+    getInspections: (status: 'PENDING' | 'FAIL' | 'ALL' = 'PENDING') => request(`/inspections?status=${status}`) as Promise<InspectionLine[]>,
+    recordInspection: (arrivalDocId: number, results: InspectionResultInput[]) =>
+        mutate<{ success: boolean; doc_nos: string[] }>(`/inspections/${arrivalDocId}/results`, json('POST', { results }), ['warehouse', 'inventory', 'devices', 'contracts']),
+    inspectionReturnSupplier: (lineId: number, reason: string) =>
+        mutate<{ success: boolean; doc_no: string }>(`/inspections/${lineId}/return-supplier`, json('POST', { reason }), ['warehouse', 'inventory', 'devices', 'contracts']),
+    inspectionConcession: (lineId: number, data: { reason: string; target_warehouse_id?: number | null; target_bin_id?: number | null }) =>
+        mutate<{ success: boolean; confirm: ConfirmFlowView | null }>(`/inspections/${lineId}/concession`, json('POST', data), ['warehouse', 'confirm']),
+
+    // 预留
+    getReservations: (contractId: number) => request(`/sales-contracts/${contractId}/reservations`) as Promise<ReservationsView>,
+    createReservation: (contractId: number, data: ReservationCreateInput) =>
+        mutate<ReservationsView>(`/sales-contracts/${contractId}/reservations`, json('POST', data), ['contracts', 'inventory']),
+    releaseReservation: (id: number, reason: string) => mutate<ReservationsView>(`/reservations/${id}/release`, json('POST', { reason }), ['contracts', 'inventory']),
+
+    // 调拨
+    getTransfers: (params: { status?: string; mine?: boolean } = {}) =>
+        request(`/transfers${toQuery({ status: params.status, mine: params.mine ? 1 : undefined })}`) as Promise<TransferOrder[]>,
+    getTransfer: (id: number) => request(`/transfers/${id}`) as Promise<TransferOrder>,
+    createTransfer: (data: TransferCreateInput) => mutate<TransferOrder>('/transfers', json('POST', data), ['warehouse', 'inventory']),
+    sendTransfer: (id: number) => mutate<TransferOrder>(`/transfers/${id}/send`, json('POST', {}), ['warehouse', 'inventory']),
+    cancelTransfer: (id: number, reason: string) => mutate<TransferOrder>(`/transfers/${id}/cancel`, json('POST', { reason }), ['warehouse']),
+    receiveTransfer: (id: number, data: TransferReceiveInput) => mutate<TransferOrder>(`/transfers/${id}/receive`, json('POST', data), ['warehouse', 'inventory', 'devices']),
+    reassignTransferReceiver: (id: number, to_user_id: number, reason: string) =>
+        mutate<TransferOrder>(`/transfers/${id}/reassign-receiver`, json('POST', { to_user_id, reason }), ['warehouse']),
+    /** 签收后发现问题：生成反向调拨草稿 */
+    reverseTransfer: (id: number, reason: string) => mutate<TransferOrder>(`/transfers/${id}/reverse`, json('POST', { reason }), ['warehouse']),
+
+    // 领用、退料、旧件
+    getMaterialIssues: (params: { repair_ticket_id?: number | null; mine?: boolean } = {}) =>
+        request(`/material-issues${toQuery({ repair_ticket_id: params.repair_ticket_id, mine: params.mine ? 1 : undefined })}`) as Promise<MaterialIssue[]>,
+    getMaterialIssue: (id: number) => request(`/material-issues/${id}`) as Promise<MaterialIssue>,
+    getDefaultIssueWarehouse: (repairTicketId?: number | null) =>
+        request(`/material-issues/default-warehouse${toQuery({ repair_ticket_id: repairTicketId })}`) as Promise<Warehouse>,
+    createMaterialIssue: (data: MaterialIssueCreateInput) => mutate<MaterialIssue>('/material-issues', json('POST', data), ['warehouse', 'inventory', 'devices']),
+    returnMaterialIssue: (id: number, lines: Array<{ id: number; quantity?: number }>) =>
+        mutate<MaterialIssue>(`/material-issues/${id}/return`, json('POST', { lines }), ['warehouse', 'inventory', 'devices']),
+    returnOldParts: (id: number, lines: Array<{ id: number; old_part_sn?: string }>) =>
+        mutate<MaterialIssue>(`/material-issues/${id}/old-parts`, json('POST', { lines }), ['warehouse', 'inventory', 'devices']),
+
+    // 报废
+    getScrapOrders: (status?: string) => request(`/scrap-orders${toQuery({ status })}`) as Promise<ScrapOrder[]>,
+    getScrapOrder: (id: number) => request(`/scrap-orders/${id}`) as Promise<ScrapOrder>,
+    createScrapOrder: (data: ScrapInput) => mutate<ScrapOrder>('/scrap-orders', json('POST', data), ['warehouse', 'confirm']),
+    updateScrapOrder: (id: number, data: Partial<ScrapInput>) => mutate<ScrapOrder>(`/scrap-orders/${id}`, json('PUT', data), ['warehouse']),
+    submitScrapOrder: (id: number) => mutate<ScrapOrder>(`/scrap-orders/${id}/submit`, json('POST', {}), ['warehouse', 'confirm']),
+    withdrawScrapOrder: (id: number) => mutate<ScrapOrder>(`/scrap-orders/${id}/withdraw`, json('POST', {}), ['warehouse', 'confirm']),
+    cancelScrapOrder: (id: number, reason: string) => mutate<ScrapOrder>(`/scrap-orders/${id}/cancel`, json('POST', { reason }), ['warehouse']),
+    executeScrapOrder: (id: number) => mutate<ScrapOrder>(`/scrap-orders/${id}/execute`, json('POST', {}), ['warehouse', 'inventory', 'devices']),
+    scrapDisposal: (id: number, data: { disposal_mode: string; disposal_date?: string; note?: string }) =>
+        mutate<ScrapOrder>(`/scrap-orders/${id}/disposal`, json('POST', data), ['warehouse']),
+    downloadScrapExport: (id: number) => downloadFile(`/scrap-orders/${id}/export`, `报废情况说明附表-${id}.csv`),
+
+    // 确认环节
+    getConfirmConfigs: () => request('/confirm-configs') as Promise<ConfirmConfigs>,
+    saveConfirmConfig: (bizType: ConfirmBizType, steps: ConfirmStepConfig[]) =>
+        mutate<ConfirmStepConfig[]>(`/confirm-configs/${bizType}`, json('PUT', { steps }), ['confirm']),
+    getConfirmTasks: (box: 'pending' | 'done' = 'pending') => request(`/confirm-tasks?box=${box}`) as Promise<MyConfirmTask[]>,
+    getConfirmTask: (id: number) => request(`/confirm-tasks/${id}`) as Promise<ConfirmTaskDetail>,
+    getConfirmFlow: (bizType: ConfirmBizType, bizId: number) => request(`/confirm-flows/${bizType}/${bizId}`) as Promise<ConfirmFlowView | null>,
+    confirmTaskAction: (id: number, action: 'approve' | 'return' | 'reject', comment?: string) =>
+        mutate<{ success: boolean }>(`/confirm-tasks/${id}/${action}`, json('POST', { comment }), ['confirm', 'warehouse', 'stocktake', 'inventory', 'devices']),
+    transferConfirmTask: (id: number, to_user_id: number, reason: string) =>
+        mutate<{ success: boolean }>(`/confirm-tasks/${id}/transfer`, json('POST', { to_user_id, reason }), ['confirm']),
+    interveneConfirmTask: (id: number, data: { action: 'REASSIGN' | 'SKIP'; to_user_id?: number; reason: string }) =>
+        mutate<{ success: boolean }>(`/confirm-tasks/${id}/intervene`, json('POST', data), ['confirm', 'warehouse', 'stocktake', 'inventory']),
+
+    // 盘点
+    getStocktakeSchedules: () => request('/stocktake-schedules') as Promise<StocktakeSchedule[]>,
+    createStocktakeSchedule: (data: StocktakeScheduleInput) => mutate<StocktakeSchedule>('/stocktake-schedules', json('POST', data), ['stocktake']),
+    updateStocktakeSchedule: (id: number, data: StocktakeScheduleInput) => mutate<StocktakeSchedule>(`/stocktake-schedules/${id}`, json('PUT', data), ['stocktake']),
+    getStocktakes: (params: { status?: string; mine?: boolean } = {}) =>
+        request(`/stocktakes${toQuery({ status: params.status, mine: params.mine ? 1 : undefined })}`) as Promise<StocktakeListItem[]>,
+    getStocktake: (id: number) => request(`/stocktakes/${id}`) as Promise<StocktakeDetail>,
+    createStocktake: (data: StocktakeCreateInput) => mutate<StocktakeDetail>('/stocktakes', json('POST', data), ['stocktake']),
+    startStocktake: (id: number) => mutate<StocktakeDetail>(`/stocktakes/${id}/start`, json('POST', {}), ['stocktake']),
+    voidStocktake: (id: number, reason: string) => mutate<StocktakeDetail>(`/stocktakes/${id}/void`, json('POST', { reason }), ['stocktake', 'confirm']),
+    getStocktakeProgress: (id: number, userId?: number | null) => request(`/stocktakes/${id}/progress${toQuery({ user_id: userId })}`) as Promise<StocktakeProgress>,
+    /** 未盘完时先返回 need_confirm，确认后带 confirm: true 再提交；user_id 为代提交的盘点人 */
+    submitStocktake: (id: number, data: { user_id?: number; confirm?: boolean }) =>
+        mutate<{ need_confirm: boolean; uncounted?: number; message?: string; stocktake?: StocktakeDetail }>(`/stocktakes/${id}/submit`, json('POST', data), ['stocktake']),
+    getStocktakeDiffs: (id: number) => request(`/stocktakes/${id}/diffs`) as Promise<StocktakeDiffsView>,
+    updateStocktakeDiff: (id: number, diffId: number, data: { reason_code?: string; action?: string; note?: string; product_id?: number }) =>
+        request(`/stocktakes/${id}/diffs/${diffId}`, json('PUT', data)) as Promise<StocktakeDiffsView>,
+    recountStocktake: (id: number, data: { bin_ids?: number[]; product_ids?: number[]; reason?: string }) =>
+        mutate<StocktakeDetail>(`/stocktakes/${id}/recount`, json('POST', data), ['stocktake']),
+    reviewConfirmStocktake: (id: number) => mutate<StocktakeDetail>(`/stocktakes/${id}/review-confirm`, json('POST', {}), ['stocktake', 'confirm', 'inventory', 'devices']),
+    withdrawStocktakeConfirm: (id: number) => mutate<StocktakeDetail>(`/stocktakes/${id}/withdraw-confirm`, json('POST', {}), ['stocktake', 'confirm']),
+    downloadStocktakeReport: (id: number) => downloadFile(`/stocktakes/${id}/report`, `盘点报告-${id}.csv`),
+
+    // 年度在用设备核对
+    getAssetChecks: (year: number) => request(`/asset-checks?year=${year}`) as Promise<AssetCheck[]>,
+    saveAssetCheckResult: (id: number, data: { status: AssetCheck['status']; note?: string; location?: string }) =>
+        mutate<AssetCheck>(`/asset-checks/${id}/result`, json('POST', data), ['devices']),
 };
+
+/** 查询串：跳过空值 */
+function toQuery(params: Record<string, string | number | boolean | null | undefined>): string {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+        if (v === undefined || v === null || v === '') continue;
+        qs.append(k, String(v));
+    }
+    const s = qs.toString();
+    return s ? `?${s}` : '';
+}
+
+/** 下载文件（CSV 报表等）：带登录 Cookie 请求，文件名取 Content-Disposition */
+async function downloadFile(endpoint: string, fallbackName: string): Promise<void> {
+    const res = await fetch(`${API_URL}${endpoint}`, { credentials: 'include' });
+    if (!res.ok) {
+        let message = `下载失败：${res.status}`;
+        try { message = (await res.json())?.error || message; } catch { /* 非 JSON */ }
+        if (res.status === 401) useStore.getState().setCurrentUser(null);
+        throw new ApiError(message, res.status);
+    }
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    const plain = /filename="?([^";]+)"?/i.exec(disposition);
+    const name = star ? decodeURIComponent(star[1]) : plain ? plain[1] : fallbackName;
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

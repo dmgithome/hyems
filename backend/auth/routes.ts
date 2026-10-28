@@ -255,6 +255,7 @@ export function activateDueDelegations(db: Database.Database) {
 function handoverPreview(db: Database.Database, userId: number) {
   const pendingTasks = tableExists(db, 'contract_flow_tasks')
     ? (db.prepare("SELECT COUNT(*) AS c FROM contract_flow_tasks WHERE handler_id = ? AND status = 'PENDING'").get(userId) as any).c
+      + (tableExists(db, 'confirm_tasks') ? (db.prepare("SELECT COUNT(*) AS c FROM confirm_tasks WHERE handler_id = ? AND status = 'PENDING'").get(userId) as any).c : 0)
     : 0;
   const contracts = [
     ...(db.prepare(`

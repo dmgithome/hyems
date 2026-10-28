@@ -1,10 +1,14 @@
-// 首页：待我处理（已超时 / 今天 / 其他）、卡住的合同、到期款项、维保与借出到期、快捷入口
+// 首页：待我处理（已超时 / 今天 / 其他，含仓储待办）、卡住的合同、到期款项、维保与借出到期、快捷入口
 import React, { useEffect, useState } from 'react';
 import { ScanLine, Wrench, Wallet, MessageSquarePlus, PackagePlus, PackageMinus, Handshake, AlertTriangle } from 'lucide-react';
 import { go, http, shortTime, yuan } from '../lib';
 import { Card, Empty, Item, Page, SlaPill, useApp } from '../ui';
 
-const KIND_LABEL: Record<string, string> = { FLOW_TASK: '合同', REPAIR: '维修', RECEIPT_CONFIRM: '收款', FOLLOWUP: '跟进' };
+const KIND_LABEL: Record<string, string> = {
+  FLOW_TASK: '合同', REPAIR: '维修', RECEIPT_CONFIRM: '收款', FOLLOWUP: '跟进',
+  // 仓储（S5）
+  CONFIRM: '确认', TRANSFER_RECEIVE: '调拨', STOCKTAKE: '盘点', INSPECTION: '验收', OLD_PART: '旧件',
+};
 
 export function HomePage() {
   const { me, setUnread } = useApp();
@@ -35,7 +39,7 @@ export function HomePage() {
         key={`${t.kind}-${t.id}`}
         href={t.link_path}
         title={<>{t.urgent && <span className="m-pill bad">加急</span>} {t.title}</>}
-        sub={`${KIND_LABEL[t.kind] ?? ''} · ${t.sub}${t.due_at ? ` · 截止 ${shortTime(t.due_at)}` : ''}`}
+        sub={[KIND_LABEL[t.kind], t.sub].filter(Boolean).join(' · ') + (t.due_at ? ` · 截止 ${shortTime(t.due_at)}` : '')}
         right={<SlaPill sla={t.sla} />}
       />
     ));

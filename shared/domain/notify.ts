@@ -10,7 +10,7 @@ export type NotifyChannel = 'WECHAT' | 'SMS' | 'EMAIL';
 export const NOTIFY_CATEGORY_LABELS: Record<NotifyCategory, string> = {
   FLOW: '审批与流程',
   MONEY: '款项',
-  DEVICE: '设备与售后',
+  DEVICE: '设备、仓储与售后',
   SYSTEM: '系统',
 };
 
@@ -122,6 +122,23 @@ export const REMINDER_RULE_SEEDS: ReminderRuleSeed[] = [
   { code: 'REPAIR_TOO_LONG', category: 'DEVICE', name: '维修中过久', source: 'SCAN', event_type: 'REPAIR_TOO_LONG', params: { days: 3 }, receivers: ['HANDLER', 'OPS_LEAD'], must_reach: false, param_labels: { days: '超过多少天' } },
   { code: 'RETURN_PENDING_TOO_LONG', category: 'DEVICE', name: '退货单未处理', source: 'SCAN', event_type: 'RETURN_PENDING_TOO_LONG', params: { days: 3 }, receivers: [{ role: 'WAREHOUSE' }], must_reach: false, param_labels: { days: '超过多少天' } },
   { code: 'PUBLIC_REPAIR_RECEIPT', category: 'DEVICE', name: '扫码报修短信回执（发给报修人）', source: 'RECEIPT', event_type: null, params: {}, receivers: [], must_reach: false, sms_receipt: true },
+  // 仓储（S5）：确认环节（报废、让步接收、盘点差异）
+  { code: 'CONFIRM_ARRIVED', category: 'FLOW', name: '确认环节到达（报废 / 让步接收 / 盘点差异）', source: 'EVENT', event_type: 'CONFIRM_ARRIVED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'CONFIRM_DUE', category: 'FLOW', name: '确认环节快到期 / 超时', source: 'EVENT', event_type: 'CONFIRM_WARN,CONFIRM_OVERDUE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'CONFIRM_FORWARDED', category: 'FLOW', name: '确认环节超时转交', source: 'EVENT', event_type: 'CONFIRM_FORWARDED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: true },
+  { code: 'CONFIRM_RESULT', category: 'FLOW', name: '确认结果（通过 / 退回 / 不同意）', source: 'EVENT', event_type: 'CONFIRM_RESULT,CONFIRM_INTERVENED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'CONFIRM_NO_HANDLER', category: 'FLOW', name: '确认环节找不到处理人', source: 'EVENT', event_type: 'CONFIRM_NO_HANDLER', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: true },
+  // 仓储（S5）：库存与作业
+  { code: 'LOW_STOCK', category: 'DEVICE', name: '低于安全库存（每日 8:00）', source: 'EVENT', event_type: 'LOW_STOCK', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'INSPECTION_OVERDUE', category: 'DEVICE', name: '到货待检超过 2 个工作日', source: 'EVENT', event_type: 'INSPECTION_OVERDUE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'RESERVATION_OVERDUE', category: 'DEVICE', name: '预留超过 30 天未出库', source: 'EVENT', event_type: 'RESERVATION_OVERDUE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'TRANSFER_TO_RECEIVE', category: 'DEVICE', name: '调拨待签收', source: 'EVENT', event_type: 'TRANSFER_TO_RECEIVE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'TRANSFER_OVERDUE', category: 'DEVICE', name: '调拨在途超期（预计到达 + 2 天）', source: 'EVENT', event_type: 'TRANSFER_OVERDUE,TRANSFER_RESULT', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'OLD_PART_OVERDUE', category: 'DEVICE', name: '旧件 5 个工作日未交回', source: 'EVENT', event_type: 'OLD_PART_OVERDUE', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'STOCKTAKE_REMIND', category: 'DEVICE', name: '盘点计划、未开始、未提交、退回重盘', source: 'EVENT', event_type: 'STOCKTAKE_PLAN,STOCKTAKE_NOT_STARTED,STOCKTAKE_NOT_SUBMITTED,STOCKTAKE_RECOUNT', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'STOCKTAKE_TO_REVIEW', category: 'DEVICE', name: '盘点待复核', source: 'EVENT', event_type: 'STOCKTAKE_TO_REVIEW', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'STALE_STOCK', category: 'DEVICE', name: '呆滞库存（库龄超过 180 天，每月 1 日）', source: 'EVENT', event_type: 'STALE_STOCK', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
+  { code: 'ASSET_CHECK_ASSIGNED', category: 'DEVICE', name: '年度在用设备核对任务（12 月 1 日）', source: 'EVENT', event_type: 'ASSET_CHECK_ASSIGNED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
   // 早报、周报
   { code: 'DIGEST_DAILY', category: 'SYSTEM', name: '早报（工作日 8:30）', source: 'DIGEST', event_type: null, params: {}, receivers: [], must_reach: false },
   { code: 'DIGEST_WEEKLY', category: 'SYSTEM', name: '卡点周报（周一 9:00，部门负责人）', source: 'DIGEST', event_type: null, params: {}, receivers: [{ role: 'DEPT_HEAD' }], must_reach: false },
@@ -379,6 +396,51 @@ export function renderNotification(eventType: string, payload: Record<string, an
       return { title: '维修中时间过长', content: `${p.ticket_no ?? ''} 已维修 ${p.days ?? ''} 天`, link_path: p.repair_id ? `#/repair/${p.repair_id}` : '#/messages', biz_no: p.ticket_no };
     case 'RETURN_PENDING_TOO_LONG':
       return { title: '退货单待处理', content: `${p.rma_no ?? ''} ${p.customer_name ?? ''} 已 ${p.days ?? ''} 天未处理`, link_path: p.sn ? `#/d/${encodeURIComponent(p.sn)}` : '#/messages', biz_no: p.rma_no };
+    // ---------------- 仓储（S5） ----------------
+    case 'CONFIRM_ARRIVED':
+      return { title: `待你确认：${p.biz_label ?? ''}${step}`, content: `${p.title ?? p.biz_no ?? ''}${p.on_behalf_of ? '（代理）' : ''}`, link_path: p.confirm_task_id ? `#/confirm/${p.confirm_task_id}` : '#/messages', biz_no: p.biz_no };
+    case 'CONFIRM_WARN':
+      return { title: `确认快到期：${p.biz_label ?? ''}${step}`, content: p.title ?? '', link_path: p.confirm_task_id ? `#/confirm/${p.confirm_task_id}` : '#/messages', biz_no: p.biz_no };
+    case 'CONFIRM_OVERDUE':
+      return { title: `确认已超时：${p.biz_label ?? ''}${step}`, content: `${p.title ?? ''}${p.overdue_work_hours ? `，已超时 ${p.overdue_work_hours} 工作小时` : ''}`, link_path: p.confirm_task_id ? `#/confirm/${p.confirm_task_id}` : '#/messages', biz_no: p.biz_no };
+    case 'CONFIRM_FORWARDED':
+      return { title: `确认超时已转交：${p.biz_label ?? ''}${step}`, content: p.title ?? '', link_path: p.confirm_task_id ? `#/confirm/${p.confirm_task_id}` : '#/messages', biz_no: p.biz_no };
+    case 'CONFIRM_RESULT': {
+      const r = p.result === 'APPROVED' ? '已通过' : p.result === 'RETURNED' ? '被退回' : '未通过';
+      return { title: `${p.biz_label ?? '确认'}${r}`, content: `${p.title ?? ''}${p.comment ? `：${p.comment}` : ''}`, link_path: '#/messages', biz_no: p.biz_no };
+    }
+    case 'CONFIRM_INTERVENED':
+      return { title: `管理员干预了${p.biz_label ?? '确认'}`, content: `${p.title ?? ''}${p.reason ? `：${p.reason}` : ''}`, link_path: '#/messages', biz_no: p.biz_no };
+    case 'CONFIRM_NO_HANDLER':
+      return { title: `${p.biz_label ?? '确认'}找不到处理人`, content: `${p.title ?? ''} ${step}：请在仓储设置中指定处理人`.trim(), link_path: '#/messages', biz_no: p.biz_no };
+    case 'LOW_STOCK':
+      return { title: `低于安全库存：${p.model_name ?? ''}`, content: `可用仓库合计 ${p.on_hand ?? 0}，安全库存 ${p.safety_qty ?? ''}${p.purchase_on_way ? `，采购在途 ${p.purchase_on_way}` : ''}`, link_path: '#/messages' };
+    case 'INSPECTION_OVERDUE':
+      return { title: '到货待检超时', content: `${p.doc_no ?? ''} 还有 ${p.count ?? ''} 项待验收`, link_path: '#/inspection', biz_no: p.doc_no };
+    case 'RESERVATION_OVERDUE':
+      return { title: '预留超过 30 天未出库', content: `${p.contract_no ?? ''} 预留 ${p.quantity ?? ''}`, link_path: link, biz_no: p.contract_no };
+    case 'TRANSFER_TO_RECEIVE':
+      return { title: `调拨待签收${p.reassigned ? '（转交）' : ''}：${p.transfer_no ?? ''}`, content: `${p.from_name ?? ''} → ${p.to_name ?? ''}${p.count ? `，${p.count} 件` : ''}${p.eta ? `，预计 ${p.eta} 到` : ''}`, link_path: p.transfer_id ? `#/transfer/receive/${p.transfer_id}` : '#/messages', biz_no: p.transfer_no };
+    case 'TRANSFER_OVERDUE':
+      return { title: `调拨在途超期：${p.transfer_no ?? ''}`, content: `${p.days != null ? `已发出 ${p.days} 天` : ''}${p.proxy_available ? '，库管负责人可代签' : ''}`, link_path: p.transfer_id ? `#/transfer/receive/${p.transfer_id}` : '#/messages', biz_no: p.transfer_no };
+    case 'TRANSFER_RESULT':
+      return { title: `调拨${p.rejected ? '有拒收' : '已代签'}：${p.transfer_no ?? ''}`, content: p.rejected ? '拒收的物料已退回源仓库' : '超过 7 天未签收，已由库管负责人代签', link_path: '#/messages', biz_no: p.transfer_no };
+    case 'OLD_PART_OVERDUE':
+      return { title: '旧件未交回', content: `${p.issue_no ?? ''}${p.old_part_sn ? ` 旧件 ${p.old_part_sn}` : ''} 已超过 5 个工作日`, link_path: p.issue_id ? `#/issue/${p.issue_id}` : '#/messages', biz_no: p.issue_no };
+    case 'STOCKTAKE_PLAN':
+      return { title: `明天盘点：${p.stocktake_no ?? ''}`, content: `计划日期 ${p.planned_date ?? ''}`, link_path: p.stocktake_id ? `#/stocktake/${p.stocktake_id}` : '#/stocktake', biz_no: p.stocktake_no };
+    case 'STOCKTAKE_NOT_STARTED':
+      return { title: `盘点未开始：${p.stocktake_no ?? ''}`, content: `计划日期 ${p.planned_date ?? ''} 已过`, link_path: p.stocktake_id ? `#/stocktake/${p.stocktake_id}` : '#/stocktake', biz_no: p.stocktake_no };
+    case 'STOCKTAKE_NOT_SUBMITTED':
+      return { title: `盘点未提交：${p.stocktake_no ?? ''}`, content: `还有 ${p.waiting ?? ''} 名盘点人未提交，库管负责人可代提交`, link_path: p.stocktake_id ? `#/stocktake/${p.stocktake_id}` : '#/stocktake', biz_no: p.stocktake_no };
+    case 'STOCKTAKE_RECOUNT':
+      return { title: `盘点退回重盘：${p.stocktake_no ?? ''}`, content: p.reason ?? '复核人要求重新盘点部分库位或物料', link_path: p.stocktake_id ? `#/stocktake/${p.stocktake_id}` : '#/stocktake', biz_no: p.stocktake_no };
+    case 'STOCKTAKE_TO_REVIEW':
+      return { title: `盘点待复核：${p.stocktake_no ?? ''}`, content: `${p.diffs ?? 0} 条差异待处理`, link_path: '#/messages', biz_no: p.stocktake_no };
+    case 'STALE_STOCK':
+      return { title: `呆滞库存 ${p.count ?? ''} 件`, content: `库龄超过 ${p.days ?? 180} 天：${Array.isArray(p.products) ? p.products.join('、') : ''}`, link_path: '#/messages' };
+    case 'ASSET_CHECK_ASSIGNED':
+      return { title: `${p.year ?? ''} 年度设备核对`, content: `你有 ${p.count ?? ''} 台在用设备全年未扫到，请现场核对`, link_path: '#/messages' };
     default:
       return { title: String(p.title ?? eventType), content: String(p.content ?? ''), link_path: link };
   }

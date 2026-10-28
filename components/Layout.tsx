@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { BellRing, CalendarDays, LogOut, Route, Settings, ShieldCheck, Smartphone, UserCog, Workflow } from 'lucide-react';
+import { ArrowLeftRight, ClipboardCheck, ClipboardList, ListChecks, PackageMinus, ScanSearch, Settings2, Trash2, Warehouse } from 'lucide-react';
 import { api } from '../services/api';
 import { useStore } from '../store/useStore';
 import { ProfileModal } from './ProfileModal';
@@ -57,6 +58,20 @@ export const NAV_SECTIONS: NavSection[] = [
       { icon: ArrowUpFromLine, label: '销售出库', id: 'sales-outbounds', perm: 'stock.view' },
       { icon: Monitor, label: '设备台账', id: 'devices', perm: 'device.view' },
       { icon: Truck, label: '库存流水', id: 'movements', perm: 'stock.view' },
+    ],
+  },
+  {
+    title: '仓储作业',
+    items: [
+      { icon: Warehouse, label: '仓库与库位', id: 'warehouses', perm: ['warehouse.manage', 'stock.view'] },
+      { icon: ClipboardCheck, label: '到货验收', id: 'inspections', perm: 'stock.inbound' },
+      { icon: ArrowLeftRight, label: '调拨', id: 'transfers', perm: ['stock.transfer', 'stock.view'] },
+      { icon: PackageMinus, label: '领用', id: 'material-issues', perm: ['stock.issue', 'stock.view'] },
+      { icon: Trash2, label: '报废', id: 'scraps', perm: ['stock.scrap', 'stock.view'] },
+      { icon: ClipboardList, label: '盘点', id: 'stocktakes', perm: ['stock.stocktake.manage', 'stock.view'] },
+      { icon: ListChecks, label: '我的确认', id: 'my-confirms', perm: [] },
+      { icon: ScanSearch, label: '在用设备核对', id: 'asset-checks', perm: 'device.view' },
+      { icon: Settings2, label: '仓储设置', id: 'warehouse-settings', perm: ['warehouse.manage', 'flow.config.manage'] },
     ],
   },
   {

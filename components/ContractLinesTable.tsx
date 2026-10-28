@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { PurchaseContractLine, SalesContractLine, ProductModel, Device, calculateProgress, getProgressColor } from '../types';
+import { PurchaseContractLine, SalesContractLine, ProductModel, calculateProgress, getProgressColor } from '../types';
 import { api } from '../services/api';
 import { Modal } from './Modal';
 import { Plus, Edit, Trash2, Package, Search, ArrowDownToLine, ArrowUpFromLine, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { EnumSelect } from './EnumSelect';
 import { ConfirmDialog } from './ConfirmDialog';
+import { openLabelWindow } from './deviceLabels';
+import { parseSerials, useProducts } from './warehouse/common';
+import { InboundPlaceFields, OutboundDevicePicker, QuantityOutboundFields, useArrivalInspection } from './warehouse/StockExecFields';
 
 interface ContractLinesTableProps {
   contractId: number;
@@ -40,19 +42,28 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
   const [lineSearch, setLineSearch] = useState('');
   const [lineExecFilter, setLineExecFilter] = useState<LineExecutionFilter>('ALL');
 
-  // 执行：采购入库（按明细行）
+  // 执行：采购入库（按明细行）；S5：仓库为主数据，数量物料录入数量
   const [inboundModalOpen, setInboundModalOpen] = useState(false);
   const [activeInboundLine, setActiveInboundLine] = useState<PurchaseContractLine | null>(null);
-  const [inboundWarehouse, setInboundWarehouse] = useState('主仓库-A区');
+  const [inboundWarehouseId, setInboundWarehouseId] = useState<number | null>(null);
+  const [inboundBinId, setInboundBinId] = useState<number | null>(null);
   const [inboundSerialInput, setInboundSerialInput] = useState('');
+  const [inboundQuantity, setInboundQuantity] = useState('');
+  const inspectionOn = useArrivalInspection();
 
   // 执行：销售出库（按明细行）
   const [outboundModalOpen, setOutboundModalOpen] = useState(false);
   const [activeOutboundLine, setActiveOutboundLine] = useState<SalesContractLine | null>(null);
-  const [outboundDevices, setOutboundDevices] = useState<Device[]>([]);
-  const [isLoadingOutboundDevices, setIsLoadingOutboundDevices] = useState(false);
-  const [outboundSearch, setOutboundSearch] = useState('');
   const [selectedSerials, setSelectedSerials] = useState<string[]>([]);
+  const [outboundWarehouseId, setOutboundWarehouseId] = useState<number | null>(null);
+  const [outboundBinId, setOutboundBinId] = useState<number | null>(null);
+  const [outboundQuantity, setOutboundQuantity] = useState('');
+
+  // 物料管理方式（序列号 / 数量）
+  const productList = useProducts();
+  const productOf = (productId: number) => productList.find((p) => p.id === productId);
+  const isQuantityLine = (line: { product_model_id: number }) => productOf(line.product_model_id)?.track_mode === 'QUANTITY';
+  const unitOf = (line: { product_model_id: number }) => (isQuantityLine(line) ? productOf(line.product_model_id)?.unit || '' : '台');
   const isSourceEditFrozen = auditStatus === 'APPROVED' || auditStatus === 'VOID';
   const sourceEditHint = auditStatus === 'APPROVED'
     ? '当前合同已审核通过，请先点击“变更”后再维护合同原始明细。'
@@ -198,8 +209,9 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
   // 采购入库：从合同明细行发起，只补 SN/仓位
   const openInbound = (line: PurchaseContractLine) => {
     setActiveInboundLine(line);
-    setInboundWarehouse('主仓库-A区');
+    setInboundBinId(null);
     setInboundSerialInput('');
+    setInboundQuantity(String(getRemainingQuantity(line)));
     setInboundModalOpen(true);
   };
 
@@ -214,31 +226,66 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
   const handleInboundSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeInboundLine) return;
-
-    const sns = parseSerialInput(inboundSerialInput);
-    if (sns.length === 0) {
-      toast.error('请至少输入一个设备 SN');
+    if (!inboundWarehouseId) {
+      toast.error('请选择入库仓库');
       return;
     }
-    const unique = Array.from(new Set(sns));
-    if (unique.length !== sns.length) {
-      toast.error('SN 列表中存在重复值，请检查');
-      return;
-    }
-
     const remaining = getRemainingQuantity(activeInboundLine);
-    if (unique.length > remaining) {
-      toast.error(`入库数量超过剩余数量（剩余 ${remaining} 台）`);
-      return;
+    const byQuantity = isQuantityLine(activeInboundLine);
+    const place = { warehouse_id: inboundWarehouseId, ...(inboundBinId ? { bin_id: inboundBinId } : {}) };
+
+    let unique: string[] = [];
+    let qty = 0;
+    if (byQuantity) {
+      qty = Number(inboundQuantity);
+      if (!(qty > 0)) {
+        toast.error('请填写入库数量');
+        return;
+      }
+      if (qty > remaining) {
+        toast.error(`入库数量超过剩余数量（剩余 ${remaining}）`);
+        return;
+      }
+    } else {
+      const sns = parseSerialInput(inboundSerialInput);
+      if (sns.length === 0) {
+        toast.error('请至少输入一个设备 SN');
+        return;
+      }
+      unique = Array.from(new Set(sns));
+      if (unique.length !== sns.length) {
+        toast.error('SN 列表中存在重复值，请检查');
+        return;
+      }
+      if (unique.length > remaining) {
+        toast.error(`入库数量超过剩余数量（剩余 ${remaining} 台）`);
+        return;
+      }
     }
 
     try {
-      await api.purchaseContractInbound(contractId, {
+      const res = await api.purchaseContractInbound(contractId, {
         contract_line_id: activeInboundLine.id,
-        warehouse: inboundWarehouse || '主仓库-A区',
-        serial_numbers: unique,
+        ...place,
+        ...(byQuantity ? { quantity: qty } : { serial_numbers: unique }),
       });
-      toast.success(`入库成功：${unique.length} 台`);
+      const text = byQuantity ? `入库成功：${qty}${unitOf(activeInboundLine)}` : `入库成功：${unique.length} 台`;
+      const description = res?.inspection ? '已进入待检区，验收后才能出库' : undefined;
+      if (byQuantity) toast.success(text, { description });
+      else {
+        toast.success(text, {
+          description,
+          duration: 10000,
+          action: {
+            label: '打印本批标签',
+            onClick: () => {
+              api.printDeviceLabels({ serial_numbers: unique })
+                .then((r) => openLabelWindow(r.html))
+                .catch((e: any) => toast.error(e?.message || '生成标签失败'));
+            },
+          },
+        });
+      }
       setInboundModalOpen(false);
       setActiveInboundLine(null);
       onRefresh();
@@ -250,47 +297,53 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
   // 销售出库：从合同明细行发起，只选择 SN（按型号自动过滤）
   const openOutbound = (line: SalesContractLine) => {
     setActiveOutboundLine(line);
-    setOutboundSearch('');
     setSelectedSerials([]);
+    setOutboundWarehouseId(null);
+    setOutboundBinId(null);
+    setOutboundQuantity(String(getRemainingQuantity(line)));
     setOutboundModalOpen(true);
-    setIsLoadingOutboundDevices(true);
-    api.getDevices({ status: 'STOCK', limit: 1000, product_model_id: line.product_model_id })
-      .then(res => setOutboundDevices(res.data))
-      .catch(() => toast.error('加载可出库设备失败'))
-      .finally(() => setIsLoadingOutboundDevices(false));
-  };
-
-  const filteredOutboundDevices = useMemo(() => {
-    if (!outboundModalOpen) return [];
-    const q = outboundSearch.trim().toLowerCase();
-    return outboundDevices.filter(d => {
-      if (!q) return true;
-      return d.serial_number.toLowerCase().includes(q) ||
-        (d.model_name || '').toLowerCase().includes(q) ||
-        (d.model_code || '').toLowerCase().includes(q);
-    });
-  }, [outboundDevices, outboundSearch, outboundModalOpen]);
-
-  const toggleSelectedSn = (sn: string) => {
-    setSelectedSerials(prev => prev.includes(sn) ? prev.filter(x => x !== sn) : [...prev, sn]);
-  };
-
-  const autoSelectRemaining = () => {
-    if (!activeOutboundLine) return;
-    const remaining = getRemainingQuantity(activeOutboundLine);
-    const candidates = filteredOutboundDevices.slice(0, remaining).map(d => d.serial_number);
-    setSelectedSerials(candidates);
   };
 
   const handleOutboundSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeOutboundLine) return;
+    const remaining = getRemainingQuantity(activeOutboundLine);
+
+    if (isQuantityLine(activeOutboundLine)) {
+      const qty = Number(outboundQuantity);
+      if (!outboundWarehouseId) {
+        toast.error('请选择出库仓库');
+        return;
+      }
+      if (!(qty > 0)) {
+        toast.error('请填写出库数量');
+        return;
+      }
+      if (qty > remaining) {
+        toast.error(`出库数量超过剩余数量（剩余 ${remaining}）`);
+        return;
+      }
+      try {
+        await api.salesContractOutbound(contractId, {
+          contract_line_id: activeOutboundLine.id,
+          quantity: qty,
+          warehouse_id: outboundWarehouseId,
+          ...(outboundBinId ? { bin_id: outboundBinId } : {}),
+        });
+        toast.success(`出库成功：${qty}${unitOf(activeOutboundLine)}`);
+        setOutboundModalOpen(false);
+        setActiveOutboundLine(null);
+        onRefresh();
+      } catch (err: any) {
+        toast.error(err?.message || '出库失败');
+      }
+      return;
+    }
+
     if (selectedSerials.length === 0) {
       toast.error('请至少选择一个要出库的设备');
       return;
     }
-
-    const remaining = getRemainingQuantity(activeOutboundLine);
     if (selectedSerials.length > remaining) {
       toast.error(`出库数量超过剩余数量（剩余 ${remaining} 台）`);
       return;
@@ -604,36 +657,48 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
           <>
             <form id="inboundLineForm" onSubmit={handleInboundSubmit} className="space-y-4">
               <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
-                <div>产品：<span className="font-medium">{activeInboundLine.product_name}</span></div>
+                <div>产品：<span className="font-medium">{activeInboundLine.product_name}</span>{isQuantityLine(activeInboundLine) && <span className="ew-pill ew-pill-neutral ml-2">按数量管理</span>}</div>
                 <div>
-                  计划 {activeInboundLine.quantity} 台 · 已入库 {(activeInboundLine.delivered_quantity || 0)} 台 · 剩余 {getRemainingQuantity(activeInboundLine)} 台
+                  计划 {activeInboundLine.quantity}{unitOf(activeInboundLine)} · 已入库 {(activeInboundLine.delivered_quantity || 0)}{unitOf(activeInboundLine)} · 剩余 {getRemainingQuantity(activeInboundLine)}{unitOf(activeInboundLine)}
                 </div>
               </div>
 
-              <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">入库仓库/位置</label>
-                <EnumSelect
-                  typeCode="WAREHOUSE"
-                  value={inboundWarehouse}
-                  onChange={setInboundWarehouse}
-                  required
-                  className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)]"
-                />
-              </div>
+              <InboundPlaceFields
+                warehouseId={inboundWarehouseId}
+                binId={inboundBinId}
+                onWarehouseChange={setInboundWarehouseId}
+                onBinChange={setInboundBinId}
+                inspectionOn={inspectionOn}
+              />
 
-              <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">设备 SN 列表</label>
-                <textarea
-                  rows={6}
-                  value={inboundSerialInput}
-                  onChange={(e) => setInboundSerialInput(e.target.value)}
-                  className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)] resize-y"
-                  placeholder="一行一个 SN，或用空格/逗号分隔。示例：&#10;SN-001&#10;SN-002&#10;SN-003"
-                />
-                <p className="mt-1 text-xs text-[var(--ew-text-muted)]">
-                  本次入库数量 = SN 数量；系统会校验不超过明细剩余数量。
-                </p>
-              </div>
+              {isQuantityLine(activeInboundLine) ? (
+                <label className="ew-field">
+                  <span>入库数量{unitOf(activeInboundLine) ? `（${unitOf(activeInboundLine)}）` : ''} <span className="text-[var(--ew-error)]">*</span></span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    max={getRemainingQuantity(activeInboundLine)}
+                    value={inboundQuantity}
+                    onChange={(e) => setInboundQuantity(e.target.value)}
+                    className="ew-input"
+                  />
+                </label>
+              ) : (
+                <div>
+                  <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">设备 SN 列表</label>
+                  <textarea
+                    rows={6}
+                    value={inboundSerialInput}
+                    onChange={(e) => setInboundSerialInput(e.target.value)}
+                    className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)] resize-y"
+                    placeholder="一行一个 SN，或用空格/逗号分隔。示例：&#10;SN-001&#10;SN-002&#10;SN-003"
+                  />
+                  <p className="mt-1 text-xs text-[var(--ew-text-muted)]">
+                    本次入库 {parseSerials(inboundSerialInput).length} 台；系统会校验不超过明细剩余数量。
+                  </p>
+                </div>
+              )}
             </form>
             <div className="mt-6 flex justify-end gap-3">
               <button
@@ -665,80 +730,33 @@ export const ContractLinesTable: React.FC<ContractLinesTableProps> = ({
           <>
             <form id="outboundLineForm" onSubmit={handleOutboundSubmit} className="space-y-4">
               <div className="p-3 bg-[var(--ew-surface-low)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-secondary)] space-y-1">
-                <div>产品：<span className="font-medium">{activeOutboundLine.product_name}</span></div>
+                <div>产品：<span className="font-medium">{activeOutboundLine.product_name}</span>{isQuantityLine(activeOutboundLine) && <span className="ew-pill ew-pill-neutral ml-2">按数量管理</span>}</div>
                 <div>
-                  计划 {activeOutboundLine.quantity} 台 · 已出库 {(activeOutboundLine.shipped_quantity || 0)} 台 · 剩余 {getRemainingQuantity(activeOutboundLine)} 台
+                  计划 {activeOutboundLine.quantity}{unitOf(activeOutboundLine)} · 已出库 {(activeOutboundLine.shipped_quantity || 0)}{unitOf(activeOutboundLine)} · 剩余 {getRemainingQuantity(activeOutboundLine)}{unitOf(activeOutboundLine)}
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">搜索 SN / 型号</label>
-                  <div className="relative">
-                    <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]" />
-                    <input
-                      type="text"
-                      value={outboundSearch}
-                      onChange={e => setOutboundSearch(e.target.value)}
-                      className="w-full ew-input pl-8"
-                      placeholder="输入 SN 或型号关键字"
-                    />
-                  </div>
-                </div>
-                <div className="flex items-end gap-2">
-                  <button
-                    type="button"
-                    onClick={autoSelectRemaining}
-                    className="px-3 py-2 bg-[var(--ew-surface-container)] text-[var(--ew-text-secondary)] rounded-lg text-sm hover:bg-[var(--ew-surface-low)] flex items-center gap-2"
-                  >
-                    <Wand2 size={14} />
-                    自动选择剩余数量
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSerials([])}
-                    className="px-3 py-2 bg-[var(--ew-surface-container)] text-[var(--ew-text-secondary)] rounded-lg text-sm hover:bg-[var(--ew-surface-low)]"
-                  >
-                    清空
-                  </button>
-                </div>
-              </div>
-
-              <div className="border border-[var(--ew-outline-soft)] rounded-lg max-h-64 overflow-y-auto bg-[var(--ew-surface-low)]">
-                {isLoadingOutboundDevices ? (
-                  <div className="py-6 text-center text-[var(--ew-text-muted)] text-sm">加载可出库设备中...</div>
-                ) : filteredOutboundDevices.length === 0 ? (
-                  <div className="py-6 text-center text-[var(--ew-text-muted)] text-sm">当前条件下没有可出库的设备。</div>
-                ) : (
-                  <table className="w-full text-xs">
-                    <thead className="bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] border-b border-[var(--ew-outline-soft)]">
-                      <tr>
-                        <th className="px-3 py-2 w-10"></th>
-                        <th className="px-3 py-2 text-left">SN</th>
-                        <th className="px-3 py-2 text-left">仓库/位置</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[color-mix(in_srgb,var(--ew-surface-highest)_65%,transparent)]">
-                      {filteredOutboundDevices.map(d => (
-                        <tr key={d.serial_number} className="hover:bg-[var(--ew-surface-low)]">
-                          <td className="px-3 py-1.5 text-center">
-                            <input
-                              type="checkbox"
-                              checked={selectedSerials.includes(d.serial_number)}
-                              onChange={() => toggleSelectedSn(d.serial_number)}
-                            />
-                          </td>
-                          <td className="px-3 py-1.5 font-mono text-[var(--ew-text-secondary)]">{d.serial_number}</td>
-                          <td className="px-3 py-1.5 text-[var(--ew-text-muted)]">{d.location || '未指定'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-              <div className="flex justify-between items-center text-xs text-[var(--ew-text-muted)]">
-                <span>已选择 {selectedSerials.length} 台设备</span>
-              </div>
+              {isQuantityLine(activeOutboundLine) ? (
+                <QuantityOutboundFields
+                  productId={activeOutboundLine.product_model_id}
+                  unit={productOf(activeOutboundLine.product_model_id)?.unit}
+                  remaining={getRemainingQuantity(activeOutboundLine)}
+                  warehouseId={outboundWarehouseId}
+                  binId={outboundBinId}
+                  quantity={outboundQuantity}
+                  onWarehouseChange={setOutboundWarehouseId}
+                  onBinChange={setOutboundBinId}
+                  onQuantityChange={setOutboundQuantity}
+                />
+              ) : (
+                <OutboundDevicePicker
+                  productId={activeOutboundLine.product_model_id}
+                  contractId={contractId}
+                  remaining={getRemainingQuantity(activeOutboundLine)}
+                  selected={selectedSerials}
+                  onChange={setSelectedSerials}
+                />
+              )}
             </form>
             <div className="mt-6 flex justify-end gap-3">
               <button

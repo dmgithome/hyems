@@ -6,6 +6,8 @@ import { Wrench, FileCheck, HardDrive, Code, UserX, HelpCircle, DollarSign, Pack
 import { DetailCustomFields } from './DetailCustomFields';
 import { AttachmentPanel } from './AttachmentPanel';
 import { toast } from 'sonner';
+import { OLD_PART_DISPOSAL_LABELS, ISSUE_STATUS_LABELS } from '../shared/domain/inventory';
+import type { MaterialIssue } from '../types';
 
 // 问题分类选项
 const PROBLEM_CATEGORIES: { value: RepairCategory; label: string; icon: React.ElementType }[] = [
@@ -56,6 +58,61 @@ const ExtendedInfoSection: React.FC<ExtendedInfoSectionProps> = ({ entityType, r
         record={record}
         location="DETAIL_EXTENDED"
       />
+    </div>
+  );
+};
+
+// 领用配件（S5 需求 7）：本工单的维修领用与旧件交回情况；领用在「领用」页面或手机端维修工单内操作
+const IssuedPartsSection: React.FC<{ ticketId: number }> = ({ ticketId }) => {
+  const [issues, setIssues] = useState<MaterialIssue[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.getMaterialIssues({ repair_ticket_id: ticketId })
+      .then((list) => { if (!cancelled) setIssues(list); })
+      .catch(() => { if (!cancelled) setIssues(null); }); // 无领用查看权限时不显示
+    return () => { cancelled = true; };
+  }, [ticketId]);
+
+  if (issues === null) return null;
+  const lines = issues.flatMap((i) => i.lines.map((l) => ({ ...l, issue_no: i.issue_no, issue_status: i.status })));
+
+  return (
+    <div className="ew-card space-y-2" style={{ background: 'var(--ew-surface-low)' }}>
+      <div className="flex items-center justify-between">
+        <h4 className="text-sm font-bold" style={{ color: 'var(--ew-text-primary)' }}><Package size={14} className="inline mr-1" />领用配件</h4>
+        <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>在「领用」页面或手机端维修领用</span>
+      </div>
+      {lines.length === 0 ? (
+        <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>本工单还没有领用记录</div>
+      ) : (
+        <table className="ew-table w-full text-xs">
+          <thead>
+            <tr>
+              <th className="text-left">领用单</th>
+              <th className="text-left">物料</th>
+              <th className="text-left">序列号 / 数量</th>
+              <th className="text-right">已退</th>
+              <th className="text-left">旧件</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l) => (
+              <tr key={l.id}>
+                <td className="font-mono">{l.issue_no}{l.issue_status === 'REVERSED' ? `（${ISSUE_STATUS_LABELS.REVERSED}）` : ''}</td>
+                <td>{l.model_name}</td>
+                <td className="font-mono">{l.serial_number || `× ${l.quantity}`}</td>
+                <td className="text-right">{l.returned_quantity || 0}</td>
+                <td>
+                  {l.old_part_disposal === 'NONE'
+                    ? '无旧件'
+                    : `${l.old_part_sn ? `${l.old_part_sn} · ` : ''}${OLD_PART_DISPOSAL_LABELS[l.old_part_disposal]} · ${l.old_part_received_at ? '已交回' : '待交回'}`}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 };
@@ -276,6 +333,8 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         />
 
         <AttachmentPanel entityType="REPAIR" entityId={activeTicket.id} title="维修照片与单据" kinds={['SITE_PHOTO', 'SITE_SIGNATURE', 'OTHER']} defaultKind="SITE_PHOTO" />
+
+        <IssuedPartsSection ticketId={activeTicket.id} />
 
         {/* 维修详情表单 */}
         <div className="space-y-4">

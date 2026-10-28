@@ -154,6 +154,10 @@ describe('款项、附件、冲销红冲、出入库冲红（S3）', () => {
     customerId = (await admin.ok<{ id: number }>('/companies', { method: 'POST', body: { name: '客户-S3', type_code: 'CUSTOMER' } })).id;
     terminalId = (await admin.ok<{ id: number }>(`/companies/${customerId}/terminal-customers`, { method: 'POST', body: { name: '终端医院-S3' } })).id;
     productId = (await admin.ok<{ id: number }>('/products', { method: 'POST', body: { model_code: `S3-${randomUUID().slice(0, 6)}`, model_name: 'S3 测试型号', bom: [], standard_price: 500 } })).id;
+    // S5 起仓库为主数据：按名称入库的仓库需先建好
+    for (const name of ['冲红仓', '出库仓']) {
+      await admin.ok('/warehouses', { method: 'POST', body: { code: `WH-${name}`, name, type: 'HQ' } });
+    }
 
     await createUser('O', ['CONTRACT_OWNER']);
     await createUser('O2', ['CONTRACT_OWNER']);
@@ -463,6 +467,7 @@ describe('款项、附件、冲销红冲、出入库冲红（S3）', () => {
     await fc.assert(
       fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.array(fc.boolean(), { minLength: 4, maxLength: 4 }), async (qty, picks) => {
         const warehouse = `守恒仓-${randomUUID().slice(0, 4)}`;
+        await admin.ok('/warehouses', { method: 'POST', body: { code: `WH-${warehouse}`, name: warehouse, type: 'HQ' } });
         const c = await newPurchase(U.O.client, qty, 100);
         await submit(U.O.client, 'purchase', c.id);
         const serials = Array.from({ length: qty }, sn);

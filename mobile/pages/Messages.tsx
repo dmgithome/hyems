@@ -7,7 +7,7 @@ const CATS = [
   { code: '', label: '全部' },
   { code: 'FLOW', label: '审批与流程' },
   { code: 'MONEY', label: '款项' },
-  { code: 'DEVICE', label: '设备与售后' },
+  { code: 'DEVICE', label: '设备、仓储与售后' },
   { code: 'SYSTEM', label: '系统' },
 ];
 

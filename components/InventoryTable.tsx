@@ -1,8 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
+import { ChevronDown, ChevronRight, ListTree, RefreshCw, Search } from 'lucide-react';
 import { api } from '../services/api';
-import { Company, InventorySummary, TerminalCustomer } from '../types';
-import { Download, PackagePlus } from 'lucide-react';
+import { Company, StockSerialRow, StockSummary, StockSummaryProduct, TerminalCustomer } from '../types';
 import { useStore } from '../store/useStore';
+import { Modal } from './Modal';
+import { TRACK_MODE_LABELS, WAREHOUSE_TYPE_LABELS } from '../shared/domain/inventory';
+import { EmptyRow, Pill, WarehouseSelect, errMsg, fmtAmount, fmtDate, fmtQty, useProducts, useWarehouses } from './warehouse/common';
+
+// --------------------------------------------
+// 库存总览（S5 需求 3）：按产品、仓库显示在库、已预留、可用、待检、不合格、维修区、调拨在途、采购在途；
+// 序列号物料可展开到每台设备；金额按金额权限显示。
+// --------------------------------------------
 
 type CustomerTerminalInventoryRow = {
   company_id: number;
@@ -14,20 +23,101 @@ type CustomerTerminalInventoryRow = {
   quantity: number;
 };
 
-const renderStockStatus = (quantity: number) => {
-  if (quantity === 0) {
-    return <span className="ew-pill ew-pill-neutral">缺货</span>;
-  }
-  if (quantity < 20) {
-    return <span className="ew-pill ew-pill-warning">低库存</span>;
-  }
-  return <span className="ew-pill ew-pill-success">充足</span>;
+const NumCell: React.FC<{ value: number | null | undefined; strong?: boolean; tone?: string }> = ({ value, strong, tone }) => (
+  <td className="px-3 py-2.5 text-right font-mono" style={{ color: tone ?? (value ? 'var(--ew-text-secondary)' : 'var(--ew-text-muted)'), fontWeight: strong ? 700 : 400 }}>
+    {value ? fmtQty(value) : value === 0 ? '0' : '—'}
+  </td>
+);
+
+/** 序列号明细：每台设备的仓库、库位、入库日期、库龄、预留合同 */
+const SerialDetailModal: React.FC<{ product: StockSummaryProduct | null; warehouseId: number | null; onClose: () => void }> = ({ product, warehouseId, onClose }) => {
+  const [rows, setRows] = useState<StockSerialRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [filter, setFilter] = useState('');
+  useEffect(() => {
+    setRows([]);
+    setFilter('');
+    if (!product) return;
+    setLoading(true);
+    api.getStockSerials({ product_id: product.product_id, warehouse_id: warehouseId })
+      .then(setRows)
+      .catch((e) => toast.error(errMsg(e, '加载序列号明细失败')))
+      .finally(() => setLoading(false));
+  }, [product, warehouseId]);
+  const shown = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((r) => [r.serial_number, r.warehouse_name, r.bin_code, r.reserved_contract_no].some((v) => String(v || '').toLowerCase().includes(q)));
+  }, [rows, filter]);
+  return (
+    <Modal isOpen={product != null} onClose={onClose} title={product ? `序列号明细 · ${product.model_name}` : '序列号明细'} wide>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative w-72">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--ew-text-muted)' }} />
+            <input className="ew-input pl-9" placeholder="序列号 / 仓库 / 库位 / 合同号" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          </div>
+          <span className="text-sm" style={{ color: 'var(--ew-text-muted)' }}>共 {rows.length} 台在库{shown.length !== rows.length ? `，筛选出 ${shown.length} 台` : ''}</span>
+        </div>
+        <div className="max-h-[60vh] overflow-y-auto">
+          <table className="ew-table w-full text-sm text-left">
+            <thead>
+              <tr>
+                <th>序列号</th>
+                <th>仓库</th>
+                <th>库位</th>
+                <th>入库日期</th>
+                <th className="text-right">库龄（天）</th>
+                <th>预留合同</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading || shown.length === 0 ? (
+                <EmptyRow colSpan={6} loading={loading} text="没有在库设备" />
+              ) : (
+                shown.map((r) => (
+                  <tr key={r.id}>
+                    <td className="px-3 py-2 font-mono">{r.serial_number}</td>
+                    <td className="px-3 py-2">
+                      {r.warehouse_name ?? '—'}
+                      {r.warehouse_type && r.warehouse_type !== 'HQ' && r.warehouse_type !== 'SITE_SPARE' && r.warehouse_name !== WAREHOUSE_TYPE_LABELS[r.warehouse_type] && (
+                        <span className="ml-1"><Pill tone="warning">{WAREHOUSE_TYPE_LABELS[r.warehouse_type]}</Pill></span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">{r.bin_code || '—'}</td>
+                    <td className="px-3 py-2">{fmtDate(r.inbound_at)}</td>
+                    <td className="px-3 py-2 text-right font-mono" style={{ color: (r.age_days ?? 0) > 180 ? 'var(--ew-error)' : 'var(--ew-text-secondary)' }}>
+                      {r.age_days ?? '—'}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-xs">{r.reserved_contract_no || '—'}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>库龄超过 180 天标红（呆滞库存）。</div>
+      </div>
+    </Modal>
+  );
 };
 
 export const InventoryTable: React.FC = () => {
-  const [data, setData] = useState<InventorySummary[]>([]);
+  const [summary, setSummary] = useState<StockSummary>({ products: [], amount_visible: false });
   const [isLoading, setIsLoading] = useState(true);
   const inventoryRefreshVersion = useStore((state) => state.refreshVersions.inventory);
+  const warehouseRefreshVersion = useStore((state) => state.refreshVersions.warehouse);
+  const { warehouses } = useWarehouses(false);
+  const allProducts = useProducts();
+
+  const [q, setQ] = useState('');
+  const [appliedQ, setAppliedQ] = useState('');
+  const [warehouseId, setWarehouseId] = useState<number | null>(null);
+  const [onlyBelow, setOnlyBelow] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+  const [serialProduct, setSerialProduct] = useState<StockSummaryProduct | null>(null);
+  const [serialWarehouseId, setSerialWarehouseId] = useState<number | null>(null);
 
   const [companies, setCompanies] = useState<Company[]>([]);
   const [terminalCustomers, setTerminalCustomers] = useState<TerminalCustomer[]>([]);
@@ -36,21 +126,19 @@ export const InventoryTable: React.FC = () => {
   const [ctInventory, setCtInventory] = useState<CustomerTerminalInventoryRow[]>([]);
   const [ctLoading, setCtLoading] = useState(false);
 
-  const loadData = () => {
-    setIsLoading(true);
-    api.getInventory().then((res) => {
-      setData(res);
-      setIsLoading(false);
-    });
-  };
-
   useEffect(() => {
-    loadData();
-  }, [inventoryRefreshVersion]);
+    let cancelled = false;
+    setIsLoading(true);
+    api.getStockSummary({ q: appliedQ || undefined, warehouse_id: warehouseId })
+      .then((res) => { if (!cancelled) setSummary(res); })
+      .catch((e) => { if (!cancelled) toast.error(errMsg(e, '加载库存失败')); })
+      .finally(() => { if (!cancelled) setIsLoading(false); });
+    return () => { cancelled = true; };
+  }, [appliedQ, warehouseId, reloadKey, inventoryRefreshVersion, warehouseRefreshVersion]);
 
   useEffect(() => {
     api.getCompanies().then(list => {
-      setCompanies(list.filter(c => c.type_code === 'CUSTOMER'));
+      setCompanies(list.filter((c: Company) => c.type_code === 'CUSTOMER'));
     }).catch(() => {});
   }, []);
 
@@ -79,70 +167,190 @@ export const InventoryTable: React.FC = () => {
 
   const ctTotalQty = useMemo(() => ctInventory.reduce((sum, row) => sum + (Number(row.quantity) || 0), 0), [ctInventory]);
 
+  // 库存汇总只返回有库存或采购在途的物料；设了安全库存但库存为 0 的物料在这里补一行，避免“缺货”反而看不到
+  const allRows = useMemo(() => {
+    if (warehouseId) return summary.products;
+    const have = new Set(summary.products.map((p) => p.product_id));
+    const keyword = appliedQ.toLowerCase();
+    const missing: StockSummaryProduct[] = allProducts
+      .filter((p) => !have.has(p.id) && Number(p.safety_qty || 0) > 0)
+      .filter((p) => !keyword || String(p.model_name || '').toLowerCase().includes(keyword) || String(p.model_code || '').toLowerCase().includes(keyword))
+      .map((p) => ({
+        product_id: p.id, model_name: p.model_name, model_code: p.model_code, track_mode: p.track_mode || 'SERIAL', unit: p.unit ?? null,
+        on_hand: 0, reserved: 0, available: 0, inspecting: 0, nonconforming: 0, in_repair: 0, in_transit: 0, purchase_on_way: 0,
+        safety_qty: p.safety_qty ?? null, max_qty: p.max_qty ?? null, below_safety: true, above_max: false,
+        amount: summary.amount_visible ? 0 : null, warehouses: [],
+      }));
+    return [...missing, ...summary.products];
+  }, [summary, allProducts, warehouseId, appliedQ]);
+  const rows = useMemo(() => (onlyBelow ? allRows.filter((p) => p.below_safety) : allRows), [allRows, onlyBelow]);
+  const totals = useMemo(() => ({
+    below: allRows.filter((p) => p.below_safety).length,
+    inspecting: summary.products.reduce((s, p) => s + p.inspecting, 0),
+    inTransit: summary.products.reduce((s, p) => s + p.in_transit, 0),
+    amount: summary.products.reduce((s, p) => s + Number(p.amount || 0), 0),
+  }), [summary, allRows]);
+  const showAmount = summary.amount_visible;
+  const colCount = showAmount ? 13 : 12;
+
+  const toggle = (id: number) => setExpanded((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+
+  const openSerials = (p: StockSummaryProduct, wId: number | null) => {
+    setSerialWarehouseId(wId);
+    setSerialProduct(p);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="ew-kicker">inventory overview</div>
-          <h1 className="ew-page-title">实时库存</h1>
-          <p className="ew-page-subtitle">各仓库、客户现场与型号维度的实时在库数量与货值统计。</p>
+          <h1 className="ew-page-title">库存总览</h1>
+          <p className="ew-page-subtitle">在库、可用只计总仓与现场备件仓；可用 = 在库 − 已预留。待检、不合格、维修区、调拨在途单独列出，不能出库或预留。</p>
         </div>
-        <button type="button" className="ew-btn-outline">
-          <Download size={16} />
-          导出表格
-        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <div className="ew-stat-card"><div className="ew-stat-label">物料</div><div className="ew-stat-value">{allRows.length}</div></div>
+        <div className="ew-stat-card"><div className="ew-stat-label">低于安全库存</div><div className="ew-stat-value" style={{ color: totals.below ? 'var(--ew-error)' : undefined }}>{totals.below}</div></div>
+        <div className="ew-stat-card"><div className="ew-stat-label">待检</div><div className="ew-stat-value">{fmtQty(totals.inspecting)}</div></div>
+        <div className="ew-stat-card"><div className="ew-stat-label">调拨在途</div><div className="ew-stat-value">{fmtQty(totals.inTransit)}</div></div>
+        <div className="ew-stat-card"><div className="ew-stat-label">库存金额</div><div className="ew-stat-value">{showAmount ? fmtAmount(totals.amount) : '—'}</div></div>
       </div>
 
       <div className="ew-card p-0 overflow-hidden">
+        <div className="flex flex-wrap items-center gap-3 border-b p-4" style={{ borderColor: 'var(--ew-outline-soft)' }}>
+          <form
+            className="relative w-72"
+            onSubmit={(e) => { e.preventDefault(); setAppliedQ(q.trim()); }}
+          >
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--ew-text-muted)' }} />
+            <input className="ew-input pl-9" placeholder="型号名称 / 编码，回车查询" value={q} onChange={(e) => setQ(e.target.value)} onBlur={() => setAppliedQ(q.trim())} />
+          </form>
+          <div className="w-64">
+            <WarehouseSelect value={warehouseId} onChange={setWarehouseId} scope="all" warehouses={warehouses} placeholder="全部仓库" />
+          </div>
+          <label className="flex items-center gap-1.5 text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
+            <input type="checkbox" checked={onlyBelow} onChange={(e) => setOnlyBelow(e.target.checked)} />
+            只看低于安全库存
+          </label>
+          <button type="button" className="ew-btn-outline ew-btn-sm ml-auto" onClick={() => { setAppliedQ(q.trim()); setReloadKey((k) => k + 1); }} title="刷新">
+            <RefreshCw size={14} />刷新
+          </button>
+        </div>
         <div className="overflow-x-auto">
           <table className="ew-table w-full text-sm text-left">
             <thead>
               <tr>
-                <th>产品名称</th>
-                <th>型号编码 (SKU)</th>
-                <th>仓库</th>
-                <th className="text-right">在库数量</th>
-                <th className="text-right">预估货值</th>
-                <th className="text-center">状态</th>
+                <th className="w-8" />
+                <th className="whitespace-nowrap px-3">物料</th>
+                <th className="whitespace-nowrap px-3 text-right" title="总仓 + 现场备件仓">在库</th>
+                <th className="whitespace-nowrap px-3 text-right">已预留</th>
+                <th className="whitespace-nowrap px-3 text-right">可用</th>
+                <th className="whitespace-nowrap px-3 text-right">待检</th>
+                <th className="whitespace-nowrap px-3 text-right">不合格</th>
+                <th className="whitespace-nowrap px-3 text-right">维修区</th>
+                <th className="whitespace-nowrap px-3 text-right">调拨在途</th>
+                <th className="whitespace-nowrap px-3 text-right" title="已审核采购合同未入库数量">采购在途</th>
+                <th className="whitespace-nowrap px-3 text-right">安全 / 最高</th>
+                {showAmount && <th className="whitespace-nowrap px-3 text-right">金额</th>}
+                <th className="whitespace-nowrap px-3">操作</th>
               </tr>
             </thead>
             <tbody>
-              {isLoading ? (
-                <tr>
-                  <td colSpan={6} className="px-6 py-10 text-center" style={{ color: 'var(--ew-text-muted)' }}>加载库存数据中...</td>
-                </tr>
-              ) : data.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-6 py-10 text-center" style={{ color: 'var(--ew-text-muted)' }}>暂无库存数据。请先在“产品型号”中定义产品并进行入库。</td>
-                </tr>
+              {isLoading || rows.length === 0 ? (
+                <EmptyRow colSpan={colCount} loading={isLoading} text={onlyBelow ? '没有低于安全库存的物料' : '暂无库存。入库后在这里按仓库汇总。'} />
               ) : (
-                data.map((item, idx) => (
-                  <tr key={idx}>
-                    <td className="px-6 py-4">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 items-center justify-center rounded-[1rem]" style={{ background: 'var(--ew-surface-low)', color: 'var(--ew-text-secondary)' }}>
-                          <PackagePlus size={16} />
-                        </div>
-                        <span className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>{item.model_name}</span>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 font-mono text-xs" style={{ color: 'var(--ew-text-muted)' }}>{item.model_code || '-'}</td>
-                    <td className="px-6 py-4"><span className="ew-pill ew-pill-neutral">{item.warehouse}</span></td>
-                    <td className="px-6 py-4 text-right font-mono font-bold" style={{ color: 'var(--ew-text-secondary)' }}>{item.quantity}</td>
-                    <td className="px-6 py-4 text-right">
-                      {item.total_value ? (
-                        <span className="ew-pill ew-pill-success">¥ {item.total_value.toLocaleString()}</span>
-                      ) : (
-                        <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>-</span>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 text-center">{renderStockStatus(item.quantity)}</td>
-                  </tr>
-                ))
+                rows.map((p) => {
+                  const open = expanded.has(p.product_id);
+                  return (
+                    <React.Fragment key={p.product_id}>
+                      <tr style={p.below_safety ? { background: 'color-mix(in srgb, var(--ew-error) 7%, transparent)' } : undefined}>
+                        <td className="px-2 py-2.5">
+                          {p.warehouses.length > 0 && (
+                            <button type="button" className="ew-btn-icon-sm" onClick={() => toggle(p.product_id)} aria-label="按仓库展开">
+                              {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                            </button>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>{p.model_name}</div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+                            {p.model_code && <span className="font-mono">{p.model_code}</span>}
+                            <span>{TRACK_MODE_LABELS[p.track_mode] ?? p.track_mode}管理{p.unit ? ` · ${p.unit}` : ''}</span>
+                            {p.below_safety && <Pill tone="danger">低于安全库存</Pill>}
+                            {p.above_max && <Pill tone="warning">超过最高库存</Pill>}
+                          </div>
+                        </td>
+                        <NumCell value={p.on_hand} strong />
+                        <NumCell value={p.reserved} />
+                        <NumCell value={p.available} strong tone={p.available > 0 ? 'var(--ew-primary)' : 'var(--ew-text-muted)'} />
+                        <NumCell value={p.inspecting} />
+                        <NumCell value={p.nonconforming} tone={p.nonconforming ? 'var(--ew-error)' : undefined} />
+                        <NumCell value={p.in_repair} />
+                        <NumCell value={p.in_transit} />
+                        <NumCell value={p.purchase_on_way} />
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+                          {p.safety_qty != null || p.max_qty != null ? `${p.safety_qty != null ? fmtQty(p.safety_qty) : '—'} / ${p.max_qty != null ? fmtQty(p.max_qty) : '—'}` : '—'}
+                        </td>
+                        {showAmount && <td className="px-3 py-2.5 text-right font-mono">{fmtAmount(p.amount)}</td>}
+                        <td className="px-3 py-2.5">
+                          {p.track_mode === 'SERIAL' && (
+                            <button type="button" className="ew-btn-outline ew-btn-sm whitespace-nowrap text-xs" onClick={() => openSerials(p, warehouseId)}>
+                              <ListTree size={14} />序列号明细
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                      {open && p.warehouses.map((w) => (
+                        <tr key={`${p.product_id}-${w.warehouse_id}`} style={{ background: 'var(--ew-surface-low)' }}>
+                          <td />
+                          <td className="px-3 py-2 text-xs" style={{ color: 'var(--ew-text-secondary)' }}>
+                            <span className="pl-3">└ {w.warehouse_name}</span>
+                            {w.warehouse_name !== WAREHOUSE_TYPE_LABELS[w.warehouse_type] && (
+                              <span className="ml-2"><Pill tone={w.counts_available ? 'info' : 'warning'}>{WAREHOUSE_TYPE_LABELS[w.warehouse_type] ?? w.warehouse_type}</Pill></span>
+                            )}
+                          </td>
+                          {w.counts_available ? (
+                            <>
+                              <NumCell value={w.on_hand} />
+                              <NumCell value={w.reserved} />
+                              <NumCell value={w.available} />
+                              <td colSpan={5} />
+                            </>
+                          ) : (
+                            <>
+                              <td colSpan={3} className="px-3 py-2 text-right text-xs" style={{ color: 'var(--ew-text-muted)' }}>不计入可用</td>
+                              {(['INSPECTION', 'NONCONFORMING', 'REPAIR', 'IN_TRANSIT'] as const).map((t) => (
+                                <NumCell key={t} value={w.warehouse_type === t ? w.on_hand : null} />
+                              ))}
+                              <td />
+                            </>
+                          )}
+                          <td />
+                          {showAmount && <td />}
+                          <td className="px-3 py-2">
+                            {p.track_mode === 'SERIAL' && (
+                              <button type="button" className="text-xs" style={{ color: 'var(--ew-secondary)' }} onClick={() => openSerials(p, w.warehouse_id)}>本仓明细</button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </React.Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+        {!showAmount && !isLoading && (
+          <div className="border-t px-4 py-2 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-muted)' }}>库存金额只对有金额权限的人显示。</div>
+        )}
       </div>
 
       <div className="ew-card p-0 overflow-hidden">
@@ -220,6 +428,7 @@ export const InventoryTable: React.FC = () => {
           )}
         </div>
       </div>
+      <SerialDetailModal product={serialProduct} warehouseId={serialWarehouseId} onClose={() => setSerialProduct(null)} />
     </div>
   );
 };

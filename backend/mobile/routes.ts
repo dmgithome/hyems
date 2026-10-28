@@ -32,6 +32,16 @@ export interface MobileDeps {
   deviceHistory(sn: string): any[];
   deviceLog(deviceId: number, description: string, oldValue: string, newValue: string): void;
   qrSecret(): string;
+  /** S5：首页仓储待办、出库扫码可用性 */
+  warehouse?: {
+    confirmTasks(userId: number): Array<{ id: number; biz_label: string; step_name: string; title: string | null; due_at: string | null }>;
+    transfersToReceive(): Array<{ id: number; transfer_no: string; from_warehouse_name: string; to_warehouse_name: string; eta: string | null }>;
+    myStocktakes(): Array<{ id: number; stocktake_no: string; status: string; my_role: string | null; planned_date: string }>;
+    pendingInspections(): number;
+    oldPartsDue(userId: number): Array<{ issue_id: number; issue_no: string; count: number }>;
+    usableMessage(sn: string, forContractId: number | null): string | null;
+    markSeen(sn: string): void;
+  };
 }
 
 const hmac = (key: string, msg: string) => new Uint8Array(createHmac('sha256', key).update(msg).digest());
@@ -104,6 +114,25 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
         kind: 'FOLLOWUP', id: f.id, title: '跟进到期', sub: `${c?.contract_no ?? ''} ${f.content}`, due_at: f.next_action_at,
         sla: f.next_action_at < now ? 'OVERDUE' : 'WARN', link_path: `#/contract/${f.contract_type}/${f.contract_id}`, urgent: false,
       });
+    }
+    // S5 仓储待办：确认环节、调拨签收、盘点、到货验收、旧件交回
+    if (deps.warehouse) {
+      const w = deps.warehouse;
+      for (const t of w.confirmTasks(user.id)) {
+        const sla = t.due_at && t.due_at <= now ? 'OVERDUE' : 'OK';
+        todos.push({ kind: 'CONFIRM', id: t.id, title: `${t.biz_label} · ${t.step_name}`, sub: t.title ?? '', due_at: t.due_at, sla, link_path: `#/confirm/${t.id}`, urgent: false });
+      }
+      for (const t of w.transfersToReceive()) {
+        todos.push({ kind: 'TRANSFER_RECEIVE', id: t.id, title: '调拨待签收', sub: `${t.transfer_no} ${t.from_warehouse_name} → ${t.to_warehouse_name}`, due_at: t.eta ? `${t.eta}T10:00:00.000Z` : null, sla: 'OK', link_path: `#/transfer/receive/${t.id}`, urgent: false });
+      }
+      for (const s0 of w.myStocktakes()) {
+        todos.push({ kind: 'STOCKTAKE', id: s0.id, title: s0.my_role === 'REVIEWER' ? '盘点待复核' : '盘点任务', sub: `${s0.stocktake_no} 计划 ${s0.planned_date}`, due_at: null, sla: s0.planned_date < todayStr && s0.status === 'DRAFT' ? 'OVERDUE' : 'OK', link_path: `#/stocktake/${s0.id}`, urgent: false });
+      }
+      const inspections = can('stock.inbound') ? w.pendingInspections() : 0;
+      if (inspections > 0) todos.push({ kind: 'INSPECTION', id: 0, title: '到货待验收', sub: `${inspections} 项`, due_at: null, sla: 'OK', link_path: '#/inspection', urgent: false });
+      for (const o of w.oldPartsDue(user.id)) {
+        todos.push({ kind: 'OLD_PART', id: o.issue_id, title: '旧件待交回', sub: `${o.issue_no}（${o.count} 件）`, due_at: null, sla: 'OK', link_path: `#/issue/${o.issue_id}`, urgent: false });
+      }
     }
     const groups = { overdue: [] as Todo[], today: [] as Todo[], other: [] as Todo[] };
     for (const t of todos) {
@@ -227,6 +256,8 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
     if (!device || !scopeCanSee('DEVICE', device)) {
       return { found: false, sn, can_inbound: can('stock.inbound'), message: '未找到该设备' };
     }
+    // 扫码即“见过”（S5 年度在用设备核对）
+    deps.warehouse?.markSeen(device.serial_number);
     return { found: true, sn: device.serial_number, device_id: device.id, link_path: `#/d/${encodeURIComponent(device.serial_number)}` };
   }));
 
@@ -336,6 +367,9 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
     if (!d) return { ok: false, message: `未找到序列号 ${sn}` };
     if (d.status_id !== 'STOCK') return { ok: false, message: `${sn} 当前为“${d.status_name}”，不在库` };
     if (productId && d.product_model_id !== productId) return { ok: false, message: `${sn} 型号为 ${d.model_name}，与明细不一致` };
+    // S5：所在仓库计入可用、未预留给其他合同
+    const unusable = deps.warehouse?.usableMessage(sn, req.query.contract_id ? Number(req.query.contract_id) : null);
+    if (unusable) return { ok: false, message: unusable };
     return { ok: true, model_name: d.model_name, location: d.location };
   }));
 

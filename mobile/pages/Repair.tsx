@@ -1,8 +1,9 @@
-// 维修：内部报修 / 代医院人员录入；维修处理（接单、记录、完成、重新打开），表单草稿自动保存
+// 维修：内部报修 / 代医院人员录入；维修处理（接单、记录、完成、重新打开、领用配件），表单草稿自动保存
 import React, { useEffect, useState } from 'react';
-import { Phone } from 'lucide-react';
+import { Phone, PackageMinus } from 'lucide-react';
+import { ISSUE_STATUS_LABELS } from '../../shared/domain/inventory';
 import { go, http, shortTime, uploadAttachment, useDraft, useRequestId, yuan } from '../lib';
-import { AttachmentList, Card, Empty, Field, Page, PhotoPicker, Sheet, VoiceTextarea, useApp } from '../ui';
+import { AttachmentList, Card, Empty, Field, Item, Page, PhotoPicker, Sheet, VoiceTextarea, useApp } from '../ui';
 
 const CATEGORIES = [
   { code: 'HARDWARE', label: '硬件故障' }, { code: 'SOFTWARE', label: '软件故障' }, { code: 'HUMAN_DAMAGE', label: '人为损坏' }, { code: 'OTHER', label: '其他' },
@@ -78,6 +79,7 @@ export function RepairPage({ id }: { id: number }) {
   const { toast, can } = useApp();
   const [t, setT] = useState<any>(null);
   const [files, setFiles] = useState<any[]>([]);
+  const [issues, setIssues] = useState<any[]>([]);
   const [error, setError] = useState('');
   const [draft, setDraft, clearDraft] = useDraft(`repair:${id}`, { problem_category: '', fault_reason: '', solution: '', parts_replaced: '', repair_cost: '', result_notes: '' });
   const [photos, setPhotos] = useState<File[]>([]);
@@ -90,6 +92,7 @@ export function RepairPage({ id }: { id: number }) {
       const ticket = await http<any>(`/repairs/${id}`);
       setT(ticket);
       setFiles(await http<any[]>(`/attachments?entity_type=REPAIR&entity_id=${id}`).catch(() => []));
+      if (can(['stock.issue', 'stock.view'])) setIssues(await http<any[]>(`/material-issues?repair_ticket_id=${id}`).catch(() => []));
       // 草稿为空时用工单已有内容填充
       setDraft((d) => ({
         problem_category: d.problem_category || ticket.problem_category || '',
@@ -150,6 +153,28 @@ export function RepairPage({ id }: { id: number }) {
         </div>
       </Card>
       {files.length > 0 && <Card title="照片与单据" count={files.length}><AttachmentList items={files} /></Card>}
+
+      {(issues.length > 0 || (can('stock.issue') && t.status_id !== 'COMPLETED')) && (
+        <Card title="配件领用" count={issues.length || undefined}>
+          <div className="m-list">
+            {issues.map((i) => {
+              const oldPending = i.lines.filter((l: any) => l.old_part_disposal && l.old_part_disposal !== 'NONE' && !l.old_part_received_at).length;
+              return (
+                <Item
+                  key={i.id}
+                  href={`#/issue/${i.id}`}
+                  title={<>{i.issue_no} {oldPending > 0 && <span className="m-pill warn">旧件待交回 {oldPending}</span>}</>}
+                  sub={i.lines.map((l: any) => l.serial_number ?? `${l.model_name}×${l.quantity}`).join('、')}
+                  right={<span className="m-pill">{ISSUE_STATUS_LABELS[i.status] ?? i.status}</span>}
+                />
+              );
+            })}
+          </div>
+          {can('stock.issue') && t.status_id !== 'COMPLETED' && (
+            <button className="m-btn block" style={{ marginTop: issues.length ? 8 : 0 }} onClick={() => go(`#/issue/new?repair=${id}`)}><PackageMinus size={16} />领用配件</button>
+          )}
+        </Card>
+      )}
 
       {editable && t.status_id === 'PENDING' && (
         <button className="m-btn primary block" disabled={busy} onClick={() => void run('已接单', () => http(`/repairs/${id}/accept`, { method: 'POST', body: {} }))}>接单</button>

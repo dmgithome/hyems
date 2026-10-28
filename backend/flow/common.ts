@@ -118,10 +118,15 @@ export function transferTask(
   return newId;
 }
 
+/** 其他待办（S5 确认环节等）的停用交接：各模块启动时登记 */
+const handoverHooks: Array<(fromUserId: number, toUserId: number, reason: string) => void> = [];
+export const registerHandoverHook = (fn: (fromUserId: number, toUserId: number, reason: string) => void) => handoverHooks.push(fn);
+
 /** 停用交接：把某人名下全部待处理任务转给接手人（S1 需求 7.2） */
 export function transferAllPending(db: Database.Database, fromUserId: number, toUserId: number, reason: string) {
   const tasks = db.prepare(`SELECT id FROM contract_flow_tasks WHERE handler_id = ? AND status = 'PENDING'`).all(fromUserId) as any[];
   for (const t of tasks) transferTask(db, t.id, toUserId, { action: 'TRANSFER', reason });
+  handoverHooks.forEach((fn) => fn(fromUserId, toUserId, reason));
   return tasks.length;
 }
 

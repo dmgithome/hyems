@@ -25,6 +25,8 @@ const EXT: Record<string, string> = {
 export const ATTACHMENT_ENTITY_TYPES = [
   'PURCHASE_CONTRACT', 'SALES_CONTRACT', 'CHANGE_REQUEST', 'FLOW_TASK',
   'PAYMENT_RECORD', 'RECEIPT_RECORD', 'INVOICE_RECORD', 'STOCK_DOCUMENT', 'REPAIR', 'DEVICE',
+  // S5：验收照片、报废照片、盘点（未知序列号）照片
+  'INSPECTION', 'SCRAP_ORDER', 'STOCKTAKE',
 ] as const;
 
 type ContractRef = { type: 'PURCHASE' | 'SALES'; id: number };
@@ -88,6 +90,23 @@ export function canAccessAttachmentEntity(db: Database.Database, entityType: str
   if (entityType === 'DEVICE') {
     const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(entityId);
     return row ? scopeCanSee('DEVICE', row) : null;
+  }
+  // S5 仓储单据：库存数据不按合同范围划分，有仓储相关权限即可
+  const table = entityType === 'INSPECTION' ? 'inspection_lines' : entityType === 'SCRAP_ORDER' ? 'scrap_orders' : entityType === 'STOCKTAKE' ? 'stocktakes' : null;
+  if (table) {
+    const row = db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(entityId);
+    if (!row) return null;
+    const user = currentUser();
+    if (!user) return false;
+    if (user.id === 0 || ['stock.view', 'stock.inbound', 'stock.scrap', 'stock.stocktake.manage', 'stock.issue'].some((p) => user.permissions.has(p))) return true;
+    // 盘点人、复核人（可能没有库存权限，如被临时安排盘点的工程师）
+    if (entityType === 'STOCKTAKE') {
+      return Boolean(
+        db.prepare('SELECT 1 FROM stocktake_assignments WHERE stocktake_id = ? AND user_id = ?').get(entityId, user.id) ||
+        db.prepare('SELECT 1 FROM stocktakes WHERE id = ? AND reviewer_id = ?').get(entityId, user.id)
+      );
+    }
+    return false;
   }
   return null;
 }

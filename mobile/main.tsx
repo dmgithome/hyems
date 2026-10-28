@@ -18,6 +18,11 @@ import { RepairNewPage, RepairPage } from './pages/Repair';
 import { StockListPage, StockScanPage } from './pages/Stock';
 import { LoanPage, ReturnReceivePage } from './pages/Loan';
 import { MePage } from './pages/Me';
+import { StocktakeListPage, StocktakePage } from './pages/Stocktake';
+import { TransferListPage, TransferReceivePage } from './pages/Transfer';
+import { IssueListPage, IssueNewPage, IssuePage } from './pages/Issue';
+import { InspectionPage } from './pages/Inspection';
+import { ConfirmListPage, ConfirmTaskPage } from './pages/Confirm';
 
 const NAV = [
   { hash: '#/', label: '首页', icon: HomeIcon, match: (p: string) => p === '/' },
@@ -44,6 +49,21 @@ function Routes({ route }: { route: Route }) {
     case 'loan': return <LoanPage sn={route.query.get('sn')} />;
     case 'return-receive': return <ReturnReceivePage id={Number(b)} sn={route.query.get('sn')} />;
     case 'me': return <MePage />;
+    // 仓储作业（S5）
+    case 'stocktake': return b ? <React.Fragment key={b}><StocktakePage id={Number(b)} /></React.Fragment> : <StocktakeListPage />;
+    case 'transfer': {
+      const tid = b === 'receive' ? c : b;
+      return tid ? <React.Fragment key={tid}><TransferReceivePage id={Number(tid)} /></React.Fragment> : <TransferListPage />;
+    }
+    case 'issue': {
+      if (b === 'new') {
+        const repair = route.query.get('repair');
+        return <React.Fragment key={`new-${repair ?? ''}`}><IssueNewPage repairId={Number(repair) || null} /></React.Fragment>;
+      }
+      return b ? <React.Fragment key={b}><IssuePage id={Number(b)} /></React.Fragment> : <IssueListPage />;
+    }
+    case 'inspection': return <InspectionPage />;
+    case 'confirm': return b ? <React.Fragment key={b}><ConfirmTaskPage id={Number(b)} /></React.Fragment> : <ConfirmListPage />;
     default: return <HomePage />;
   }
 }

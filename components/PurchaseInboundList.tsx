@@ -7,7 +7,8 @@ import { ArrowDownToLine, ChevronDown, ChevronRight, FileText, Search, Undo2 } f
 import { useCan } from '../store/useStore';
 import { StockReversalModal } from './finance/StockReversalModal';
 import { openLabelWindow } from './deviceLabels';
-import { EnumSelect } from './EnumSelect';
+import { useProducts } from './warehouse/common';
+import { InboundPlaceFields, useArrivalInspection } from './warehouse/StockExecFields';
 
 type CreateStep = 'SELECT_CONTRACT' | 'SELECT_LINE' | 'FILL_SN';
 
@@ -27,8 +28,16 @@ export const PurchaseInboundList: React.FC = () => {
   const [isLoadingLines, setIsLoadingLines] = useState(false);
   const [selectedLine, setSelectedLine] = useState<PurchaseContractLine | null>(null);
 
-  const [warehouse, setWarehouse] = useState('主仓库-A区');
+  // S5：仓库为主数据；数量物料录入数量
+  const [warehouseId, setWarehouseId] = useState<number | null>(null);
+  const [binId, setBinId] = useState<number | null>(null);
   const [serialInput, setSerialInput] = useState('');
+  const [quantityInput, setQuantityInput] = useState('');
+  const inspectionOn = useArrivalInspection();
+  const products = useProducts();
+  const selectedProduct = selectedLine ? products.find((p) => p.id === selectedLine.product_model_id) : undefined;
+  const byQuantity = selectedProduct?.track_mode === 'QUANTITY';
+  const unit = byQuantity ? selectedProduct?.unit || '' : '台';
 
   const [expandedDocIds, setExpandedDocIds] = useState<Set<number>>(() => new Set());
   const [docDetailsMap, setDocDetailsMap] = useState<Record<number, any>>({});
@@ -81,8 +90,9 @@ export const PurchaseInboundList: React.FC = () => {
     setSelectedContract(null);
     setLines([]);
     setSelectedLine(null);
-    setWarehouse('主仓库-A区');
+    setBinId(null);
     setSerialInput('');
+    setQuantityInput('');
   };
 
   const parseSerialInput = (raw: string): string[] => {
@@ -119,6 +129,7 @@ export const PurchaseInboundList: React.FC = () => {
 
   const selectLine = (line: PurchaseContractLine) => {
     setSelectedLine(line);
+    setQuantityInput(String(getRemaining(line)));
     setCreateStep('FILL_SN');
   };
 
@@ -131,6 +142,34 @@ export const PurchaseInboundList: React.FC = () => {
       toast.error('请先选择合同明细行');
       return;
     }
+    if (!warehouseId) {
+      toast.error('请选择入库仓库');
+      return;
+    }
+    const remaining = getRemaining(selectedLine);
+    const place = { warehouse_id: warehouseId, ...(binId ? { bin_id: binId } : {}) };
+
+    if (byQuantity) {
+      const qty = Number(quantityInput);
+      if (!(qty > 0)) {
+        toast.error('请填写入库数量');
+        return;
+      }
+      if (qty > remaining) {
+        toast.error(`入库数量超过剩余数量（剩余 ${remaining}）`);
+        return;
+      }
+      try {
+        const res = await api.purchaseContractInbound(selectedContract.id, { contract_line_id: selectedLine.id, ...place, quantity: qty });
+        toast.success(`入库成功：${qty}${unit}`, { description: res?.inspection ? '已进入待检区，验收后才能出库' : undefined });
+        setCreateModalOpen(false);
+        await loadData();
+      } catch (err: any) {
+        toast.error(err?.message || '入库失败');
+      }
+      return;
+    }
+
     const sns = parseSerialInput(serialInput);
     if (sns.length === 0) {
       toast.error('请至少输入一个设备 SN');
@@ -141,21 +180,20 @@ export const PurchaseInboundList: React.FC = () => {
       toast.error('SN 列表中存在重复值，请检查');
       return;
     }
-
-    const remaining = getRemaining(selectedLine);
     if (unique.length > remaining) {
       toast.error(`入库数量超过剩余数量（剩余 ${remaining} 台）`);
       return;
     }
 
     try {
-      await api.purchaseContractInbound(selectedContract.id, {
+      const res = await api.purchaseContractInbound(selectedContract.id, {
         contract_line_id: selectedLine.id,
-        warehouse: warehouse || '主仓库-A区',
+        ...place,
         serial_numbers: unique,
       });
       // 入库完成提示打印本批设备标签（S4 需求 12.4）
       toast.success(`入库成功：${unique.length} 台`, {
+        description: res?.inspection ? '已进入待检区，验收后才能出库' : undefined,
         duration: 10000,
         action: {
           label: '打印本批标签',
@@ -407,21 +445,24 @@ export const PurchaseInboundList: React.FC = () => {
 
           {/* Step 3: Fill SN */}
           <div className="space-y-2">
-            <div className="text-sm font-bold text-[var(--ew-text-primary)]">3) 录入仓库与 SN</div>
+            <div className="text-sm font-bold text-[var(--ew-text-primary)]">3) 录入仓库与{byQuantity ? '数量' : ' SN'}</div>
             {!selectedLine ? (
               <div className="p-3 text-sm text-[var(--ew-text-muted)] border border-dashed border-[var(--ew-outline-soft)] rounded-lg">请先选择合同明细行</div>
             ) : (
               <>
-                <div>
-                  <label className="ew-label">入库仓库/库位</label>
-                  <EnumSelect
-                    typeCode="WAREHOUSE"
-                    value={warehouse}
-                    onChange={setWarehouse}
-                    required
-                    className="w-full px-3 py-2 bg-[var(--ew-surface)] border border-[var(--ew-outline-soft)] rounded-lg text-sm text-[var(--ew-text-primary)]"
-                  />
-                </div>
+                <InboundPlaceFields
+                  warehouseId={warehouseId}
+                  binId={binId}
+                  onWarehouseChange={setWarehouseId}
+                  onBinChange={setBinId}
+                  inspectionOn={inspectionOn}
+                />
+                {byQuantity ? (
+                  <label className="ew-field">
+                    <span>入库数量{unit ? `（${unit}）` : ''} · 剩余 {getRemaining(selectedLine)}</span>
+                    <input type="number" min={0} step="any" max={getRemaining(selectedLine)} className="ew-input" value={quantityInput} onChange={(e) => setQuantityInput(e.target.value)} />
+                  </label>
+                ) : (
                 <div>
                   <label className="ew-label">设备 SN（每行一个，或用逗号/空格分隔）</label>
                   <textarea
@@ -435,6 +476,7 @@ export const PurchaseInboundList: React.FC = () => {
                     预计入库 {Array.from(new Set(parseSerialInput(serialInput))).length} 台
                   </div>
                 </div>
+                )}
               </>
             )}
           </div>

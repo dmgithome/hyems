@@ -168,16 +168,23 @@ export const salesContractSchema = salesContractBaseSchema.extend({
 // --------------------------------------------
 // Stock Inbound / Outbound
 // --------------------------------------------
+// 序列号物料传 serial_numbers；数量物料（S5）传 quantity。仓库优先 warehouse_id，兼容按名称传 warehouse
 export const purchaseInboundSchema = z.object({
   contract_line_id: z.coerce.number().min(1),
-  warehouse: z.string().min(1),
-  serial_numbers: z.array(z.string().min(1)).min(1),
-});
+  warehouse: z.string().optional(),
+  warehouse_id: z.coerce.number().min(1).optional(),
+  bin_id: z.coerce.number().min(0).optional(),
+  serial_numbers: z.array(z.string().min(1)).optional(),
+  quantity: z.coerce.number().positive().optional(),
+}).refine((v) => (v.serial_numbers?.length ?? 0) > 0 || v.quantity != null, { message: '请提供序列号或数量', path: ['serial_numbers'] });
 
 export const salesOutboundSchema = z.object({
   contract_line_id: z.coerce.number().min(1),
-  serial_numbers: z.array(z.string().min(1)).min(1),
-});
+  serial_numbers: z.array(z.string().min(1)).optional(),
+  quantity: z.coerce.number().positive().optional(),
+  warehouse_id: z.coerce.number().min(1).optional(),
+  bin_id: z.coerce.number().min(0).optional(),
+}).refine((v) => (v.serial_numbers?.length ?? 0) > 0 || v.quantity != null, { message: '请提供序列号或数量', path: ['serial_numbers'] });
 
 export const stockOperationResultSchema = z.object({
   success: z.boolean(),

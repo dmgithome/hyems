@@ -60,6 +60,8 @@ import { FinanceService, initFinanceSchema, notifyPendingReceipt, receiptConfirm
 import { registerStockReversalRoutes } from './stock/reversal';
 import { initNotifySchema, NotifyService, registerNotifyRoutes, runDailyDigest, runDailyScan, runNotifyTick, runWeeklyDigest, startNotifyJobs, type DigestDeps } from './notify';
 import { createIdempotencyMiddleware, registerMobileRoutes, registerWechatRoutes, RepairService } from './mobile';
+import { initWarehouseSchema, runWarehouseJobs, setupWarehouse, startWarehouseJobs, type WarehouseJobDeps } from './warehouse';
+import { movementTypeLabel } from '../shared/domain/inventory';
 import { loadAuthUser, RequestScope } from './auth/service';
 import { signDeviceCode } from '../shared/domain/deviceCode';
 import { createHmac } from 'node:crypto';
@@ -1759,6 +1761,8 @@ initAuthSchema(db);
 initFlowSchema(db);
 initFinanceSchema(db);
 initNotifySchema(db);
+// 仓库与库位、数量余额、预留、验收、调拨、领用、报废、盘点、确认环节（S5）
+initWarehouseSchema(db);
 // 款项、分摊（S3）；在合同快照、流程事实、收付款登记中使用
 const financeService = new FinanceService(db);
 // 通知中心（S4）：消费 domain_events，写消息中心并推送
@@ -2799,7 +2803,13 @@ app.post('/api/products', (req, res) => {
             material_attribute: data.material_attribute ?? 'FINISHED',
             standard_price: Number(data.standard_price ?? 0),
             bom: JSON.stringify(bomRows),
+            // 管理方式（S5）：默认序列号；成品只能按序列号
+            track_mode: data.track_mode === 'QUANTITY' && (data.material_attribute ?? 'FINISHED') !== 'FINISHED' ? 'QUANTITY' : 'SERIAL',
+            unit: data.unit ? String(data.unit).trim() : null,
         };
+        if (data.track_mode === 'QUANTITY' && payload.track_mode !== 'QUANTITY') {
+            return res.status(400).json({ error: '成品只能按序列号管理' });
+        }
         const info = db.prepare(`
             INSERT INTO products (
                 model_name,
@@ -2810,7 +2820,9 @@ app.post('/api/products', (req, res) => {
                 description,
                 material_attribute,
                 standard_price,
-                bom
+                bom,
+                track_mode,
+                unit
             ) VALUES (
                 @model_name,
                 @model_code,
@@ -2820,7 +2832,9 @@ app.post('/api/products', (req, res) => {
                 @description,
                 @material_attribute,
                 @standard_price,
-                @bom
+                @bom,
+                @track_mode,
+                @unit
             )
         `).run(payload);
         res.json({ id: info.lastInsertRowid });
@@ -2860,6 +2874,18 @@ app.put('/api/products/:id', (req, res) => {
                 error: getFirstRuleViolationMessage(violations),
                 details: violations,
             });
+        }
+
+        // 管理方式（S5）：按数量管理的物料不能改成成品；改管理方式走库存设置的规则
+        if ((mergedData.material_attribute ?? 'FINISHED') === 'FINISHED' && (existingProduct.track_mode || 'SERIAL') === 'QUANTITY' && data.track_mode !== 'SERIAL') {
+            return res.status(400).json({ error: '按数量管理的物料不能设为成品，请先改为序列号管理' });
+        }
+        if (data.track_mode !== undefined && data.track_mode !== (existingProduct.track_mode || 'SERIAL')) {
+            try {
+                warehouse.wh.updateStockSettings(productId, { track_mode: data.track_mode });
+            } catch (e: any) {
+                return sendStockError(res, e, '更新产品失败');
+            }
         }
 
         const modelCode = String(mergedData.model_code).trim();
@@ -2916,6 +2942,8 @@ app.delete('/api/products/:id', (req, res) => {
     const id = req.params.id;
     const hasDevices = db.prepare('SELECT count(*) as c FROM devices WHERE product_model_id=?').get(id) as any;
     if (hasDevices.c > 0) return res.status(409).json({ error: `无法删除：该型号下仍有 ${hasDevices.c} 台设备库存记录。` });
+    const hasBalance = db.prepare('SELECT COALESCE(SUM(quantity), 0) as q FROM stock_balances WHERE product_id=?').get(id) as any;
+    if (Number(hasBalance.q) > 0) return res.status(409).json({ error: `无法删除：该物料还有 ${hasBalance.q} 的库存。` });
     const hasPurchaseLines = db.prepare('SELECT count(*) as c FROM purchase_contract_lines WHERE product_model_id=?').get(id) as any;
     const hasSalesLines = db.prepare('SELECT count(*) as c FROM sales_contract_lines WHERE product_model_id=?').get(id) as any;
     if (hasPurchaseLines.c > 0 || hasSalesLines.c > 0) {
@@ -2981,7 +3009,9 @@ const contractOps: ContractOps = {
         const termFacts = financeService.flowFacts(type, id);
         return {
             planned_quantity: lines.planned_quantity,
-            executed_quantity: lines.executed_quantity,
+            // 到货需验收（S5）：仍在待检、不合格未处理的不算“已入库”
+            executed_quantity: type === 'PURCHASE' ? Math.max(0, lines.executed_quantity - warehouse.wh.uninspectedQuantity(id)) : lines.executed_quantity,
+            reserved_quantity: type === 'SALES' ? warehouse.wh.reservedQuantity(id) : 0,
             total_amount: Number(c?.total_amount || 0),
             paid_amount: Number(finance.paid_amount || 0),
             received_amount: Number(finance.received_amount || 0),
@@ -3040,6 +3070,10 @@ const contractOps: ContractOps = {
     },
     recordVersion: (type, id, action, opts = {}) => {
         recordContractVersion(type, id, action, { reason: opts.reason, changeRequestId: opts.changeRequestId });
+        // 终止、撤销审核：释放该销售合同的全部预留（S5）
+        if (type === 'SALES' && (action === 'TERMINATED' || action === 'REVOKED')) {
+            warehouse.wh.releaseExcessReservations(id, action === 'TERMINATED' ? '合同终止' : '合同撤销审核', { all: true });
+        }
     },
     currentVersionNo: (type, id) =>
         Number((db.prepare('SELECT MAX(version_no) AS v FROM contract_versions WHERE contract_type = ? AND contract_id = ?').get(type, id) as any)?.v || 0),
@@ -3058,7 +3092,11 @@ const contractOps: ContractOps = {
         }
         return { diff };
     },
-    applyChange: (type, id, body, opts) => applyContractChange(type, id, body, opts),
+    applyChange: (type, id, body, opts) => {
+        applyContractChange(type, id, body, opts);
+        // 变更减少了数量：释放多余预留（S5）
+        if (type === 'SALES') warehouse.wh.releaseExcessReservations(id, `合同变更：${opts.reason}`);
+    },
 };
 
 const flowEngine = setupFlow(app, db, contractOps);
@@ -3079,6 +3117,11 @@ registerStockReversalRoutes(app, db, {
     logOperation: (type, contractId, description) =>
         createOperationLog(type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', contractId, 'UPDATE', description),
     recheck: (type, id) => flowEngine.recheckAuto(type, id),
+    // 仓储模块在下方创建，接口被调用时才取用
+    get ledger() { return warehouse.ledger; },
+    afterGenericReversal: (doc, reversed) => {
+        if (doc.ref_type === 'MATERIAL_ISSUE' && doc.business_type === 'ISSUE_OUT') warehouse.wh.afterIssueReversed(doc.ref_id, reversed);
+    },
 });
 
 // 维修工单（S4：编号生成、来源、接单 / 记录 / 完成 / 重新打开）
@@ -3091,6 +3134,28 @@ const repairService = new RepairService(db, {
     terminalOfCompany: (companyId, terminalId) => getTerminalCustomerOfCompany(companyId, terminalId),
     opsLeadId: () => notifyService.opsLeadId(),
 });
+
+// 仓储作业（S5）：写库存统一经 warehouse.ledger；报废、让步接收、盘点差异的确认环节
+const warehouse = setupWarehouse(app, db, {
+    docNo: generateDocNo,
+    recheck: (type, id) => flowEngine.recheckAuto(type, id),
+    flushRechecks: () => flowEngine.flushRechecks(),
+    logContract: (type, id, description) => createOperationLog(type === 'PURCHASE' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', id, 'UPDATE', description),
+    logDevice: (deviceId, description) => createOperationLog('DEVICE', deviceId, 'UPDATE', description),
+    confirm: {
+        calendar: () => flowEngine.calendar(),
+        userContext: (at) => flowEngine.userContext(at),
+        opsLeadId: () => notifyService.opsLeadId(),
+        warehouseManagers: (warehouseId) => warehouse.ledger.managerIds(warehouseId),
+    },
+});
+const warehouseJobDeps: WarehouseJobDeps = {
+    wh: warehouse.wh,
+    st: warehouse.st,
+    confirm: warehouse.confirm,
+    calendar: () => flowEngine.calendar(),
+    assetHandler: (terminalId, customerId) => repairService.engineersFor(customerId, terminalId)[0] ?? notifyService.opsLeadId(),
+};
 
 // 下一笔未结款项（合同跟踪、手机“我的合同”）
 flowViews.nextTermOf = (type, id) => {
@@ -3133,6 +3198,25 @@ registerMobileRoutes(app, db, {
     deviceHistory: (sn) => buildDeviceHistory(sn),
     deviceLog: (deviceId, description, oldValue, newValue) => createOperationLog('DEVICE', deviceId, 'UPDATE', description, 'location', oldValue, newValue),
     qrSecret,
+    warehouse: {
+        confirmTasks: (userId) => warehouse.confirm.myTasks(userId, 'pending'),
+        transfersToReceive: () => warehouse.wh.listTransfers({ mine: true }),
+        myStocktakes: () => warehouse.st.list({ mine: true }).filter((s) => s.my_role === 'COUNTER' ? ['DRAFT', 'COUNTING'].includes(s.status) : s.status === 'REVIEWING'),
+        pendingInspections: () => Number((db.prepare(`SELECT COUNT(*) AS c FROM inspection_lines WHERE result IS NULL`).get() as any).c),
+        oldPartsDue: (userId) => db.prepare(`
+            SELECT i.id AS issue_id, i.issue_no, COUNT(*) AS count FROM material_issue_lines l JOIN material_issues i ON i.id = l.issue_id
+            WHERE i.created_by = ? AND l.old_part_disposal <> 'NONE' AND l.old_part_received_at IS NULL AND i.status <> 'REVERSED' GROUP BY i.id
+        `).all(userId) as any[],
+        usableMessage: (sn, contractId) => {
+            try {
+                warehouse.ledger.assertUsable([sn], contractId);
+                return null;
+            } catch (e: any) {
+                return e?.message ?? '设备暂不可用';
+            }
+        },
+        markSeen: (sn) => warehouse.wh.markSeen(sn),
+    },
 });
 
 /** 登记收付款、发票后返回的款项与当前环节（S3） */
@@ -3941,6 +4025,8 @@ app.put('/api/sales-contracts/:id/audit-status', (req, res) => {
         });
         tx();
         flowEngine.cancelForVoid('SALES', contractId);
+        // 作废：释放全部预留（S5）
+        warehouse.wh.releaseExcessReservations(contractId, '合同作废', { all: true });
         res.json({
             success: true,
             audit_status: nextStatus,
@@ -4647,6 +4733,13 @@ app.get('/api/stock-documents/:id', (req, res) => {
     });
 });
 
+/** 仓储接口里的 FlowError 转成 HTTP 响应（S5 起入库、出库经库存账写入） */
+const sendStockError = (res: any, e: any, fallback: string) => {
+    if (e instanceof FlowError) return res.status(e.status).json({ error: e.message, details: e.details });
+    console.error(fallback, e);
+    return res.status(500).json({ error: fallback });
+};
+
 app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
     const contractId = Number(req.params.id);
     const contract = db.prepare('SELECT * FROM purchase_contracts WHERE id=?').get(contractId) as any;
@@ -4660,7 +4753,7 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
     if (!parsed.success) {
         return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
     }
-    const { contract_line_id, warehouse, serial_numbers } = parsed.data as any;
+    const { contract_line_id, serial_numbers, quantity, bin_id } = parsed.data as any;
 
     const contractLine = db.prepare(`
         SELECT * FROM purchase_contract_lines
@@ -4670,177 +4763,75 @@ app.post('/api/purchase-contracts/:id/inbound', (req, res) => {
 
     const product = db.prepare('SELECT * FROM products WHERE id=?').get(contractLine.product_model_id) as any;
     if (!product) return res.status(404).json({ error: '指定的产品型号不存在' });
+    const isSerial = (product.track_mode || 'SERIAL') === 'SERIAL';
+    const remaining = Math.max(0, (contractLine.quantity || 0) - (contractLine.delivered_quantity || 0));
 
-    const sns = (serial_numbers as any[])
-        .map(sn => String(sn || '').trim())
-        .filter(sn => !!sn);
-    if (sns.length === 0) {
-        return res.status(400).json({ error: '请至少提供一个设备 SN' });
+    let uniqueSns: string[] = [];
+    let qty = 0;
+    if (isSerial) {
+        const sns = ((serial_numbers || []) as any[])
+            .map(sn => String(sn || '').trim())
+            .filter(sn => !!sn);
+        if (sns.length === 0) {
+            return res.status(400).json({ error: '请至少提供一个设备 SN' });
+        }
+        uniqueSns = Array.from(new Set(sns));
+        if (uniqueSns.length !== sns.length) {
+            return res.status(400).json({ error: 'SN 列表中存在重复值，请检查后重试' });
+        }
+        const placeholders = uniqueSns.map(() => '?').join(',');
+        const existing = db.prepare(`SELECT serial_number, status_id FROM devices WHERE serial_number IN (${placeholders})`).all(...uniqueSns) as any[];
+        // 已冲红、已退供应商的设备档案可复用（S3 需求 5.4、S5 退回供应商后重新到货），其他状态按“SN 已存在”拒绝
+        const blockedExisting = existing.filter(e => !['REVERSED', 'RETURNED'].includes(e.status_id));
+        if (blockedExisting.length > 0) {
+            const dupList = blockedExisting.map(e => e.serial_number).join(', ');
+            return res.status(409).json({ error: `以下 SN 已存在，无法重复入库: ${dupList}` });
+        }
+        qty = uniqueSns.length;
+    } else {
+        if ((serial_numbers || []).length > 0) return res.status(400).json({ error: `${product.model_name}按数量管理，请填写数量` });
+        qty = Number(quantity);
+        if (!(qty > 0)) return res.status(400).json({ error: '入库数量必须大于 0' });
     }
-
-    const uniqueSns = Array.from(new Set(sns));
-    if (uniqueSns.length !== sns.length) {
-        return res.status(400).json({ error: 'SN 列表中存在重复值，请检查后重试' });
-    }
-
-    // Check duplicates in existing devices
-    const placeholders = uniqueSns.map(() => '?').join(',');
-    const existing = db.prepare(`SELECT serial_number, status_id FROM devices WHERE serial_number IN (${placeholders})`).all(...uniqueSns) as any[];
-    // 已冲红的设备档案可复用（S3 需求 5.4），其他状态按“SN 已存在”拒绝
-    const blockedExisting = existing.filter(e => e.status_id !== 'REVERSED');
-    if (blockedExisting.length > 0) {
-        const dupList = blockedExisting.map(e => e.serial_number).join(', ');
-        return res.status(409).json({ error: `以下 SN 已存在，无法重复入库: ${dupList}` });
-    }
-    const reusedSns = new Set(existing.map(e => e.serial_number));
 
     // 校验：不得超过合同明细计划数量（防止执行层超过计划层）
-    const remaining = Math.max(0, (contractLine.quantity || 0) - (contractLine.delivered_quantity || 0));
-    if (uniqueSns.length > remaining) {
-        return res.status(409).json({ error: `入库数量超过合同明细剩余数量（剩余 ${remaining} 台）` });
+    if (qty > remaining) {
+        return res.status(409).json({ error: isSerial ? `入库数量超过合同明细剩余数量（剩余 ${remaining} 台）` : `入库数量超过合同明细剩余数量（剩余 ${remaining}）` });
     }
 
-    const today = new Date().toISOString().split('T')[0];
-    const tx = db.transaction(() => {
-        const docNo = generateDocNo('PI');
-        const insDoc = db.prepare(`
-            INSERT INTO stock_documents (
-                doc_no,
-                contract_id,
-                contract_type,
-                company_id,
-                company_name,
-                terminal_customer_id,
-                terminal_customer_name,
-                direction,
-                business_type,
-                warehouse,
-                movement_date,
-                total_quantity,
-                remarks,
-                created_by_id,
-                operator
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `);
-        const docInfo = insDoc.run(
-            docNo,
-            contractId,
-            'PURCHASE',
-            contract.supplier_id || null,
-            contract.supplier_name || null,
-            null,
-            null,
-            'IN',
-            'PURCHASE_IN',
-            warehouse,
-            today,
-            uniqueSns.length,
-            '',
-            actorId(),
-            actorName()
-        );
-
-        // 单据行：绑定合同明细行，作为执行层的唯一记录
-        const docId = Number(docInfo.lastInsertRowid);
-        const docLineInfo = db.prepare(`
-            INSERT INTO stock_document_lines (
-                document_id,
-                contract_line_id,
-                product_model_id,
-                product_name,
-                warehouse,
-                quantity
-            ) VALUES (?, ?, ?, ?, ?, ?)
-        `).run(
-            docId,
-            contractLine.id,
-            product.id,
-            product.model_name,
-            warehouse,
-            uniqueSns.length
-        );
-        const docLineId = Number(docLineInfo.lastInsertRowid);
-
-        const insSnItem = db.prepare(`
-            INSERT INTO stock_document_line_items (document_line_id, serial_number)
-            VALUES (?, ?)
-        `);
-
-        const insertDevice = db.prepare(`
-            INSERT INTO devices (
-                serial_number,
-                product_model_id,
-                model_name,
-                model_code,
-                status_name,
-                status_id,
-                location,
-                install_date,
-                purchase_contract_id,
-                custom_fields
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `);
-
-        const reuseDevice = db.prepare(`
-            UPDATE devices SET product_model_id = ?, model_name = ?, model_code = ?, status_name = '在库', status_id = 'STOCK',
-                location = ?, install_date = ?, purchase_contract_id = ?, sales_contract_id = NULL, current_company_name = NULL
-            WHERE serial_number = ? AND status_id = 'REVERSED'
-        `);
-
-        uniqueSns.forEach(sn => {
-            if (reusedSns.has(sn)) {
-                // 冲红后重新入库：沿用原设备档案，履历保留
-                reuseDevice.run(product.id, product.model_name, product.model_code, warehouse, today, contractId, sn);
-            } else {
-                insertDevice.run(
-                    sn,
-                    product.id,
-                    product.model_name,
-                    product.model_code,
-                    '在库',
-                    'STOCK',
-                    warehouse,
-                    today,
-                    contractId,
-                    JSON.stringify({})
-                );
-            }
-            insSnItem.run(docLineId, sn);
-        });
-
-        // Aggregate as one movement per product/warehouse, link to document via doc_no
-        createMovement(
-            product.id,
-            product.model_name,
-            warehouse,
-            'PURCHASE_IN',
-            '采购入库',
-            uniqueSns.length,
-            docNo,
-            contractId,
-            'PURCHASE',
-            contract.supplier_id || null,
-            contract.supplier_name || null,
-            null,
-            null
-        );
-
-        // Update contract line delivered_quantity（从单据汇总的执行结果）
-        const newDeliveredQty = (contractLine.delivered_quantity || 0) + uniqueSns.length;
-        db.prepare(`
-            UPDATE purchase_contract_lines 
-            SET delivered_quantity = ? 
-            WHERE id = ?
-        `).run(newDeliveredQty, contractLine.id);
-    });
-
     try {
-        tx();
+        const ledger = warehouse.ledger;
+        const target = ledger.resolveWarehouse(parsed.data as any);
+        if (!target.counts_available || target.status !== 'ACTIVE') {
+            return res.status(400).json({ error: `不能直接入库到${target.name}，请选择总仓或现场备件仓` });
+        }
+        const bin = ledger.requireBin(target.id, bin_id ?? null);
+        // 到货需验收（S5）：先进待检区，验收合格后再移入目标仓库
+        const inspection = warehouse.wh.arrivalInspectionOn();
+        const place = inspection ? { warehouse_id: ledger.systemWarehouse('INSPECTION').id, bin_id: 0 } : { warehouse_id: target.id, bin_id: bin };
+        let docNo = '';
+        db.transaction(() => {
+            const posted = ledger.postStockDocument({
+                prefix: 'PI', business_type: 'PURCHASE_IN', direction: 'IN',
+                contract_id: contractId, contract_type: 'PURCHASE', company_id: contract.supplier_id || null, company_name: contract.supplier_name || null,
+                remarks: inspection ? `到货待检，验收后放入${target.name}` : '',
+                lines: [{
+                    product_id: product.id, contract_line_id: contractLine.id, from: null, to: place,
+                    serial_numbers: isSerial ? uniqueSns : undefined, quantity: isSerial ? undefined : qty,
+                    create_devices: isSerial ? { model_name: product.model_name, model_code: product.model_code ?? null, purchase_contract_id: contractId, source: 'PURCHASE' } : undefined,
+                }],
+            });
+            docNo = posted.doc_no;
+            if (inspection) {
+                warehouse.wh.createInspectionLines(posted.id, contractId, contractLine.id, product.id, { serials: isSerial ? uniqueSns : undefined, quantity: isSerial ? undefined : qty, intendedWarehouseId: target.id });
+            }
+            // 合同明细已入库数量（含待检）：从单据汇总的执行结果
+            db.prepare(`UPDATE purchase_contract_lines SET delivered_quantity = COALESCE(delivered_quantity, 0) + ? WHERE id = ?`).run(qty, contractLine.id);
+        })();
         flowEngine.recheckAuto('PURCHASE', contractId);
-        res.json({ success: true, count: uniqueSns.length });
+        res.json({ success: true, count: qty, doc_no: docNo, inspection });
     } catch (e: any) {
-        console.error('采购入库失败', e);
-        res.status(500).json({ error: '采购入库失败' });
+        sendStockError(res, e, '采购入库失败');
     }
 });
 
@@ -4857,14 +4848,50 @@ app.post('/api/sales-contracts/:id/outbound', (req, res) => {
     if (!parsed.success) {
         return res.status(400).json({ error: '参数校验失败', details: parsed.error.flatten() });
     }
-    const { contract_line_id, serial_numbers } = parsed.data as any;
+    const { contract_line_id, serial_numbers, quantity, warehouse_id, bin_id } = parsed.data as any;
 
     const contractLine = db.prepare(`
         SELECT * FROM sales_contract_lines
         WHERE id = ? AND contract_id = ?
     `).get(Number(contract_line_id), contractId) as any;
     if (!contractLine) return res.status(404).json({ error: '销售合同明细行不存在' });
-    const sns = (serial_numbers as any[])
+    const product = db.prepare('SELECT * FROM products WHERE id=?').get(contractLine.product_model_id) as any;
+    const isSerial = (product?.track_mode || 'SERIAL') === 'SERIAL';
+    const remaining = Math.max(0, (contractLine.quantity || 0) - (contractLine.shipped_quantity || 0));
+    const ledger = warehouse.ledger;
+    const docBase = {
+        prefix: 'SO', business_type: 'SALES_OUT', direction: 'OUT' as const,
+        contract_id: contractId, contract_type: 'SALES' as const, company_id: contract.customer_id || null, company_name: contract.sign_company_name || null,
+        terminal_customer_id: contract.terminal_customer_id || null, terminal_customer_name: contract.terminal_customer_name || null,
+    };
+
+    if (!isSerial) {
+        if ((serial_numbers || []).length > 0) return res.status(400).json({ error: `${product.model_name}按数量管理，请填写数量` });
+        const qty = Number(quantity);
+        if (!(qty > 0)) return res.status(400).json({ error: '出库数量必须大于 0' });
+        if (qty > remaining) return res.status(409).json({ error: `出库数量超过合同明细剩余数量（剩余 ${remaining}）` });
+        try {
+            const from = ledger.resolveWarehouse({ warehouse_id });
+            if (!from.counts_available) return res.status(409).json({ error: `${from.name}的库存暂不可用` });
+            const bin = ledger.requireBin(from.id, bin_id ?? null);
+            // 可用 = 余额 − 其他合同的预留（本合同预留的可以出）
+            const available = ledger.availableQty(product.id, from.id, contractId);
+            if (qty > available) return res.status(409).json({ error: `${product.model_name}在${from.name}可用只有 ${available}（其余已预留给其他合同）` });
+            let docNo = '';
+            db.transaction(() => {
+                const posted = ledger.postStockDocument({ ...docBase, lines: [{ product_id: product.id, quantity: qty, from: { warehouse_id: from.id, bin_id: bin }, to: null, contract_line_id: contractLine.id }] });
+                docNo = posted.doc_no;
+                db.prepare(`UPDATE sales_contract_lines SET shipped_quantity = COALESCE(shipped_quantity, 0) + ? WHERE id = ?`).run(qty, contractLine.id);
+                warehouse.wh.consumeReservations(contractId, contractLine.id, { warehouseId: from.id, quantity: qty, docNo: posted.doc_no });
+            })();
+            flowEngine.recheckAuto('SALES', contractId);
+            return res.json({ success: true, count: qty, doc_no: docNo });
+        } catch (e: any) {
+            return sendStockError(res, e, '销售出库失败');
+        }
+    }
+
+    const sns = ((serial_numbers || []) as any[])
         .map(sn => String(sn || '').trim())
         .filter(sn => !!sn);
     if (sns.length === 0) {
@@ -4898,142 +4925,40 @@ app.post('/api/sales-contracts/:id/outbound', (req, res) => {
     }
 
     // 校验：不得超过合同明细计划数量
-    const remaining = Math.max(0, (contractLine.quantity || 0) - (contractLine.shipped_quantity || 0));
     if (uniqueSns.length > remaining) {
         return res.status(409).json({ error: `出库数量超过合同明细剩余数量（剩余 ${remaining} 台）` });
     }
 
-    const tx = db.transaction(() => {
-        const docNo = generateDocNo('SO');
-        const today = new Date().toISOString().split('T')[0];
-        const insDoc = db.prepare(`
-            INSERT INTO stock_documents (
-                doc_no,
-                contract_id,
-                contract_type,
-                company_id,
-                company_name,
-                terminal_customer_id,
-                terminal_customer_name,
-                direction,
-                business_type,
-                warehouse,
-                movement_date,
-                total_quantity,
-                remarks,
-                created_by_id,
-                operator
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `);
-        const docInfo = insDoc.run(
-            docNo,
-            contractId,
-            'SALES',
-            contract.customer_id || null,
-            contract.sign_company_name || null,
-            contract.terminal_customer_id || null,
-            contract.terminal_customer_name || null,
-            'OUT',
-            'SALES_OUT',
-            '',
-            today,
-            uniqueSns.length,
-            '',
-            actorId(),
-            actorName()
-        );
-
-        const docId = Number(docInfo.lastInsertRowid);
-        const insDocLine = db.prepare(`
-            INSERT INTO stock_document_lines (
-                document_id,
-                contract_line_id,
-                product_model_id,
-                product_name,
-                warehouse,
-                quantity
-            ) VALUES (?, ?, ?, ?, ?, ?)
-        `);
-        const insSnItem = db.prepare(`
-            INSERT INTO stock_document_line_items (document_line_id, serial_number)
-            VALUES (?, ?)
-        `);
-
-        const updateDevice = db.prepare(`
-            UPDATE devices
-            SET status_id='SOLD',
-                status_name='已售出',
-                sales_contract_id=?,
-                current_company_name=?
-            WHERE id=?
-        `);
-
-        // group by warehouse(location)（同一合同明细行可能跨仓出库）
-        const groupMap = new Map<string, { warehouse: string; qty: number; sns: string[] }>();
-
-        devices.forEach((d: any) => {
-            updateDevice.run(contractId, contract.sign_company_name || null, d.id);
-            const warehouse = d.location || '未指定';
-            const key = `${warehouse}`;
-            if (!groupMap.has(key)) {
-                groupMap.set(key, {
-                    warehouse,
-                    qty: 0,
-                    sns: []
-                });
-            }
-            const entry = groupMap.get(key)!;
-            entry.qty += 1;
-            entry.sns.push(d.serial_number);
-        });
-
-        groupMap.forEach(entry => {
-            const docLineInfo = insDocLine.run(
-                docId,
-                contractLine.id,
-                contractLine.product_model_id,
-                contractLine.product_name,
-                entry.warehouse,
-                entry.qty
-            );
-            const docLineId = Number(docLineInfo.lastInsertRowid);
-            entry.sns.forEach(sn => {
-                insSnItem.run(docLineId, sn);
-            });
-
-            createMovement(
-                contractLine.product_model_id,
-                contractLine.product_name,
-                entry.warehouse,
-                'SALES_OUT',
-                '销售出库',
-                -entry.qty,
-                docNo,
-                contractId,
-                'SALES',
-                contract.customer_id || null,
-                contract.sign_company_name || null,
-                contract.terminal_customer_id || null,
-                contract.terminal_customer_name || null
-            );
-        });
-
-        // Update contract line shipped_quantity（从单据汇总的执行结果）
-        const newShippedQty = (contractLine.shipped_quantity || 0) + uniqueSns.length;
-        db.prepare(`
-            UPDATE sales_contract_lines 
-            SET shipped_quantity = ? 
-            WHERE id = ?
-        `).run(newShippedQty, contractLine.id);
-    });
-
     try {
-        tx();
+        // S5：所在仓库计入可用（不在待检、不合格、维修、在途），且未预留给其他合同
+        ledger.assertUsable(uniqueSns, contractId);
+        let docNo = '';
+        db.transaction(() => {
+            // 同一合同明细行可能跨仓、跨库位出库：按位置分组
+            const groups = new Map<string, { warehouse_id: number; bin_id: number; sns: string[] }>();
+            devices.forEach((d: any) => {
+                const key = `${d.warehouse_id}:${d.bin_id ?? 0}`;
+                if (!groups.has(key)) groups.set(key, { warehouse_id: d.warehouse_id, bin_id: d.bin_id ?? 0, sns: [] });
+                groups.get(key)!.sns.push(d.serial_number);
+            });
+            const posted = ledger.postStockDocument({
+                ...docBase,
+                lines: Array.from(groups.values()).map((g) => ({
+                    product_id: contractLine.product_model_id, serial_numbers: g.sns, from: { warehouse_id: g.warehouse_id, bin_id: g.bin_id }, to: null, out_status: 'SOLD', contract_line_id: contractLine.id,
+                })),
+            });
+            docNo = posted.doc_no;
+            const updateDevice = db.prepare(`UPDATE devices SET sales_contract_id = ?, current_company_name = ? WHERE serial_number = ?`);
+            uniqueSns.forEach((sn) => updateDevice.run(contractId, contract.sign_company_name || null, sn));
+            // Update contract line shipped_quantity（从单据汇总的执行结果）
+            db.prepare(`UPDATE sales_contract_lines SET shipped_quantity = COALESCE(shipped_quantity, 0) + ? WHERE id = ?`).run(uniqueSns.length, contractLine.id);
+            // 预留：本合同预留的记为已出库；出了未预留的设备则释放等量预留
+            warehouse.wh.consumeReservations(contractId, contractLine.id, { serials: uniqueSns, docNo: posted.doc_no });
+        })();
         flowEngine.recheckAuto('SALES', contractId);
-        res.json({ success: true, count: uniqueSns.length });
+        res.json({ success: true, count: uniqueSns.length, doc_no: docNo });
     } catch (e: any) {
-        console.error('销售出库失败', e);
-        res.status(500).json({ error: '销售出库失败' });
+        sendStockError(res, e, '销售出库失败');
     }
 });
 
@@ -5135,7 +5060,7 @@ const buildDeviceHistory = (sn: string) => {
         WHERE i.serial_number = ? ORDER BY s.id
     `).all(sn) as any[];
     docs.forEach(d => {
-        const meta = DOC_EVENTS[d.business_type] ?? { title: d.business_type, type: 'MOVEMENT' };
+        const meta = DOC_EVENTS[d.business_type] ?? { title: movementTypeLabel(String(d.business_type).replace(/_REVERSAL$/, '')) + (String(d.business_type).endsWith('_REVERSAL') ? '冲红' : ''), type: String(d.business_type).endsWith('_REVERSAL') ? 'REVERSAL' : 'MOVEMENT' };
         const parts = [d.doc_no, d.warehouse ? `仓库: ${d.warehouse}` : '', d.company_name || '', d.reversal_reason ? `原因: ${d.reversal_reason}` : ''].filter(Boolean);
         events.push({ date: d.movement_date, title: meta.title, description: parts.join('，'), type: meta.type, seq: d.id });
     });
@@ -5177,19 +5102,17 @@ app.get('/api/device-history/:sn', (req, res) => {
 
 // 8. INVENTORY & STATS
 app.get('/api/inventory', (req, res) => {
-    // Join with products to get standard_price
+    // 按产品、仓库汇总在库：序列号设备 + 数量物料余额（S5 仓库主数据）
     const rows = db.prepare(`
-        SELECT 
-            d.product_model_id, 
-            d.model_name, 
-            d.model_code, 
-            d.location as warehouse, 
-            p.standard_price,
-            COUNT(*) as quantity 
-        FROM devices d
-        LEFT JOIN products p ON d.product_model_id = p.id
-        WHERE d.status_id = 'STOCK' 
-        GROUP BY d.product_model_id, d.location
+        SELECT t.product_model_id, p.model_name, p.model_code, w.name AS warehouse, t.warehouse_id, w.type AS warehouse_type, p.standard_price, SUM(t.quantity) AS quantity
+        FROM (
+            SELECT product_model_id, warehouse_id, COUNT(*) AS quantity FROM devices WHERE status_id = 'STOCK' GROUP BY product_model_id, warehouse_id
+            UNION ALL
+            SELECT product_id, warehouse_id, SUM(quantity) FROM stock_balances GROUP BY product_id, warehouse_id HAVING SUM(quantity) > 0
+        ) t
+        LEFT JOIN products p ON p.id = t.product_model_id
+        LEFT JOIN warehouses w ON w.id = t.warehouse_id
+        GROUP BY t.product_model_id, t.warehouse_id
     `).all();
     
     // Calculate total value
@@ -5314,7 +5237,7 @@ app.get('/api/stats', (req, res) => {
                SUM(CASE WHEN quantity > 0 THEN quantity ELSE 0 END) as inbound,
                SUM(CASE WHEN quantity < 0 THEN -quantity ELSE 0 END) as outbound
         FROM stock_movements
-        WHERE movement_date >= date('now','start of month','-5 months')
+        WHERE movement_date >= date('now','start of month','-5 months') AND COALESCE(internal, 0) = 0
         GROUP BY ym
         ORDER BY ym ASC
     `).all() as any[];
@@ -5808,6 +5731,11 @@ app.put('/api/returns/:id/process', (req, res) => {
         if (replacementDev.status_id !== 'STOCK') {
             return res.status(409).json({ error: '换货设备必须处于在库状态' });
         }
+        try {
+            warehouse.ledger.assertUsable([replacementDev.serial_number], null);
+        } catch (e: any) {
+            return sendStockError(res, e, 'RMA 处理失败');
+        }
         
         // Property 6: 换货设备型号一致性
         // Requirements: 3.2 - 验证换货设备与退回设备为同型号产品
@@ -5853,7 +5781,9 @@ app.put('/api/returns/:id/process', (req, res) => {
 
         // 处理设备状态
         if (result === 'OK') {
-            db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库' WHERE serial_number=?").run(rma.device_sn);
+            // 检验合格回库：回到原仓库（已停用则默认总仓），位置文本同步（S5）
+            const back = warehouse.ledger.warehouse(originalDev.warehouse_id)?.status === 'ACTIVE' ? warehouse.ledger.warehouse(originalDev.warehouse_id)! : warehouse.ledger.defaultWarehouse();
+            db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库', warehouse_id = ?, bin_id = 0, location = ? WHERE serial_number=?").run(back.id, back.name, rma.device_sn);
         } else {
             db.prepare("UPDATE devices SET status_id='SCRAP', status_name='已报废' WHERE serial_number=?").run(rma.device_sn);
             // Log Movement: Scrap Out
@@ -6009,6 +5939,12 @@ app.post('/api/loans', (req, res) => {
     if (notStock.length > 0) {
         return res.status(409).json({ error: '所选设备必须全部处于在库(STOCK)状态' });
     }
+    // S5：所在仓库计入可用、未被合同预留
+    try {
+        warehouse.ledger.assertUsable(devices.map((d) => d.serial_number), null);
+    } catch (e: any) {
+        return sendStockError(res, e, '创建借出单失败');
+    }
 
     const modelNames = [...new Set(devices.map(d => d.model_name))].join(', ');
     const snList = devices.map(d => d.serial_number);
@@ -6055,26 +5991,20 @@ app.post('/api/loans', (req, res) => {
             actorId()
         );
 
-        db.prepare(`UPDATE devices SET status_id='LOAN', status_name='借出中', current_company_name=? WHERE id IN (${placeholders})`)
-            .run(borrowerName, ...deviceIds);
-
-        devices.forEach(d => {
-            createMovement(
-                d.product_model_id,
-                d.model_name,
-                d.location,
-                'LOAN_OUT',
-                '借出出库',
-                -1,
-                data.loan_no,
-                null,
-                null,
-                borrowerId,
-                borrowerName,
-                terminalCustomerId,
-                terminalCustomerName
-            );
+        // 借出出库（S5 经库存账）：按产品、所在位置分组
+        const groups = new Map<string, { product_id: number; warehouse_id: number; bin_id: number; sns: string[] }>();
+        devices.forEach((d) => {
+            const key = `${d.product_model_id}:${d.warehouse_id}:${d.bin_id ?? 0}`;
+            if (!groups.has(key)) groups.set(key, { product_id: d.product_model_id, warehouse_id: d.warehouse_id, bin_id: d.bin_id ?? 0, sns: [] });
+            groups.get(key)!.sns.push(d.serial_number);
         });
+        warehouse.ledger.postStockDocument({
+            prefix: 'LO', business_type: 'LOAN_OUT', direction: 'OUT', company_id: borrowerId, company_name: borrowerName,
+            terminal_customer_id: terminalCustomerId, terminal_customer_name: terminalCustomerName, ref_type: 'LOAN', ref_id: Number(info.lastInsertRowid),
+            remarks: `借出单 ${data.loan_no ?? ''}`.trim(),
+            lines: Array.from(groups.values()).map((g) => ({ product_id: g.product_id, serial_numbers: g.sns, from: { warehouse_id: g.warehouse_id, bin_id: g.bin_id }, to: null, out_status: 'LOAN' })),
+        });
+        db.prepare(`UPDATE devices SET current_company_name=? WHERE id IN (${placeholders})`).run(borrowerName, ...deviceIds);
 
         return info.lastInsertRowid;
     });
@@ -6083,8 +6013,7 @@ app.post('/api/loans', (req, res) => {
         const newId = tx();
         res.json({ id: newId });
     } catch (e: any) {
-        console.error('创建借出单失败', e);
-        res.status(500).json({ error: '创建借出单失败' });
+        sendStockError(res, e, '创建借出单失败');
     }
 });
 app.put('/api/loans/:id/close', (req, res) => {
@@ -6100,27 +6029,34 @@ app.put('/api/loans/:id/close', (req, res) => {
         return res.status(400).json({ error: '仅借出中的单据允许归还入库' });
     }
 
-    db.prepare("UPDATE loan_orders SET status='RETURNED', return_date=? WHERE id=?").run(new Date().toISOString().split('T')[0], id);
-    const sns = JSON.parse(loan.device_sn_list);
-    sns.forEach((sn: string) => {
-        db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库', current_company_name=NULL WHERE serial_number=?").run(sn);
-        const dev = db.prepare("SELECT * FROM devices WHERE serial_number=?").get(sn) as any;
-        createMovement(
-            dev.product_model_id,
-            dev.model_name,
-            dev.location,
-            'LOAN_RETURN',
-            '归还入库',
-            1,
-            loan.loan_no,
-            null,
-            null,
-            loan.borrower_id || null,
-            loan.borrower_name || null,
-            loan.terminal_customer_id || null,
-            loan.terminal_customer_name || null
-        );
-    });
+    const sns: string[] = JSON.parse(loan.device_sn_list);
+    try {
+        db.transaction(() => {
+            db.prepare("UPDATE loan_orders SET status='RETURNED', return_date=? WHERE id=?").run(new Date().toISOString().split('T')[0], id);
+            // 归还入库（S5 经库存账）：回到借出前所在的仓库；仍在借出中的才入库
+            const back = sns.map((sn) => db.prepare('SELECT * FROM devices WHERE serial_number = ?').get(sn) as any).filter((d) => d && d.status_id === 'LOAN');
+            const groups = new Map<string, { product_id: number; warehouse_id: number; bin_id: number; sns: string[] }>();
+            const fallback = warehouse.ledger.defaultWarehouse().id;
+            back.forEach((d) => {
+                const wh = warehouse.ledger.warehouse(d.warehouse_id)?.status === 'ACTIVE' ? d.warehouse_id : fallback;
+                const key = `${d.product_model_id}:${wh}:${wh === d.warehouse_id ? d.bin_id ?? 0 : 0}`;
+                if (!groups.has(key)) groups.set(key, { product_id: d.product_model_id, warehouse_id: wh, bin_id: wh === d.warehouse_id ? d.bin_id ?? 0 : 0, sns: [] });
+                groups.get(key)!.sns.push(d.serial_number);
+            });
+            if (groups.size > 0) {
+                warehouse.ledger.postStockDocument({
+                    prefix: 'LR', business_type: 'LOAN_RETURN', direction: 'IN', company_id: loan.borrower_id || null, company_name: loan.borrower_name || null,
+                    terminal_customer_id: loan.terminal_customer_id || null, terminal_customer_name: loan.terminal_customer_name || null, ref_type: 'LOAN', ref_id: id,
+                    remarks: `借出单 ${loan.loan_no ?? ''} 归还`.trim(),
+                    lines: Array.from(groups.values()).map((g) => ({ product_id: g.product_id, serial_numbers: g.sns, from: null, to: { warehouse_id: g.warehouse_id, bin_id: g.bin_id } })),
+                });
+            }
+            const clear = db.prepare('UPDATE devices SET current_company_name = NULL WHERE serial_number = ?');
+            back.forEach((d) => clear.run(d.serial_number));
+        })();
+    } catch (e: any) {
+        return sendStockError(res, e, '归还入库失败');
+    }
     res.json({success:true});
 });
 
@@ -7823,6 +7759,9 @@ export { setChannelAdapters } from './notify';
 /** 供测试：生成设备码校验码 */
 export const deviceCodeSig = (sn: string) => signDeviceCode(sn, qrSecret(), (key, msg) => new Uint8Array(createHmac('sha256', key).update(msg).digest()));
 
+/** 供测试：按指定时间跑一次仓储调度（确认环节超时、每日仓储提醒） */
+export const runWarehouseJobsAt = (now?: Date) => runWarehouseJobs(db, warehouseJobDeps, now);
+
 /** 供测试按指定时间跑一次款项到期提醒 */
 export const runFinanceScheduler = (now?: Date) => runPaymentTermScheduler(db, financeService, now);
 
@@ -7846,10 +7785,12 @@ export const startServer = (port: number = PORT) => {
     runTerms();
     // 通知调度：EMS_NO_LISTEN=1（测试）时不自动启动，测试用 runDispatcherOnce / runNotifyTickAt 指定时间驱动
     const stopNotify = process.env.EMS_NO_LISTEN === '1' ? () => undefined : startNotifyJobs(db, notifyService, digestDeps, () => flowEngine.calendar());
+    const stopWarehouse = process.env.EMS_NO_LISTEN === '1' ? () => undefined : startWarehouseJobs(db, warehouseJobDeps);
     stopFlowScheduler = () => {
         stopFlow();
         clearInterval(termTimer);
         stopNotify();
+        stopWarehouse();
     };
     server = app.listen(port, () => {
         const actualPort = (server?.address() as any)?.port ?? port;

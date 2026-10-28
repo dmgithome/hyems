@@ -6,6 +6,9 @@ import {
   calculateSuggestedDeduction as calculateSharedSuggestedDeduction,
 } from './shared/domain/business';
 import type { TriggerEvent as TermTriggerEvent, InvoiceRule as TermInvoiceRule, TermStatus as TermStatusCode } from './shared/domain/paymentTerms';
+import type { WarehouseType, TrackMode, TransferStatus, OldPartDisposal, ScrapReason, ScrapStatus } from './shared/domain/inventory';
+import type { StocktakeKind, StocktakeStatus, StocktakeDiffType, DiffReasonCode, DiffAction } from './shared/domain/stocktake';
+import type { ConfirmBizType, ConfirmHandlerType, ConfirmStatus, ConfirmStepConfig } from './shared/domain/confirmFlow';
 
 // Enum Types
 export enum StockMovementType {
@@ -41,6 +44,12 @@ export interface ProductModel {
   // Material Properties
   material_attribute?: 'FINISHED' | 'PART'; // FINISHED=成品, PART=原材料/子件
   bom?: BOMItem[]; // Only relevant if FINISHED
+
+  // 库存设置（S5）：管理方式（成品只能按序列号）、单位、安全 / 最高库存
+  track_mode?: TrackMode;
+  unit?: string | null;
+  safety_qty?: number | null;
+  max_qty?: number | null;
 }
 
 export interface Company {
@@ -255,6 +264,11 @@ export interface Device {
   // Relationships
   purchase_contract_id?: number;
   sales_contract_id?: number;
+
+  // S5：所在仓库、库位、入库时间
+  warehouse_id?: number | null;
+  bin_id?: number | null;
+  inbound_at?: string | null;
 
   // Dynamic Fields
   custom_fields?: Record<string, any>;
@@ -2514,4 +2528,605 @@ export interface StockReverseCheck {
   direction: 'IN' | 'OUT';
   can_reverse: boolean;
   items: Array<{ serial_number: string; product_name: string; reversed_at: string | null; device_status: string; downstream: string[]; eligible: boolean; reason: string | null }>;
+  /** S5：经库存账的单据（领用、盘点调整、数量物料出入库）按通用冲红，数量行可部分冲红 */
+  generic?: boolean;
+  quantity_lines?: Array<{ line_id: number; product_id: number; product_name: string; quantity: number; remaining: number }>;
+}
+
+// ============================================
+// 仓储作业（S5）：仓库与库位、库存查看、验收、预留、调拨、领用、报废、确认环节、盘点、资产核对
+// 枚举与中文名在 shared/domain/inventory.ts、stocktake.ts、confirmFlow.ts
+// ============================================
+
+export type { WarehouseType, TrackMode, ConfirmBizType, ConfirmStepConfig };
+
+export interface WarehouseBin {
+  id: number;
+  warehouse_id: number;
+  code: string;
+  remark?: string | null;
+  status: 'ACTIVE' | 'DISABLED';
+}
+
+export interface Warehouse {
+  id: number;
+  code: string;
+  name: string;
+  type: WarehouseType;
+  counts_available: boolean;
+  terminal_customer_id?: number | null;
+  terminal_customer_name?: string | null;
+  address?: string | null;
+  status: 'ACTIVE' | 'DISABLED';
+  created_at?: string;
+  manager_ids: number[];
+  manager_names: string[];
+  bin_count: number;
+  stock_quantity: number;
+  /** 系统仓库（在途、待检、不合格、维修）：不能新建同类、不能停用 */
+  system: boolean;
+}
+
+export interface WarehouseDetail extends Warehouse {
+  bins: WarehouseBin[];
+}
+
+export interface WarehouseInput {
+  code?: string;
+  name?: string;
+  type?: WarehouseType;
+  terminal_customer_id?: number | null;
+  address?: string | null;
+  manager_ids?: number[];
+  status?: 'ACTIVE' | 'DISABLED';
+}
+
+export interface BinLabels {
+  warehouse: { id: number; code: string; name: string };
+  labels: Array<{ bin_id: number; code: string; text: string; title: string }>;
+}
+
+export interface StockSummaryWarehouseRow {
+  warehouse_id: number;
+  warehouse_name: string;
+  warehouse_type: WarehouseType;
+  counts_available: boolean;
+  on_hand: number;
+  reserved: number;
+  available: number;
+}
+
+export interface StockSummaryProduct {
+  product_id: number;
+  model_name: string;
+  model_code?: string | null;
+  track_mode: TrackMode;
+  unit?: string | null;
+  on_hand: number;
+  reserved: number;
+  available: number;
+  inspecting: number;
+  nonconforming: number;
+  in_repair: number;
+  in_transit: number;
+  purchase_on_way: number;
+  safety_qty: number | null;
+  max_qty: number | null;
+  below_safety: boolean;
+  above_max: boolean;
+  /** 无金额权限时为 null */
+  amount: number | null;
+  warehouses: StockSummaryWarehouseRow[];
+}
+
+export interface StockSummary {
+  products: StockSummaryProduct[];
+  amount_visible: boolean;
+}
+
+export interface StockSerialRow {
+  id: number;
+  serial_number: string;
+  product_model_id: number;
+  model_name: string;
+  warehouse_id: number;
+  warehouse_name: string | null;
+  warehouse_type: WarehouseType | null;
+  bin_id: number | null;
+  bin_code: string | null;
+  inbound_at: string | null;
+  source: string | null;
+  reserved_contract_id: number | null;
+  reserved_contract_no: string | null;
+  reservation_id: number | null;
+  age_days: number | null;
+}
+
+export interface StockSettingsInput {
+  track_mode?: TrackMode;
+  unit?: string | null;
+  safety_qty?: number | null;
+  max_qty?: number | null;
+}
+
+// ---------------- 确认环节 ----------------
+export interface ConfirmTaskRow {
+  id: number;
+  flow_id: number;
+  biz_type: ConfirmBizType;
+  biz_id: number;
+  round_no: number;
+  step_seq: number;
+  step_name: string;
+  handler_id: number;
+  principal_id: number | null;
+  status: string;
+  arrived_at: string;
+  warn_at: string | null;
+  due_at: string | null;
+  done_at: string | null;
+  comment: string | null;
+}
+
+export interface ConfirmTaskView extends ConfirmTaskRow {
+  handler_name: string;
+  principal_name: string | null;
+  mine: boolean;
+}
+
+export interface ConfirmLog {
+  id: number;
+  biz_type: ConfirmBizType;
+  biz_id: number;
+  task_id: number | null;
+  action: string;
+  operator_id: number | null;
+  operator: string | null;
+  source: string;
+  comment: string | null;
+  created_at: string;
+}
+
+export interface ConfirmFlowView {
+  id: number;
+  biz_type: ConfirmBizType;
+  biz_id: number;
+  round_no: number;
+  status: ConfirmStatus;
+  current_seq: number | null;
+  submitter_id: number;
+  submitter_name: string;
+  amount: number | null;
+  warehouse_id: number | null;
+  biz_no: string | null;
+  title: string | null;
+  started_at: string;
+  finished_at: string | null;
+  steps: ConfirmStepConfig[];
+  tasks: ConfirmTaskView[];
+  logs: ConfirmLog[];
+  can_withdraw: boolean;
+}
+
+export interface MyConfirmTask extends ConfirmTaskRow {
+  biz_no: string | null;
+  title: string | null;
+  submitter_id: number;
+  amount: number | null;
+  biz_label: string;
+  submitter_name: string;
+}
+
+export interface ConfirmTaskDetail {
+  task: ConfirmTaskRow;
+  flow: ConfirmFlowView | null;
+  biz_label: string;
+}
+
+export interface ConfirmConfigs {
+  biz_types: Record<ConfirmBizType, string>;
+  handler_types: Record<ConfirmHandlerType, string>;
+  configs: Record<ConfirmBizType, ConfirmStepConfig[]>;
+}
+
+// ---------------- 到货验收 ----------------
+export type InspectionCheckCode = 'APPEARANCE' | 'ACCESSORIES' | 'CERTIFICATE' | 'POWER_ON';
+
+export interface InspectionLine {
+  id: number;
+  arrival_doc_id: number;
+  contract_id: number;
+  contract_line_id: number;
+  product_id: number;
+  serial_number: string | null;
+  quantity: number;
+  /** null = 待检；PASS / FAIL / CONCESSION（让步接收后）/ RETURNED（已退供应商）/ REVERSED（入库已冲红） */
+  result: 'PASS' | 'FAIL' | 'CONCESSION' | 'RETURNED' | 'REVERSED' | null;
+  checks: Partial<Record<InspectionCheckCode, boolean>> | null;
+  reason: string | null;
+  target_warehouse_id: number | null;
+  target_bin_id: number | null;
+  intended_warehouse_id: number | null;
+  inspector_id: number | null;
+  inspected_at: string | null;
+  disposal: 'RETURN_SUPPLIER' | 'CONCESSION' | null;
+  disposal_doc_id: number | null;
+  created_at: string;
+  model_name: string;
+  model_code?: string | null;
+  material_attribute?: string | null;
+  track_mode: TrackMode;
+  contract_no: string | null;
+  supplier_name: string | null;
+  arrival_doc_no: string | null;
+  intended_warehouse_name: string | null;
+  target_warehouse_name: string | null;
+  waiting_days: number | null;
+  confirm: ConfirmFlowView | null;
+}
+
+export interface InspectionResultInput {
+  line_id: number;
+  result: 'PASS' | 'FAIL';
+  quantity?: number;
+  checks?: Partial<Record<InspectionCheckCode, boolean>>;
+  reason?: string;
+  target_warehouse_id?: number;
+  target_bin_id?: number;
+}
+
+// ---------------- 预留 ----------------
+export interface ReservationLine {
+  id: number;
+  product_model_id: number;
+  product_name: string;
+  track_mode: TrackMode;
+  quantity: number;
+  shipped: number;
+  reserved: number;
+  need: number;
+  available: number;
+  purchase_on_way: number;
+  shortage: string | null;
+  warehouses: StockSummaryWarehouseRow[];
+}
+
+export interface StockReservation {
+  id: number;
+  contract_id: number;
+  contract_line_id: number;
+  product_id: number;
+  serial_number: string | null;
+  quantity: number;
+  warehouse_id: number;
+  warehouse_name: string | null;
+  status: 'ACTIVE' | 'CONSUMED' | 'RELEASED';
+  created_by: number;
+  created_at: string;
+  closed_at: string | null;
+  release_reason: string | null;
+  consumed_doc_no?: string | null;
+}
+
+export interface ReservationsView {
+  contract: { id: number; contract_no: string; audit_status: string | null; owner_id: number | null };
+  lines: ReservationLine[];
+  reservations: StockReservation[];
+}
+
+export interface ReservationCreateInput {
+  line_id: number;
+  warehouse_id?: number;
+  quantity?: number;
+  serial_numbers?: string[];
+}
+
+// ---------------- 调拨 ----------------
+export interface TransferLine {
+  id: number;
+  transfer_id: number;
+  product_id: number;
+  serial_number: string | null;
+  quantity: number;
+  received_quantity: number;
+  rejected_quantity: number;
+  diff_reason: string | null;
+  from_bin_id: number | null;
+  from_bin_code: string | null;
+  model_name: string;
+  model_code?: string | null;
+  track_mode: TrackMode;
+}
+
+export interface TransferOrder {
+  id: number;
+  transfer_no: string;
+  from_warehouse_id: number;
+  to_warehouse_id: number;
+  reason: string;
+  eta: string | null;
+  status: TransferStatus;
+  receiver_id: number | null;
+  out_doc_id: number | null;
+  reverse_of_id?: number | null;
+  cancel_reason?: string | null;
+  proxy_reason?: string | null;
+  created_by: number;
+  created_at: string;
+  sent_at: string | null;
+  finished_at: string | null;
+  from_warehouse_name: string;
+  to_warehouse_name: string;
+  created_by_name: string;
+  receiver_names: string[];
+  lines: TransferLine[];
+  can_receive: boolean;
+  can_proxy_receive: boolean;
+  can_reassign: boolean;
+}
+
+export interface TransferCreateInput {
+  from_warehouse_id: number;
+  to_warehouse_id: number;
+  reason: string;
+  eta?: string | null;
+  lines: Array<{ serial_number?: string; serial_numbers?: string[]; product_id?: number; quantity?: number; from_bin_id?: number | null }>;
+  send?: boolean;
+}
+
+export interface TransferReceiveInput {
+  lines: Array<{ id: number; received?: number; rejected?: number; reason?: string; to_bin_id?: number | null }>;
+  proxy_reason?: string;
+}
+
+// ---------------- 领用 ----------------
+export interface MaterialIssueLine {
+  id: number;
+  issue_id: number;
+  product_id: number;
+  serial_number: string | null;
+  quantity: number;
+  returned_quantity: number;
+  bin_id: number | null;
+  old_part_sn: string | null;
+  old_part_disposal: OldPartDisposal;
+  old_part_received_at: string | null;
+  old_part_doc_id: number | null;
+  model_name: string;
+  model_code?: string | null;
+  track_mode: TrackMode;
+}
+
+export interface MaterialIssue {
+  id: number;
+  issue_no: string;
+  warehouse_id: number;
+  purpose: 'REPAIR' | 'OTHER';
+  repair_ticket_id: number | null;
+  purpose_text: string | null;
+  status: string;
+  out_doc_id: number | null;
+  created_by: number;
+  created_at: string;
+  warehouse_name: string | null;
+  created_by_name: string;
+  repair_ticket: { id: number; ticket_no: string; device_sn: string | null; terminal_customer_name: string | null } | null;
+  out_doc: { id: number; doc_no: string; reversed: number } | null;
+  lines: MaterialIssueLine[];
+}
+
+export interface MaterialIssueCreateInput {
+  warehouse_id?: number;
+  purpose: 'REPAIR' | 'OTHER';
+  repair_ticket_id?: number | null;
+  purpose_text?: string;
+  lines: Array<{ serial_number?: string; product_id?: number; quantity?: number; bin_id?: number | null; old_part_sn?: string; old_part_disposal?: OldPartDisposal }>;
+}
+
+// ---------------- 报废 ----------------
+export interface ScrapLine {
+  id: number;
+  scrap_id: number;
+  product_id: number;
+  serial_number: string | null;
+  quantity: number;
+  warehouse_id: number;
+  bin_id: number | null;
+  amount: number | null;
+  model_name: string;
+  model_code?: string | null;
+  warehouse_name: string | null;
+}
+
+export interface ScrapOrder {
+  id: number;
+  scrap_no: string;
+  reason_code: ScrapReason;
+  opinion: string;
+  data_cleared: number;
+  photo_attachment_ids: number[];
+  source: string;
+  source_ref: string | null;
+  status: ScrapStatus;
+  out_doc_id: number | null;
+  out_doc_no: string | null;
+  disposal_mode: string | null;
+  disposal_date: string | null;
+  disposal_note?: string | null;
+  cancel_reason?: string | null;
+  created_by: number;
+  created_by_name: string;
+  created_at: string;
+  total_amount: number | null;
+  lines: ScrapLine[];
+  confirm: ConfirmFlowView | null;
+}
+
+export interface ScrapInput {
+  reason_code: ScrapReason;
+  opinion: string;
+  data_cleared?: boolean;
+  photo_attachment_ids?: number[];
+  lines: Array<{ serial_number?: string; product_id?: number; quantity?: number; warehouse_id?: number; bin_id?: number | null }>;
+  submit?: boolean;
+}
+
+// ---------------- 盘点 ----------------
+export interface StocktakeScope {
+  warehouse_ids: number[];
+  bin_ids?: number[] | null;
+  product_ids?: number[] | null;
+}
+
+export interface StocktakeAssignment {
+  stocktake_id: number;
+  user_id: number;
+  bin_ids: number[];
+  submitted_at: string | null;
+  submitted_by: number | null;
+  user_name: string;
+  submitted_by_name: string | null;
+}
+
+interface StocktakeBase {
+  id: number;
+  stocktake_no: string;
+  kind: StocktakeKind;
+  scope: StocktakeScope;
+  status: StocktakeStatus;
+  planned_date: string;
+  reviewer_id: number;
+  reviewer_name: string;
+  schedule_id: number | null;
+  snapshot_at: string | null;
+  submitted_at: string | null;
+  finished_at: string | null;
+  void_reason: string | null;
+  created_by: number | null;
+  created_at: string;
+  warehouse_names: string[];
+}
+
+export interface StocktakeListItem extends StocktakeBase {
+  counter_names: string[];
+  submitted: number;
+  counters: number;
+  my_role: 'COUNTER' | 'REVIEWER' | null;
+}
+
+export interface StocktakeDetail extends StocktakeBase {
+  created_by_name: string | null;
+  reviewed_at?: string | null;
+  diff_amount?: number | null;
+  assignments: StocktakeAssignment[];
+  confirm: ConfirmFlowView | null;
+  adjust_docs: Array<{ id: number; doc_no: string; business_type: string; reversed: number }>;
+  partially_reversed: boolean;
+  me: { is_counter: boolean; is_reviewer: boolean; can_manage: boolean } | null;
+}
+
+export interface StocktakeProgress {
+  status: StocktakeStatus;
+  counted: number;
+  uncounted: number;
+  diffs: number;
+  diff_breakdown: Record<string, number>;
+  my_scans: number | null;
+  my_submitted_at: string | null;
+  uncounted_list: Array<{ product_id: number; product_name: string; serial_number: string | null; warehouse_name?: string | null; bin_code: string | null; book_quantity: number }>;
+  recent: Array<{ id: number; serial_number: string | null; product_name: string | null; quantity: number | null; feedback: string | null; warehouse_name?: string | null; bin_code: string | null; scanned_at: string; superseded: boolean }>;
+}
+
+export interface StocktakeDiff {
+  id: number;
+  stocktake_id: number;
+  diff_type: StocktakeDiffType;
+  product_id: number | null;
+  serial_number: string | null;
+  book_quantity: number;
+  count_quantity: number;
+  book_warehouse_id: number | null;
+  book_bin_id: number | null;
+  found_warehouse_id: number | null;
+  found_bin_id: number | null;
+  book_status_id: string | null;
+  reason_code: DiffReasonCode | null;
+  action: DiffAction | null;
+  note: string | null;
+  amount: number | null;
+  auto_resolved: boolean;
+  resolved_by_doc: string | null;
+  recount_requested: boolean;
+  adjust_doc_id?: number | null;
+  scrap_order_id?: number | null;
+  model_name: string | null;
+  model_code?: string | null;
+  book_warehouse_name: string | null;
+  found_warehouse_name: string | null;
+  book_bin_code: string | null;
+  found_bin_code: string | null;
+  type_label: string;
+  allowed_actions: DiffAction[];
+  book_status_name: string | null;
+}
+
+export interface StocktakeDiffsView {
+  status: StocktakeStatus;
+  amount_visible: boolean;
+  diffs: StocktakeDiff[];
+  reason_labels: Record<DiffReasonCode, string>;
+  action_labels: Record<DiffAction, string>;
+}
+
+export interface StocktakeCreateInput {
+  kind: StocktakeKind;
+  scope: StocktakeScope;
+  planned_date: string;
+  reviewer_id: number;
+  assignments: Array<{ user_id: number; bin_ids?: number[] }>;
+}
+
+export interface StocktakeSchedule {
+  id: number;
+  name: string;
+  kind: StocktakeKind;
+  scope: StocktakeScope;
+  period: 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
+  day_of_period: number;
+  counter_ids: number[];
+  reviewer_id: number;
+  reviewer_name: string;
+  enabled: boolean;
+  last_generated_at: string | null;
+}
+
+export interface StocktakeScheduleInput {
+  name: string;
+  kind: StocktakeKind;
+  scope: StocktakeScope;
+  period: 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
+  day_of_period: number;
+  counter_ids: number[];
+  reviewer_id: number;
+  enabled: boolean;
+}
+
+// ---------------- 年度在用设备核对 ----------------
+export interface AssetCheck {
+  id: number;
+  year: number;
+  terminal_customer_id: number | null;
+  terminal_customer_name: string | null;
+  device_id: number;
+  reason: 'NOT_SEEN' | 'LOCATION_MISMATCH';
+  handler_id: number | null;
+  handler_name: string | null;
+  status: 'PENDING' | 'FOUND' | 'LOCATION_FIXED' | 'LOST' | 'WITHDRAWN';
+  result_note: string | null;
+  result_at: string | null;
+  serial_number: string;
+  model_name: string | null;
+  location: string | null;
+  current_company_name: string | null;
+  last_seen_at: string | null;
 }

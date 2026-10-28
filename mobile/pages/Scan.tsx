@@ -1,6 +1,8 @@
 // 扫码：微信内用 JS-SDK 扫一扫（二维码 + 条码）；手机浏览器用摄像头识别（支持 BarcodeDetector 时）；始终可手动输入
+// 另导出作业页通用的扫码输入（ScanInput）与单个序列号输入（ScanField）
 import React, { useEffect, useRef, useState } from 'react';
 import { Keyboard, ScanLine } from 'lucide-react';
+import { parseScanText } from '../../shared/domain/deviceCode';
 import { go, http, inWechat, loadWx } from '../lib';
 import { Card, Page, useApp } from '../ui';
 
@@ -63,6 +65,80 @@ export async function wechatScan(): Promise<string | null> {
   return new Promise((resolve) => {
     wx.scanQRCode({ needResult: 1, scanType: ['qrCode', 'barCode'], success: (r: any) => resolve(String(r.resultStr || '')), fail: () => resolve(null), cancel: () => resolve(null) });
   });
+}
+
+const LOOP_KEY = 'ems-m-scan-loop';
+
+/**
+ * 作业页扫码输入：微信内点按钮调起扫一扫（可勾“连续扫”，扫完自动再开，点取消停止）；
+ * 手机浏览器点开摄像头连续识别；始终可手动输入或用扫码枪（回车提交）。
+ */
+export function ScanInput({ onCode, label = '扫码', placeholder = '手动输入或扫码枪录入', paused, continuous = false }: {
+  onCode: (text: string) => void | Promise<void>;
+  label?: string;
+  placeholder?: string;
+  paused?: boolean;
+  continuous?: boolean;
+}) {
+  const { toast } = useApp();
+  const wechat = inWechat();
+  const [manual, setManual] = useState('');
+  const [camera, setCamera] = useState(false);
+  const [loop, setLoop] = useState(() => continuous && localStorage.getItem(LOOP_KEY) === '1');
+  const loopRef = useRef(loop);
+  loopRef.current = loop;
+  // 摄像头与连续扫的回调会跨多次渲染，始终调用最新的 onCode（拿到最新的当前库位等）
+  const onCodeRef = useRef(onCode);
+  onCodeRef.current = onCode;
+
+  const scanWechat = async () => {
+    if (!(await loadWx())) return toast('微信扫一扫暂不可用，请手动输入');
+    const text = await wechatScan();
+    if (!text) return;
+    await onCodeRef.current(text);
+    if (loopRef.current) window.setTimeout(() => void scanWechat(), 700);
+  };
+
+  return (
+    <div className="m-stack">
+      {wechat ? (
+        <div className="m-row">
+          <button type="button" className="m-btn primary m-grow" disabled={paused} onClick={() => void scanWechat()}><ScanLine size={18} />{label}</button>
+          {continuous && (
+            <label className="m-row m-small" style={{ flex: 'none' }}>
+              <input type="checkbox" checked={loop} onChange={(e) => { setLoop(e.target.checked); localStorage.setItem(LOOP_KEY, e.target.checked ? '1' : '0'); }} />连续扫
+            </label>
+          )}
+        </div>
+      ) : Detector ? (
+        <>
+          <button type="button" className={`m-btn ${camera ? '' : 'primary'} block`} onClick={() => setCamera(!camera)}><ScanLine size={18} />{camera ? '关闭摄像头' : `${label}（打开摄像头）`}</button>
+          {camera && <CameraScanner onCode={(t) => void onCodeRef.current(t)} paused={paused} />}
+        </>
+      ) : null}
+      <form className="m-row" onSubmit={(e) => { e.preventDefault(); const t = manual.trim(); if (t) void onCodeRef.current(t); setManual(''); }}>
+        <input className="m-input m-grow" value={manual} onChange={(e) => setManual(e.target.value)} placeholder={placeholder} autoCapitalize="characters" autoComplete="off" />
+        <button className="m-btn" disabled={paused}>添加</button>
+      </form>
+    </div>
+  );
+}
+
+/** 单个序列号输入框：可手填，微信内可点图标扫码 */
+export function ScanField({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+  const wechat = inWechat();
+  const pick = async () => {
+    const text = await wechatScan();
+    if (!text) return;
+    const parsed = parseScanText(text);
+    onChange(parsed.kind === 'DEVICE_CODE' ? parsed.sn : parsed.value);
+  };
+  return (
+    <div className="m-row">
+      <input className="m-input m-grow" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} autoCapitalize="characters" autoComplete="off" />
+      {wechat && <button type="button" className="m-icon-btn" aria-label="扫码" onClick={() => void pick()}><ScanLine size={20} /></button>}
+    </div>
+  );
 }
 
 export function ScanPage() {
