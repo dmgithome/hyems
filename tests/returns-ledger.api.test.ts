@@ -199,8 +199,11 @@ describe('退货经库存账', () => {
 
     const deduction = rawDb.prepare(`SELECT * FROM receipt_records WHERE contract_id = ? AND record_kind = 'RETURN_DEDUCTION'`).all(salesId) as any[];
     expect(deduction).toHaveLength(1);
-    expect(deduction[0]).toMatchObject({ amount: -800, receipt_method: '退货抵扣' });
+    expect(deduction[0]).toMatchObject({ amount: -800, receipt_method: '退货抵扣', receipt_date: today });
     expect(Number((rawDb.prepare('SELECT received_amount FROM sales_contracts WHERE id = ?').get(salesId) as any).received_amount)).toBe(receivedBefore - 800);
+    // 已收款由收款记录累加（不是直接扣减），与记录合计一致
+    const sum = Number((rawDb.prepare(`SELECT COALESCE(SUM(amount), 0) AS s FROM receipt_records WHERE contract_id = ? AND COALESCE(confirm_status, 'CONFIRMED') = 'CONFIRMED'`).get(salesId) as any).s);
+    expect(Number((rawDb.prepare('SELECT received_amount FROM sales_contracts WHERE id = ?').get(salesId) as any).received_amount)).toBe(sum);
     expect((await call(`/returns/${id}/process`, { method: 'PUT', body: { result: 'OK' } })).status).toBe(409);
     // 已处理的收货单不能冲红（设备之后已有检验单）
     const check = await ok<any>(`/stock-documents/${order(id).receive_doc_id}/reverse-check`);

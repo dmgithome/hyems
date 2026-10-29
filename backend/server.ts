@@ -5743,14 +5743,7 @@ app.put('/api/returns/:id/process', (req, res) => {
             // Property 5: 退货退款财务数据一致性
             // Requirements: 2.3, 2.4 - 退货退款类型的财务处理
             if (rma.type === 'REFUND' && finalDeduction && finalDeduction > 0 && rma.sales_contract_id) {
-                // 更新销售合同的已收款金额（减去抵扣金额）
-                db.prepare(`
-                    UPDATE sales_contracts 
-                    SET received_amount = COALESCE(received_amount, 0) - ?
-                    WHERE id = ?
-                `).run(finalDeduction, rma.sales_contract_id);
-                
-                // 创建一条负数收款记录用于财务对账
+                // 负数收款记录；已收款与收款进度由记录累加重算（AGENTS：聚合值不直接改写）
                 db.prepare(`
                     INSERT INTO receipt_records (
                         contract_id, amount, receipt_date, receipt_method, 
@@ -5759,13 +5752,14 @@ app.put('/api/returns/:id/process', (req, res) => {
                 `).run(
                     rma.sales_contract_id,
                     -finalDeduction,  // 负数金额
-                    new Date().toISOString().split('T')[0],
+                    localDate(Date.now()),
                     '退货抵扣',
                     `退货单 ${rma.rma_no} 抵扣`,
                     actorName(),
                     actorId(),
                     new Date().toISOString()
                 );
+                syncSalesContractAggregates(rma.sales_contract_id);
             }
 
             // Property 7, 8: 换货设备经库存账换货出库为已售出，关联原销售合同与客户
