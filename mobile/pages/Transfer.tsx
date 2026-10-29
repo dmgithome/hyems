@@ -1,10 +1,10 @@
-// 调拨签收：待我签收的调拨；逐台扫码或勾选签收、数量物料填签收 / 拒收数（拒收写原因），可选放入库位；
+// 调拨签收：待我签收的调拨；逐台扫码或勾选签收、数量物料填签收 / 拒收数（拒收写原因），可选放入库位（启用库位管理时）；
 // 目标负责人不在时转交他人签收；超过 7 天未签收库管负责人可代签（原因必填）。勾选内容存本机草稿，断网不丢。
 import React, { useEffect, useState } from 'react';
 import { CheckSquare } from 'lucide-react';
 import { parseScanText } from '../../shared/domain/deviceCode';
 import { TRANSFER_STATUS_LABELS, type TransferStatus } from '../../shared/domain/inventory';
-import { go, http, shortTime, shouldRenewRequestId, useDraft, useRequestId } from '../lib';
+import { go, http, loadBins, shortTime, shouldRenewRequestId, useDraft, useRequestId } from '../lib';
 import { Card, Empty, Field, Item, Page, Sheet, UserSelect, useApp } from '../ui';
 import { ScanInput } from './Scan';
 
@@ -47,7 +47,7 @@ export function TransferReceivePage({ id }: { id: number }) {
   const { toast } = useApp();
   const [t, setT] = useState<any>(null);
   const [error, setError] = useState('');
-  const [bins, setBins] = useState<Array<{ id: number; code: string; status: string }>>([]);
+  const [bins, setBins] = useState<Array<{ id: number; code: string }>>([]);
   const [draft, setDraft, clearDraft] = useDraft(`transfer-receive:${id}`, { marks: {} as Record<string, Mark>, bin_id: 0, proxy_reason: '' });
   const [hint, setHint] = useState<{ tone: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -60,8 +60,8 @@ export function TransferReceivePage({ id }: { id: number }) {
     try {
       const v = await http<any>(`/transfers/${id}`);
       setT(v);
-      const w = await http<any>(`/warehouses/${v.to_warehouse_id}`).catch(() => null);
-      setBins((w?.bins ?? []).filter((b: any) => b.status !== 'DISABLED'));
+      // 未启用库位管理时没有库位可选
+      setBins(await loadBins(v.to_warehouse_id).catch(() => []));
     } catch (e: any) {
       setError(e.message);
     }
@@ -127,7 +127,7 @@ export function TransferReceivePage({ id }: { id: number }) {
       const r = await http<any>(`/transfers/${id}/receive`, {
         method: 'POST', requestId,
         body: {
-          lines: payload.map((x) => ({ id: x.id, received: x.received, rejected: x.rejected, reason: x.reason || undefined, to_bin_id: draft.bin_id || undefined })),
+          lines: payload.map((x) => ({ id: x.id, received: x.received, rejected: x.rejected, reason: x.reason || undefined, to_bin_id: (bins.length && draft.bin_id) || undefined })),
           proxy_reason: proxy ? draft.proxy_reason.trim() : undefined,
         },
       });

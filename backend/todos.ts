@@ -10,6 +10,7 @@ import type Database from 'better-sqlite3';
 import { addDays } from '../shared/domain/paymentTerms';
 import { localDate, localDayStart } from '../shared/domain/workCalendar';
 import { sortTodos, type TodoItem, type TodoSla, type TodoType } from '../shared/domain/myTodos';
+import { isMyPlan, staffTerminalIds } from '../shared/domain/siteOps';
 import { currentUser, scopeFilter } from './auth';
 import type { AuthUser } from './auth/context';
 import { FlowError, nowIso } from './flow/common';
@@ -129,16 +130,26 @@ export function createTodoCollector(db: Database.Database, deps: TodoDeps) {
       });
     }
 
-    // S6 巡查养护计划：派给我的、已到执行期的未完成计划，按医院汇总
+    // S6 巡查养护计划：我的计划（派给我的，加上我驻场医院的，规则同 isMyPlan）、已到执行期的未完成计划，按医院汇总
     if (can('site.inspect')) {
       section('巡查计划', () => {
-        const rows = db.prepare(`
-          SELECT COALESCE(terminal_customer_id, 0) AS tid, COUNT(*) AS n,
-            SUM(CASE WHEN status = 'OVERDUE' OR due_date < ? THEN 1 ELSE 0 END) AS overdue, MIN(due_date) AS due
-          FROM maintenance_plans WHERE engineer_id = ? AND status IN ('PENDING', 'OVERDUE') AND plan_date <= ?
-          GROUP BY COALESCE(terminal_customer_id, 0)
-        `).all(today, user.id, today) as Array<{ tid: number; n: number; overdue: number; due: string }>;
-        for (const r of rows) {
+        const staff = staffTerminalIds(user.id, db.prepare(`SELECT terminal_customer_id, site_staff_ids FROM site_profiles WHERE site_staff_ids IS NOT NULL AND site_staff_ids <> '[]'`).all() as any[]);
+        const actor = { id: user.id, opsLead: false, staffTerminalIds: staff };
+        const open = (db.prepare(`
+          SELECT engineer_id, terminal_customer_id, status, due_date FROM maintenance_plans
+          WHERE status IN ('PENDING', 'OVERDUE') AND plan_date <= ? AND (engineer_id = ?${staff.length ? ` OR terminal_customer_id IN (${staff.map(() => '?').join(',')})` : ''})
+        `).all(today, user.id, ...staff) as Array<{ engineer_id: number | null; terminal_customer_id: number | null; status: string; due_date: string }>)
+          .filter((p) => isMyPlan(p, actor));
+        const byTerminal = new Map<number, { tid: number; n: number; overdue: number; due: string }>();
+        for (const p of open) {
+          const tid = p.terminal_customer_id ?? 0;
+          const g = byTerminal.get(tid) ?? { tid, n: 0, overdue: 0, due: p.due_date };
+          g.n += 1;
+          if (p.status === 'OVERDUE' || p.due_date < today) g.overdue += 1;
+          if (p.due_date < g.due) g.due = p.due_date;
+          byTerminal.set(tid, g);
+        }
+        for (const r of byTerminal.values()) {
           push({
             type: 'PLAN', id: r.tid, title: `巡查养护 ${r.n} 项${r.overdue ? `（${r.overdue} 项已逾期）` : ''}`, subtitle: terminalName(r.tid), count: r.n,
             due_at: r.due, sla: dateSla(r.due, r.overdue > 0), target: { tab: 'maintenance', id: r.tid, params: { view: 'PLANS' } }, mobile_path: '#/plans',

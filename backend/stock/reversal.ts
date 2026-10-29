@@ -12,8 +12,11 @@ import type { Ledger } from '../warehouse/ledger';
 
 type Kind = 'PURCHASE' | 'SALES';
 
-/** S5：经库存账生成的单据按通用冲红（按原单据的变动记录还原设备与数量） */
-const GENERIC_REVERSIBLE = ['ISSUE_OUT', 'STOCKTAKE_GAIN', 'STOCKTAKE_LOSS', 'LOCATION_ADJUST', 'BIN_MOVE'];
+/**
+ * S5：经库存账生成的单据按通用冲红（按原单据的变动记录还原设备与数量）。
+ * 退货收货（RETURN_IN）：收错时冲红，设备回到收货前、退货单回到待收货；已按检验结果处理的不能冲（设备之后已有单据）。
+ */
+const GENERIC_REVERSIBLE = ['ISSUE_OUT', 'STOCKTAKE_GAIN', 'STOCKTAKE_LOSS', 'LOCATION_ADJUST', 'BIN_MOVE', 'RETURN_IN'];
 
 export interface StockReversalDeps {
   generateDocNo(prefix: string): string;
@@ -58,7 +61,7 @@ export function registerStockReversalRoutes(app: Express, db: Database.Database,
     const doc = db.prepare('SELECT * FROM stock_documents WHERE id = ?').get(id) as any;
     if (!doc || !scopeCanSee('STOCK_DOCUMENT', doc)) throw new FlowError(404, '单据不存在');
     if (doc.business_type !== 'PURCHASE_IN' && doc.business_type !== 'SALES_OUT' && !GENERIC_REVERSIBLE.includes(doc.business_type)) {
-      throw new FlowError(400, '只能冲红采购入库、销售出库、领用、盘点调整单、移库单');
+      throw new FlowError(400, '只能冲红采购入库、销售出库、领用、盘点调整单、移库单、退货收货单');
     }
     return doc;
   };

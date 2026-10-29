@@ -105,6 +105,8 @@ describe('盘点（S5）', () => {
     const w = await U.W.client.ok<any>(`/warehouses/${hq}/bins`, { method: 'POST', body: { code: 'A' } });
     binA = w.bins.find((b: any) => b.code === 'A').id;
     binB = (await U.W.client.ok<any>(`/warehouses/${hq}/bins`, { method: 'POST', body: { code: 'B' } })).bins.find((b: any) => b.code === 'B').id;
+    // 下面多数用例按库位盘点：开启库位管理（默认不启用，最后一个用例关闭后验证只分仓库）
+    await U.W.client.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: true } });
   });
 
   afterAll(() => {
@@ -364,5 +366,57 @@ describe('盘点（S5）', () => {
     expect((await U.E.client.call(`/asset-checks/${mine.id}/result`, { method: 'POST', body: { status: 'LOST' } })).data.error).toBe('请填写说明');
     await U.E.client.ok(`/asset-checks/${mine.id}/result`, { method: 'POST', body: { status: 'FOUND', note: '在 3 楼手术室' } });
     expect(device(s).last_seen_at > `${year}-01-01`).toBe(true);
+  });
+
+  it('未启用库位管理：盘点只分仓库（范围、分工不限库位，扫码不记库位，位置不符只比仓库，数量按仓库合计）', async () => {
+    const cab2 = (await admin.ok<{ id: number }>('/products', { method: 'POST', body: { model_code: `ST-CB2-${randomUUID().slice(0, 4)}`, model_name: '药品柜', bom: [], standard_price: 1000 } })).id;
+    const tape = (await admin.ok<{ id: number }>('/products', { method: 'POST', body: { model_code: `ST-TP-${randomUUID().slice(0, 4)}`, model_name: '胶带', material_attribute: 'PART', track_mode: 'QUANTITY', bom: [], standard_price: 2 } })).id;
+    // 启用期间放在 A、B 库位的库存
+    const s = [sn(), sn(), sn()];
+    await purchaseIn(cab2, { serial_numbers: [s[0], s[1]], bin_id: binA }, 2);
+    await purchaseIn(cab2, { serial_numbers: [s[2]], bin_id: binB }, 1);
+    await purchaseIn(tape, { quantity: 4, bin_id: binA }, 4);
+    await purchaseIn(tape, { quantity: 6, bin_id: binB }, 6);
+    await U.W.client.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: false } });
+    await admin.ok('/confirm-configs/STOCKTAKE', { method: 'PUT', body: { steps: [] } });
+    try {
+      // 范围、分工里的库位忽略
+      const st = await U.W.client.ok<any>('/stocktakes', {
+        method: 'POST',
+        body: { kind: 'SPOT', scope: { warehouse_ids: [hq], bin_ids: [binA], product_ids: [cab2, tape] }, planned_date: today, reviewer_id: U.W.id, assignments: [{ user_id: U.W.id, bin_ids: [binA] }] },
+      });
+      expect(st.scope.bin_ids).toBeNull();
+      expect(st.assignments[0].bin_ids).toEqual([]);
+      await U.W.client.ok(`/stocktakes/${st.id}/start`, { method: 'POST', body: {} });
+      const p0 = await U.W.client.ok<any>(`/stocktakes/${st.id}/progress`);
+      // 未盘：3 台柜子 + 胶带按仓库合计 10
+      expect(p0.uncounted).toBe(4);
+      expect(p0.uncounted_list.find((u: any) => !u.serial_number)).toMatchObject({ warehouse_id: hq, bin_id: 0, bin_code: null, book_quantity: 10 });
+
+      // B 库位上扫到账面在 A 的柜子：只比仓库，不算位置不符；库位记 0
+      const up = await U.W.client.ok<any>(`/stocktakes/${st.id}/scans`, {
+        method: 'POST',
+        body: [scan({ bin_id: binB, serial_number: s[0] }), scan({ serial_number: s[1] }), scan({ bin_id: binA, product_id: tape, quantity: 9 })],
+      });
+      expect(up.results.map((r: any) => r.feedback)).toEqual(['OK', 'OK', 'OK']);
+      expect(rawDb.prepare('SELECT DISTINCT bin_id FROM stocktake_scans WHERE stocktake_id = ?').all(st.id)).toEqual([{ bin_id: 0 }]);
+      expect(up.progress.uncounted_list.map((u: any) => u.serial_number)).toEqual([s[2]]);
+      expect((await U.W.client.ok<any>(`/stocktakes/${st.id}/submit`, { method: 'POST', body: { confirm: true } })).stocktake.status).toBe('REVIEWING');
+
+      // 差异：没扫到的那台盘亏；胶带账面 10（两个库位合计）、实盘 9
+      const d = await U.W.client.ok<any>(`/stocktakes/${st.id}/diffs`);
+      const open = d.diffs.filter((x: any) => !x.auto_resolved);
+      expect(open.map((x: any) => [x.diff_type, x.serial_number ?? x.product_id, Number(x.book_quantity), Number(x.count_quantity)]).sort()).toEqual([['LOSS', s[2], 1, 0], ['QTY', tape, 10, 9]].sort());
+      expect(open.every((x: any) => x.book_bin_code === null && x.found_bin_code === null)).toBe(true);
+      await U.W.client.ok(`/stocktakes/${st.id}/diffs/apply-suggestions`, { method: 'POST', body: {} });
+      expect((await U.W.client.ok<any>(`/stocktakes/${st.id}/review-confirm`, { method: 'POST', body: {} })).status).toBe('DONE');
+      // 盘亏 1 卷按仓库扣（A 库位 4 → 3），设备位置不动
+      expect(device(s[2]).status_id).toBe('LOST');
+      expect(device(s[0])).toMatchObject({ status_id: 'STOCK', warehouse_id: hq, bin_id: binA });
+      expect(balance(tape, hq, binA) + balance(tape, hq, binB) + balance(tape, hq, 0)).toBe(9);
+      expect(balance(tape, hq, binA)).toBe(3);
+    } finally {
+      await admin.ok('/confirm-configs/STOCKTAKE', { method: 'PUT', body: { steps: DEFAULT_CONFIRM_STEPS.STOCKTAKE } });
+    }
   });
 });

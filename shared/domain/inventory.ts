@@ -44,6 +44,9 @@ export const STOCK_MOVEMENT_TYPES: Record<string, string> = {
   LOAN_OUT: '借出出库',
   LOAN_RETURN: '归还入库',
   RETURN_IN: '退货入库',
+  // 退货检验（backend/stock/returns.ts）：待检区 → 目标仓库 / 不合格区
+  RETURN_PASS: '退货检验合格',
+  RETURN_FAIL: '退货检验不合格',
   REPLACE_OUT: '换货出库',
   SCRAP_OUT: '报废出库',
   ARRIVAL_IN: '到货待检',
@@ -64,6 +67,9 @@ export const STOCK_MOVEMENT_TYPES: Record<string, string> = {
   // 期初数据导入（WP3）：在库设备、数量余额入库；医院在用设备入库后随即出库到医院
   OPENING: '期初入库',
   OPENING_OUT: '期初在用',
+  // 撤销期初导入（批次撤销）：期初单据的反向单据
+  OPENING_REVERSAL: '期初入库冲红',
+  OPENING_OUT_REVERSAL: '期初在用冲红',
   REVERSAL: '冲红',
 };
 
@@ -405,3 +411,50 @@ export function stockAgeDays(inboundAt: string | null | undefined, today: string
 /** 库存流水中的位置文本：仓库名 + 库位 */
 export const locationText = (warehouseName: string | null | undefined, binCode?: string | null) =>
   [warehouseName || '', binCode || ''].filter(Boolean).join(' / ');
+
+// --------------------------------------------
+// 库位管理开关：默认不启用，库存只分仓库
+// 不启用时：接口收到的库位一律按 0（不分库位），数量物料按仓库合计出库（各库位余额都能用），
+// 已有数据里的库位保留但不显示、不参与判断；移库（同一仓库内换库位）不可用。
+// --------------------------------------------
+/** system_settings 键：'1' 启用；不设或 '0' 不启用（默认） */
+export const BIN_MANAGEMENT_SETTING = 'bin_management';
+
+export const binManagementEnabled = (value: unknown) => String(value ?? '').trim() === '1';
+
+/** 实际使用的库位：未启用时一律 0 */
+export const effectiveBinId = (binId: unknown, enabled: boolean): number => (enabled ? Number(binId) || 0 : 0);
+
+export const BIN_MANAGEMENT_OFF_TEXT = '未启用库位管理，可在仓储设置中开启';
+
+/** 设备的位置文本：在库设备取所在仓库（启用库位管理时加库位），其余用档案上的位置 */
+export const devicePlaceText = (
+  d: { status_id?: string | null; warehouse_name?: string | null; bin_code?: string | null; location?: string | null },
+  binsOn: boolean
+): string => (d.status_id === 'STOCK' && d.warehouse_name ? locationText(d.warehouse_name, binsOn ? d.bin_code : null) : d.location || '');
+
+/** 关闭开关时的提示：已有库存放在库位上时，关闭后这些库存按所在仓库管理（库位不再显示） */
+export function binManagementOffWarning(stockInBins: number): string | null {
+  return stockInBins > 0 ? `还有 ${stockInBins} 件库存记在库位上；关闭后按所在仓库管理，库位不再显示、不参与出入库和盘点` : null;
+}
+
+/**
+ * 不分库位时数量物料从某仓库扣减：先扣“不分库位”（0）的余额，再按库位顺序扣其他库位。
+ * 返回每个库位扣多少；合计不够时返回 null。
+ */
+export function planWarehouseDeduction(balances: Array<{ bin_id: number; quantity: number }>, qty: number): Array<{ bin_id: number; take: number }> | null {
+  const rows = balances
+    .filter((b) => Number(b.quantity) > 1e-9)
+    .sort((a, b) => (a.bin_id === 0 ? -1 : b.bin_id === 0 ? 1 : a.bin_id - b.bin_id));
+  const total = rows.reduce((s, b) => s + Number(b.quantity), 0);
+  if (!(qty > 0) || total + 1e-9 < qty) return null;
+  const out: Array<{ bin_id: number; take: number }> = [];
+  let left = qty;
+  for (const b of rows) {
+    if (left <= 1e-9) break;
+    const take = Math.min(Number(b.quantity), left);
+    out.push({ bin_id: b.bin_id, take: Math.round(take * 1e6) / 1e6 });
+    left = Math.round((left - take) * 1e6) / 1e6;
+  }
+  return out;
+}

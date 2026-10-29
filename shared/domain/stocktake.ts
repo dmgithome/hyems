@@ -148,6 +148,50 @@ export const inScope = (scope: StocktakeScope, warehouseId: number | null | unde
 
 const qtyKey = (productId: number, warehouseId: number, binId: number) => `${productId}:${warehouseId}:${binId}`;
 
+// --------------------------------------------
+// 未启用库位管理：盘点只分仓库——范围不限库位，库位一律按 0，
+// 数量物料账面按“产品 + 仓库”合计，位置不符只比仓库（已有数据里的库位不参与比较）
+// --------------------------------------------
+export const scopeWithoutBins = (scope: StocktakeScope): StocktakeScope => ({ ...scope, bin_ids: null });
+
+const pos0 = <T extends { bin_id: number } | null | undefined>(p: T): T => (p ? { ...p, bin_id: 0 } : p);
+
+/** 账面行（快照 / 当前账面）去掉库位：序列号库位记 0，数量物料同一产品同一仓库合并 */
+export function bookRowsWithoutBins(rows: SnapshotRow[]): SnapshotRow[] {
+  const out: SnapshotRow[] = [];
+  const qty = new Map<string, SnapshotRow>();
+  for (const r of rows) {
+    if (r.serial_number) {
+      out.push({ ...r, bin_id: 0 });
+      continue;
+    }
+    const k = qtyKey(r.product_id, r.warehouse_id, 0);
+    const prev = qty.get(k);
+    if (prev) prev.book_quantity = Math.round((prev.book_quantity + Number(r.book_quantity)) * 1e6) / 1e6;
+    else {
+      const row = { ...r, bin_id: 0, book_quantity: Number(r.book_quantity) };
+      qty.set(k, row);
+      out.push(row);
+    }
+  }
+  return out;
+}
+
+export const scansWithoutBins = (scans: ScanRow[]): ScanRow[] => scans.map((s) => ({ ...s, bin_id: 0 }));
+
+/** 差异计算输入去掉库位 */
+export function computeInputWithoutBins(input: ComputeInput): ComputeInput {
+  return {
+    ...input,
+    scope: scopeWithoutBins(input.scope),
+    snapshot: bookRowsWithoutBins(input.snapshot),
+    scans: scansWithoutBins(input.scans),
+    serialMoves: input.serialMoves.map((m) => ({ ...m, from: pos0(m.from), to: pos0(m.to) })),
+    qtyMoves: input.qtyMoves.map((m) => ({ ...m, bin_id: 0 })),
+    devicesNow: new Map([...input.devicesNow].map(([sn, p]) => [sn, { ...p, bin_id: 0 }])),
+  };
+}
+
 /** 库位一致：仓库相同；任一侧未指定库位（0）时只比仓库 */
 const samePlace = (a: { warehouse_id: number | null; bin_id: number }, b: { warehouse_id: number | null; bin_id: number }) =>
   a.warehouse_id === b.warehouse_id && (a.bin_id === 0 || b.bin_id === 0 || a.bin_id === b.bin_id);

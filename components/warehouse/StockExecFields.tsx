@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import { useStore } from '../../store/useStore';
+import { useBinManagement } from '../../hooks/useBinManagement';
 import { BinSelect, WarehouseSelect, fmtQty, useWarehouses } from './common';
 import type { StockSummaryWarehouseRow, Warehouse } from '../../types';
 
 // --------------------------------------------
 // 采购入库 / 销售出库表单共用（S5）：仓库与库位、数量物料（序列号设备的选择见 components/DevicePickerDialog.tsx、SerialInput.tsx）
+// 未启用库位管理（默认）时不显示库位，只选仓库
 // --------------------------------------------
 
 /** 默认入库 / 出库仓库：第一个启用的总仓，没有则第一个计入可用的仓库 */
@@ -35,6 +37,7 @@ export const InboundPlaceFields: React.FC<{
   inspectionOn: boolean | null;
 }> = ({ warehouseId, binId, onWarehouseChange, onBinChange, inspectionOn }) => {
   const { warehouses } = useWarehouses();
+  const binsOn = useBinManagement();
   useEffect(() => {
     if (!warehouseId) {
       const id = defaultWarehouseId(warehouses);
@@ -49,10 +52,12 @@ export const InboundPlaceFields: React.FC<{
           <span>{inspectionOn ? '验收合格后放入' : '入库仓库'} <span className="text-[var(--ew-error)]">*</span></span>
           <WarehouseSelect value={warehouseId} onChange={(id) => { onWarehouseChange(id); onBinChange(null); }} warehouses={warehouses} required />
         </label>
-        <label className="ew-field">
-          <span>库位（可选）</span>
-          <BinSelect warehouseId={warehouseId} value={binId} onChange={onBinChange} disabled={Boolean(inspectionOn)} emptyLabel={inspectionOn ? '验收时再选库位' : '不分库位'} />
-        </label>
+        {binsOn && (
+          <label className="ew-field">
+            <span>库位（可选）</span>
+            <BinSelect warehouseId={warehouseId} value={binId} onChange={onBinChange} disabled={Boolean(inspectionOn)} emptyLabel={inspectionOn ? '验收时再选库位' : '不分库位'} />
+          </label>
+        )}
       </div>
       {inspectionOn && (
         <div className="ew-banner ew-banner-warning text-xs">已开启“到货需验收”：本次入库先进入待检区，验收合格后才能出库、预留、领用。</div>
@@ -74,6 +79,7 @@ export const QuantityOutboundFields: React.FC<{
   onQuantityChange: (v: string) => void;
 }> = ({ productId, unit, remaining, warehouseId, binId, quantity, onWarehouseChange, onBinChange, onQuantityChange }) => {
   const { warehouses } = useWarehouses();
+  const binsOn = useBinManagement();
   const [loadedRows, setRows] = useState<StockSummaryWarehouseRow[] | null>(null);
   const rows = loadedRows ?? [];
   useEffect(() => {
@@ -95,15 +101,17 @@ export const QuantityOutboundFields: React.FC<{
   const stockText = rows.filter((r) => r.counts_available && r.on_hand > 0).map((r) => `${r.warehouse_name} 可用 ${fmtQty(r.available)}`).join('；');
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+      <div className={`grid grid-cols-1 gap-3 ${binsOn ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
         <label className="ew-field">
           <span>出库仓库 <span className="text-[var(--ew-error)]">*</span></span>
           <WarehouseSelect value={warehouseId} onChange={(id) => { onWarehouseChange(id); onBinChange(null); }} warehouses={warehouses} required />
         </label>
-        <label className="ew-field">
-          <span>库位（可选）</span>
-          <BinSelect warehouseId={warehouseId} value={binId} onChange={onBinChange} />
-        </label>
+        {binsOn && (
+          <label className="ew-field">
+            <span>库位（可选）</span>
+            <BinSelect warehouseId={warehouseId} value={binId} onChange={onBinChange} />
+          </label>
+        )}
         <label className="ew-field">
           <span>出库数量{unit ? `（${unit}）` : ''} <span className="text-[var(--ew-error)]">*</span></span>
           <input type="number" min={0} step="any" max={remaining} className="ew-input" value={quantity} onChange={(e) => onQuantityChange(e.target.value)} />

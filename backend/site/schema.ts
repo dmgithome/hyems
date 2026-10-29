@@ -292,6 +292,9 @@ export function seedSite(db: Database.Database) {
     setting.run('exam_items', JSON.stringify(EXAM_ITEM_SEEDS));
     setting.run('emergency_plan_attachment_id', '');
     setting.run('inspection_confirm_mode', DEFAULT_INSPECTION_CONFIRM_MODE);
+    // 巡查养护默认改为不需要院方确认（驻场自己做）：旧版本按旧默认写入、管理员从未改过（updated_at 为空）的 BATCH 改为 NONE；
+    // 管理员在“检查项与计划规则”里选过的保持不变
+    db.prepare(`UPDATE system_settings SET value = 'NONE' WHERE key = 'inspection_confirm_mode' AND value = 'BATCH' AND updated_at IS NULL`).run();
 
     const insType = db.prepare('INSERT OR IGNORE INTO enum_types (code, name) VALUES (?, ?)');
     const insItem = db.prepare('INSERT OR IGNORE INTO enum_items (type_code, id, label, color) VALUES (?, ?, ?, ?)');

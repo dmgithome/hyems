@@ -5,6 +5,7 @@ import { ClipboardPaste, Search, Wand2 } from 'lucide-react';
 import { api } from '../services/api';
 import { Modal } from './Modal';
 import { BinSelect, ProductSelect, WarehouseSelect, fmtDate, useWarehouses } from './warehouse/common';
+import { useBinManagement } from '../hooks/useBinManagement';
 import {
   missingSerialFacts,
   parseSerialEntry,
@@ -15,7 +16,7 @@ import {
 import type { Device } from '../types';
 
 // --------------------------------------------
-// 从库存中选设备（WP4）：按物料 / 仓库 / 库位 / 文字筛选（服务端筛选，按入库先后），默认只列可用的设备；
+// 从库存中选设备（WP4）：按物料 / 仓库 / 库位（启用库位管理时）/ 文字筛选（服务端筛选，按入库先后），默认只列可用的设备；
 // 全选、按入库先后自动选 N 台（本合同预留的优先）、粘贴一串 SN 自动勾选。出库、借出、领用、预留、调拨、报废、换货共用。
 // --------------------------------------------
 
@@ -97,6 +98,8 @@ const PickerBody: React.FC<DevicePickerDialogProps> = ({
   const [pasteText, setPasteText] = useState('');
   const [pasteResult, setPasteResult] = useState<string[] | null>(null);
   const excluded = useMemo(() => new Set(excludeSerials), [excludeSerials]);
+  // 未启用库位管理（默认）：不按库位筛选、只显示仓库
+  const binsOn = useBinManagement();
 
   const ctx: SerialLookupContext = useMemo(() => ({
     mode, product_id: lockProduct ? productId ?? null : product, product_name: lockProduct ? productName ?? null : null,
@@ -114,14 +117,14 @@ const PickerBody: React.FC<DevicePickerDialogProps> = ({
     setLoading(true);
     api.getDevices({
       status: 'STOCK', limit: PAGE, order: 'fifo', q: query || undefined,
-      product_model_id: product ?? undefined, warehouse_id: warehouse, bin_id: warehouse && bin != null ? bin : undefined,
+      product_model_id: product ?? undefined, warehouse_id: warehouse, bin_id: binsOn && warehouse && bin != null ? bin : undefined,
       available: onlyUsable && mode === 'out', unreserved: onlyUsable && !allowReserved, for_contract_id: contractId ?? null,
     })
       .then((r) => { if (!cancelled) { setRows(r.data); setTotal(r.total); } })
       .catch((e: any) => { if (!cancelled) { setRows([]); setTotal(0); toast.error(e?.message || '加载库存设备失败'); } })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [product, warehouse, bin, query, onlyUsable, mode, allowReserved, contractId]);
+  }, [product, warehouse, bin, binsOn, query, onlyUsable, mode, allowReserved, contractId]);
 
   // 打开时已勾选（只有 SN）的设备，列表里出现时补全信息
   useEffect(() => {
@@ -236,7 +239,7 @@ const PickerBody: React.FC<DevicePickerDialogProps> = ({
       }
     >
       <div className="space-y-3">
-        <div className="grid grid-cols-1 gap-2 md:grid-cols-4">
+        <div className={`grid grid-cols-1 gap-2 ${binsOn ? 'md:grid-cols-4' : 'md:grid-cols-3'}`}>
           <label className="ew-field">
             <span>物料</span>
             {lockProduct ? <div className="ew-input ew-input-readonly">{fixedProductText || '—'}</div> : (
@@ -249,15 +252,17 @@ const PickerBody: React.FC<DevicePickerDialogProps> = ({
               <WarehouseSelect value={warehouse} onChange={(id) => { setWarehouse(id); setBin(null); }} warehouses={warehouses} scope={mode === 'out' && onlyUsable ? 'available' : 'all'} placeholder="全部仓库" />
             )}
           </label>
-          <label className="ew-field">
-            <span>库位</span>
-            <BinSelect warehouseId={warehouse} value={bin} onChange={setBin} emptyLabel="全部库位" />
-          </label>
+          {binsOn && (
+            <label className="ew-field">
+              <span>库位</span>
+              <BinSelect warehouseId={warehouse} value={bin} onChange={setBin} emptyLabel="全部库位" />
+            </label>
+          )}
           <label className="ew-field">
             <span>搜索</span>
             <div className="relative">
               <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: 'var(--ew-text-muted)' }} />
-              <input className="ew-input w-full pl-8" value={q} onChange={(e) => setQ(e.target.value)} placeholder="SN、型号、仓库、库位" />
+              <input className="ew-input w-full pl-8" value={q} onChange={(e) => setQ(e.target.value)} placeholder={binsOn ? 'SN、型号、仓库、库位' : 'SN、型号、仓库'} />
             </div>
           </label>
         </div>
@@ -299,7 +304,7 @@ const PickerBody: React.FC<DevicePickerDialogProps> = ({
                 </th>
                 <th className="px-3 py-2 text-left">SN</th>
                 <th className="px-3 py-2 text-left">物料</th>
-                <th className="px-3 py-2 text-left">仓库 / 库位</th>
+                <th className="px-3 py-2 text-left">{binsOn ? '仓库 / 库位' : '仓库'}</th>
                 <th className="px-3 py-2 text-left">入库日期</th>
                 <th className="px-3 py-2 text-left">说明</th>
               </tr>
@@ -321,7 +326,7 @@ const PickerBody: React.FC<DevicePickerDialogProps> = ({
                   </td>
                   <td className="px-3 py-1.5 font-mono" style={{ color: 'var(--ew-text-primary)' }}>{r.d.serial_number}</td>
                   <td className="px-3 py-1.5" style={{ color: 'var(--ew-text-secondary)' }}>{r.d.model_name}</td>
-                  <td className="px-3 py-1.5" style={{ color: 'var(--ew-text-muted)' }}>{[r.d.warehouse_name, r.d.bin_code].filter(Boolean).join(' / ') || r.d.location || '—'}</td>
+                  <td className="px-3 py-1.5" style={{ color: 'var(--ew-text-muted)' }}>{[r.d.warehouse_name, binsOn ? r.d.bin_code : null].filter(Boolean).join(' / ') || r.d.location || '—'}</td>
                   <td className="px-3 py-1.5" style={{ color: 'var(--ew-text-muted)' }}>{fmtDate(r.d.inbound_at)}</td>
                   <td className="px-3 py-1.5" style={{ color: r.mine ? 'var(--ew-secondary)' : r.ok ? 'var(--ew-text-muted)' : 'var(--ew-error)' }}>{r.mine ? '本合同预留' : r.text ?? ''}</td>
                 </tr>
@@ -330,7 +335,7 @@ const PickerBody: React.FC<DevicePickerDialogProps> = ({
           </table>
         </div>
         {total > rows.length && (
-          <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>共 {total} 台，只显示按入库先后的前 {rows.length} 台；请用物料、仓库、库位或搜索缩小范围，或用“粘贴 SN 勾选”。</div>
+          <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>共 {total} 台，只显示按入库先后的前 {rows.length} 台；请用物料、仓库{binsOn ? '、库位' : ''}或搜索缩小范围，或用“粘贴 SN 勾选”。</div>
         )}
       </div>
     </Modal>

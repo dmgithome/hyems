@@ -12,6 +12,8 @@ import type { ProfileService } from './profiles';
 
 const STATUS_LABELS: Record<string, string> = {
   INSTALLING: '安装测试中', TRIAL: '试运行', PENDING_CONFIRM: '待院方确认', ACCEPTED: '已通过', CONDITIONAL: '有条件通过', FAILED: '不通过',
+  // 撤销期初导入时作废的期初验收单（WP3）
+  VOID: '已作废',
 };
 
 export class AcceptanceService extends SiteCore {
@@ -65,7 +67,7 @@ export class AcceptanceService extends SiteCore {
     return (this.db.prepare(`
       SELECT c.id, c.contract_no, c.project_name, c.terminal_customer_id, COUNT(d.id) AS pending_devices FROM sales_contracts c
       JOIN devices d ON d.sales_contract_id = c.id AND d.status_id = 'SOLD' AND COALESCE(d.operation_status, 'PENDING_INSTALL') IN ('PENDING_INSTALL', 'TRIAL')
-        AND NOT EXISTS (SELECT 1 FROM acceptance_devices ad JOIN acceptances a ON a.id = ad.acceptance_id WHERE ad.device_id = d.id AND a.status NOT IN ('FAILED'))
+        AND NOT EXISTS (SELECT 1 FROM acceptance_devices ad JOIN acceptances a ON a.id = ad.acceptance_id WHERE ad.device_id = d.id AND a.status NOT IN ('FAILED', 'VOID'))
       WHERE COALESCE(c.audit_status, 'DRAFT') = 'APPROVED' AND c.terminal_customer_id IS NOT NULL ${filter.terminal_customer_id ? 'AND c.terminal_customer_id = ?' : ''}
       GROUP BY c.id ORDER BY c.id DESC LIMIT 300
     `).all(...(filter.terminal_customer_id ? [filter.terminal_customer_id] : [])) as any[]).map((c) => ({ ...c, terminal_customer_name: this.terminalName(c.terminal_customer_id) }));
@@ -94,7 +96,7 @@ export class AcceptanceService extends SiteCore {
     return (this.db.prepare(`
       SELECT d.id, d.serial_number, d.model_name, d.operation_status, d.site_location_id FROM devices d
       WHERE d.sales_contract_id = ? AND d.status_id = 'SOLD' AND COALESCE(d.operation_status, 'PENDING_INSTALL') IN ('PENDING_INSTALL', 'TRIAL')
-        AND NOT EXISTS (SELECT 1 FROM acceptance_devices ad JOIN acceptances a ON a.id = ad.acceptance_id WHERE ad.device_id = d.id AND a.status NOT IN ('FAILED'))
+        AND NOT EXISTS (SELECT 1 FROM acceptance_devices ad JOIN acceptances a ON a.id = ad.acceptance_id WHERE ad.device_id = d.id AND a.status NOT IN ('FAILED', 'VOID'))
       ORDER BY d.serial_number
     `).all(contractId) as any[]).map((d) => ({ ...d, location: this.locationText(d.site_location_id) }));
   }
@@ -105,7 +107,7 @@ export class AcceptanceService extends SiteCore {
       const d = this.device(Number(x.device_id));
       if (d.sales_contract_id !== contract.id || d.status_id !== 'SOLD') throw new FlowError(400, `${d.serial_number} 不是本合同已出库的设备`);
       if (!['PENDING_INSTALL', 'TRIAL', null].includes(d.operation_status ?? null)) throw new FlowError(409, `${d.serial_number} 已验收或已撤出`);
-      const busy = this.db.prepare(`SELECT a.acceptance_no FROM acceptance_devices ad JOIN acceptances a ON a.id = ad.acceptance_id WHERE ad.device_id = ? AND a.status NOT IN ('FAILED') AND a.id IS NOT ?`).get(d.id, selfId) as any;
+      const busy = this.db.prepare(`SELECT a.acceptance_no FROM acceptance_devices ad JOIN acceptances a ON a.id = ad.acceptance_id WHERE ad.device_id = ? AND a.status NOT IN ('FAILED', 'VOID') AND a.id IS NOT ?`).get(d.id, selfId) as any;
       if (busy) throw new FlowError(409, `${d.serial_number} 已在验收单 ${busy.acceptance_no} 中`);
       const loc = this.db.prepare(`SELECT * FROM site_locations WHERE id = ? AND status = 'ACTIVE'`).get(Number(x.site_location_id)) as any;
       if (!loc || loc.terminal_customer_id !== contract.terminal_customer_id) throw new FlowError(400, `${d.serial_number} 请选择本医院的安装位置`);

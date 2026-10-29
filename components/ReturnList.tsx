@@ -12,9 +12,12 @@ import { DetailCustomFields } from './DetailCustomFields';
 import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
 import { DynamicFilterPanel } from './DynamicFilterPanel';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
-import { useStore } from '../store/useStore';
+import { useCan, useStore } from '../store/useStore';
 import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from './SerialInput';
 import { DevicePickerDialog } from './DevicePickerDialog';
+import { PromptModal, usePrompt, WarehouseSelect } from './warehouse/common';
+import { StockReversalModal } from './finance/StockReversalModal';
+import { SCRAP_STATUS_LABELS } from '../shared/domain/inventory';
 import type { SerialLookupRow } from '../shared/domain/serialEntry';
 import {
   validateOptionalNonNegativeAmount,
@@ -90,11 +93,20 @@ export const ReturnList: React.FC = () => {
   const [dynamicFilterValues, setDynamicFilterValues] = useState<Record<string, any>>({});
   const [showFilterPanel, setShowFilterPanel] = useState(false);
   const returnsRefreshVersion = useStore((state) => state.refreshVersions.returns);
+  const canReverseStock = useCan('stock.reverse');
+  // 收错时冲红退货入库单（退货单回到待收货）
+  const [reversingDocId, setReversingDocId] = useState<number | null>(null);
 
   // Modals
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [processModalOpen, setProcessModalOpen] = useState(false);
   const [selectedReturn, setSelectedReturn] = useState<ReturnOrder | null>(null);
+  // 收货（经库存账进待检区）：检验合格后放入的仓库
+  const [receiveTarget, setReceiveTarget] = useState<ReturnOrder | null>(null);
+  const [receiveForm, setReceiveForm] = useState<{ warehouse_id: number | null; remarks: string }>({ warehouse_id: null, remarks: '' });
+  const [receiving, setReceiving] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const [prompt, ask] = usePrompt();
 
   // Forms
   // 销售合同关联状态 - Requirements: 1.1, 1.2
@@ -123,7 +135,10 @@ export const ReturnList: React.FC = () => {
       replacementSn: '',
       // 抵扣金额调整字段 - Requirements: 2.2
       actual_deduction: 0,
-      deduction_reason: ''
+      deduction_reason: '',
+      // 合格放入的仓库（默认收货时选的）；损坏时的检验说明（写入报废单鉴定意见）
+      target_warehouse_id: null as number | null,
+      inspection_note: ''
   });
 
   const loadData = () => {
@@ -312,6 +327,40 @@ export const ReturnList: React.FC = () => {
       }
   };
 
+  const openReceive = (item: ReturnOrder) => {
+      setReceiveTarget(item);
+      setReceiveForm({ warehouse_id: null, remarks: '' });
+  };
+
+  const handleReceive = async () => {
+      if (!receiveTarget) return;
+      setReceiving(true);
+      try {
+          const r = await api.receiveReturn(receiveTarget.id, { warehouse_id: receiveForm.warehouse_id, remarks: receiveForm.remarks.trim() || undefined });
+          setReceiveTarget(null);
+          loadData();
+          toast.success(`已收货，退货入库单 ${r.receive_doc_no ?? ''}，设备在待检区`);
+      } catch (err: any) {
+          toast.error(err?.message || '收货失败');
+      } finally {
+          setReceiving(false);
+      }
+  };
+
+  const askCancel = (item: ReturnOrder) => ask({
+      title: `取消退货申请 ${item.rma_no}`,
+      label: '取消原因',
+      placeholder: '如：客户不退了、登记错误',
+      confirmText: '取消申请',
+      danger: true,
+      hint: '只能取消还没收货的退货申请；设备与库存不受影响。',
+      onSubmit: async (reason) => {
+          await api.cancelReturn(item.id, reason);
+          loadData();
+          toast.success('退货申请已取消');
+      },
+  });
+
 	  const handleProcess = async () => {
 	      if (!selectedReturn) return;
 	      const replacementBlock = selectedReturn.type === 'REPLACEMENT' ? serialEntryBlockMessage(replacementState, '换货设备 SN') : null;
@@ -339,6 +388,8 @@ export const ReturnList: React.FC = () => {
               result: processForm.result,
               replacementDeviceSn: processForm.replacementSn
           };
+          if (processForm.result === 'OK' && processForm.target_warehouse_id) requestData.target_warehouse_id = processForm.target_warehouse_id;
+          if (processForm.inspection_note.trim()) requestData.inspection_note = processForm.inspection_note.trim();
           
           // 退货退款类型：添加抵扣金额和调整原因 - Requirements: 2.2
           if (selectedReturn.type === 'REFUND' && selectedReturn.sales_contract_id) {
@@ -348,12 +399,16 @@ export const ReturnList: React.FC = () => {
               }
           }
           
-          await api.processReturn(selectedReturn.id, requestData);
+          setProcessing(true);
+          const r = await api.processReturn(selectedReturn.id, requestData);
           setProcessModalOpen(false);
           loadData();
-          toast.success('退货处理完成');
+          const docs = [r.process_doc_no, r.scrap ? `报废单 ${r.scrap.scrap_no}（${SCRAP_STATUS_LABELS[r.scrap.status as keyof typeof SCRAP_STATUS_LABELS] ?? r.scrap.status}）` : null, r.replacement_doc_no ? `换货出库 ${r.replacement_doc_no}` : null].filter(Boolean);
+          toast.success(`退货处理完成${docs.length ? `：${docs.join('，')}` : ''}`);
       } catch (err: any) {
           toast.error(err?.message || '处理失败');
+      } finally {
+          setProcessing(false);
       }
   };
 
@@ -364,7 +419,9 @@ export const ReturnList: React.FC = () => {
           result: 'OK', 
           replacementSn: '',
           actual_deduction: item.suggested_deduction || 0,
-          deduction_reason: ''
+          deduction_reason: '',
+          target_warehouse_id: item.target_warehouse_id ?? null,
+          inspection_note: ''
       });
       setProcessModalOpen(true);
   };
@@ -386,7 +443,9 @@ export const ReturnList: React.FC = () => {
 
       switch(status) {
           case 'PENDING': return <span className="bg-[var(--ew-tertiary-tint)] text-[var(--ew-tertiary)] px-2 py-1 rounded-full text-xs font-medium border border-[var(--ew-outline-soft)]">待处理</span>;
+          case 'RECEIVED': return <span className="bg-[var(--ew-secondary-tint)] text-[var(--ew-secondary)] px-2 py-1 rounded-full text-xs font-medium border border-[var(--ew-outline-soft)]">已收货待检</span>;
           case 'COMPLETED': return <span className="bg-[var(--ew-primary-tint)] text-[var(--ew-primary)] px-2 py-1 rounded-full text-xs font-medium border border-[var(--ew-outline-soft)]">已完成</span>;
+          case 'CANCELLED': return <span className="bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] px-2 py-1 rounded-full text-xs font-medium border border-[var(--ew-outline-soft)]">已取消</span>;
           default: return <span className="bg-[var(--ew-surface-container)] text-[var(--ew-text-primary)] px-2 py-1 rounded-full text-xs font-medium">未知</span>;
       }
   };
@@ -440,7 +499,7 @@ export const ReturnList: React.FC = () => {
         <div>
           <div className="ew-kicker">return orders</div>
           <h1 className="ew-page-title">退货管理 (RMA)</h1>
-          <p className="ew-page-subtitle">处理客户退货申请，执行入库检查及退款或补发流程。</p>
+          <p className="ew-page-subtitle">登记客户退货申请；货到后收货进待检区，按检验结果入库或报废，退款抵扣或换货发出。</p>
         </div>
         <Can perm="return.edit">
           <button
@@ -525,7 +584,11 @@ export const ReturnList: React.FC = () => {
                   <td className="px-6 py-4">{(item as any).terminal_customer_name || '-'}</td>
                   <td className="px-6 py-4 font-mono text-[var(--ew-text-secondary)]">{item.device_sn}</td>
                   <td className="px-6 py-4 text-[var(--ew-text-muted)] max-w-xs truncate">{item.reason}</td>
-                  <td className="px-6 py-4">{getStatusBadge(item.status)}</td>
+                  <td className="px-6 py-4">
+                    {getStatusBadge(item.status)}
+                    {item.status === 'RECEIVED' && item.device_warehouse_name && <div className="text-xs text-[var(--ew-text-muted)] mt-1">设备在{item.device_warehouse_name}</div>}
+                    {item.scrap_no && <div className="text-xs text-[var(--ew-text-muted)] mt-1">报废单 {item.scrap_no}（{SCRAP_STATUS_LABELS[item.scrap_status as keyof typeof SCRAP_STATUS_LABELS] ?? item.scrap_status}）</div>}
+                  </td>
                   {/* 动态列单元格 - Requirements: 1.2, 2.1 */}
                   {columns.map(column => (
                     <td key={column.key} className="px-4 py-4">
@@ -537,14 +600,27 @@ export const ReturnList: React.FC = () => {
                       />
                     </td>
                   ))}
-                  <td className="px-6 py-4 text-right">
+                  <td className="px-6 py-4 text-right whitespace-nowrap">
                     {item.status === 'PENDING' ? (
-                        <button 
-                            onClick={() => openProcess(item)}
-                            className="ew-btn-primary ew-btn-sm"
-                        >
-                            处理 / 入库
-                        </button>
+                        <div className="inline-flex gap-2">
+                            <Can perm="return.edit">
+                                <button onClick={() => askCancel(item)} className="ew-btn-outline ew-btn-sm">取消</button>
+                            </Can>
+                            <Can perm="return.process">
+                                <button onClick={() => openReceive(item)} className="ew-btn-primary ew-btn-sm">
+                                    <Package size={13} />收货
+                                </button>
+                            </Can>
+                        </div>
+                    ) : item.status === 'RECEIVED' ? (
+                        <Can perm="return.process">
+                            <button 
+                                onClick={() => openProcess(item)}
+                                className="ew-btn-primary ew-btn-sm"
+                            >
+                                检验处理
+                            </button>
+                        </Can>
                     ) : (
                          <button 
                             onClick={() => {
@@ -767,7 +843,26 @@ export const ReturnList: React.FC = () => {
                      <p><span className="text-[var(--ew-text-muted)]">RMA 编号:</span> <span className="font-mono font-bold">{selectedReturn.rma_no}</span></p>
                      <p><span className="text-[var(--ew-text-muted)]">退回设备:</span> {selectedReturn.product_model_name} (SN: {selectedReturn.device_sn})</p>
                      <p><span className="text-[var(--ew-text-muted)]">处理类型:</span> <span className="font-bold text-[var(--ew-secondary)]">{selectedReturn.type === 'REFUND' ? '退款' : '换货补发'}</span></p>
+                     <p><span className="text-[var(--ew-text-muted)]">设备现状:</span> {selectedReturn.device_status_name || '—'}{selectedReturn.device_warehouse_name ? `（${selectedReturn.device_warehouse_name}）` : ''}</p>
                  </div>
+
+                 {/* 库存单据：收货（进待检区）→ 检验移库 / 报废单 → 换货出库 */}
+                 {(selectedReturn.receive_doc_no || selectedReturn.process_doc_no || selectedReturn.scrap_no || selectedReturn.replacement_doc_no || selectedReturn.status === 'CANCELLED') && (
+                     <div className="p-4 rounded-lg text-sm border border-[var(--ew-outline-soft)] space-y-1">
+                         <div className="font-medium text-[var(--ew-text-secondary)] mb-1">库存单据</div>
+                         {selectedReturn.receive_doc_no && <p><span className="text-[var(--ew-text-muted)]">退货入库（待检区）:</span> <span className="font-mono">{selectedReturn.receive_doc_no}</span>{selectedReturn.inbound_date ? ` · ${selectedReturn.inbound_date}` : ''}</p>}
+                         {selectedReturn.target_warehouse_name && selectedReturn.status !== 'CANCELLED' && <p><span className="text-[var(--ew-text-muted)]">{selectedReturn.status === 'COMPLETED' ? '合格放入:' : '检验合格后放入:'}</span> {selectedReturn.target_warehouse_name}</p>}
+                         {selectedReturn.process_doc_no && <p><span className="text-[var(--ew-text-muted)]">{selectedReturn.inspection_result === 'DAMAGED' ? '检验不合格（移入不合格区）:' : '检验合格入库:'}</span> <span className="font-mono">{selectedReturn.process_doc_no}</span></p>}
+                         {selectedReturn.scrap_no && <p><span className="text-[var(--ew-text-muted)]">报废单:</span> <span className="font-mono">{selectedReturn.scrap_no}</span>（{SCRAP_STATUS_LABELS[selectedReturn.scrap_status as keyof typeof SCRAP_STATUS_LABELS] ?? selectedReturn.scrap_status}）</p>}
+                         {selectedReturn.replacement_doc_no && <p><span className="text-[var(--ew-text-muted)]">换货出库:</span> <span className="font-mono">{selectedReturn.replacement_doc_no}</span>（{selectedReturn.replacement_sn}）</p>}
+                         {selectedReturn.status === 'CANCELLED' && <p><span className="text-[var(--ew-text-muted)]">已取消:</span> {selectedReturn.cancel_reason || '—'}</p>}
+                         {selectedReturn.status === 'RECEIVED' && selectedReturn.receive_doc_id && canReverseStock && (
+                             <div className="pt-2">
+                                 <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setReversingDocId(selectedReturn.receive_doc_id ?? null)}>收错了，冲红收货</button>
+                             </div>
+                         )}
+                     </div>
+                 )}
 
                  {/* 关联合同信息显示 - Requirements: 1.5, 2.5 */}
                  {selectedReturn.sales_contract_id && (
@@ -813,19 +908,42 @@ export const ReturnList: React.FC = () => {
                     record={selectedReturn}
                  />
 
-                 {selectedReturn.status === 'PENDING' ? (
+                 {selectedReturn.status === 'RECEIVED' ? (
                      <div className="space-y-4 pt-4 border-t border-[var(--ew-outline-soft)]">
-                         <h3 className="font-bold text-[var(--ew-text-primary)]">执行处理</h3>
+                         <h3 className="font-bold text-[var(--ew-text-primary)]">检验处理</h3>
                          <div>
-                             <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2">1. 收货质检结果 (设备入库)</label>
+                             <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2">1. 检验结果</label>
                              <select 
                                 className="ew-input"
                                 value={processForm.result}
                                 onChange={(e) => setProcessForm({...processForm, result: e.target.value as any})}
                              >
-                                 <option value="OK">完好 / 可再销售 (Return to Stock)</option>
-                                 <option value="DAMAGED">损坏 / 待修报废 (To Repair/Scrap)</option>
+                                 <option value="OK">完好 / 可再销售（从待检区入库）</option>
+                                 <option value="DAMAGED">损坏（移入不合格区，生成报废单）</option>
                              </select>
+                             {processForm.result === 'OK' ? (
+                                 <div className="mt-3">
+                                     <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">放入仓库</label>
+                                     <WarehouseSelect
+                                         value={processForm.target_warehouse_id}
+                                         onChange={(id) => setProcessForm((prev) => ({ ...prev, target_warehouse_id: id }))}
+                                         scope="available"
+                                         placeholder={selectedReturn.target_warehouse_name ? `收货时选的：${selectedReturn.target_warehouse_name}` : '设备原仓库（停用时默认总仓）'}
+                                     />
+                                 </div>
+                             ) : (
+                                 <div className="mt-3">
+                                     <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">检验说明（写入报废单鉴定意见）</label>
+                                     <textarea
+                                         className="ew-input ew-textarea"
+                                         rows={2}
+                                         placeholder={`不填时用退货原因：${selectedReturn.reason}`}
+                                         value={processForm.inspection_note}
+                                         onChange={(e) => setProcessForm({ ...processForm, inspection_note: e.target.value })}
+                                     />
+                                     <p className="text-xs text-[var(--ew-text-muted)] mt-1">报废单按“仓储设置”中的报废确认环节处理；未配置确认环节时直接报废出库。</p>
+                                 </div>
+                             )}
                          </div>
 
                          {/* 退货退款类型：抵扣金额调整 - Requirements: 2.2 */}
@@ -918,19 +1036,75 @@ export const ReturnList: React.FC = () => {
 
                          <div className="mt-4 flex justify-end gap-3">
                             <button onClick={() => setProcessModalOpen(false)} className="px-4 py-2 text-[var(--ew-text-muted)] hover:bg-[var(--ew-surface-low)] rounded-lg">取消</button>
-                            <button onClick={handleProcess} className="px-4 py-2 bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg hover:brightness-110 font-medium shadow-sm">
-                                确认入库 {selectedReturn.type === 'REPLACEMENT' && '& 发货'}
+                            <button onClick={handleProcess} disabled={processing} className="px-4 py-2 bg-[var(--ew-secondary)] text-[var(--ew-on-primary)] rounded-lg hover:brightness-110 font-medium shadow-sm">
+                                {processing ? '提交中…' : <>确认处理 {selectedReturn.type === 'REPLACEMENT' && '& 换货发出'}</>}
                             </button>
                         </div>
                      </div>
+                 ) : selectedReturn.status === 'PENDING' ? (
+                     <div className="bg-[var(--ew-tertiary-tint)] text-[var(--ew-tertiary)] p-4 rounded-lg text-center font-medium border border-[var(--ew-outline-soft)]">
+                         待收货：货到后点“收货”，设备进待检区后再按检验结果处理
+                     </div>
+                 ) : selectedReturn.status === 'CANCELLED' ? (
+                     <div className="bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] p-4 rounded-lg text-center font-medium border border-[var(--ew-outline-soft)]">
+                         该退货申请已取消
+                     </div>
                  ) : (
                      <div className="bg-[var(--ew-primary-tint)] text-[var(--ew-primary)] p-4 rounded-lg text-center font-medium border border-[var(--ew-outline-soft)]">
-                         该退货单已处理完成 ({selectedReturn.inspection_result})
+                         该退货单已处理完成（{selectedReturn.inspection_result === 'DAMAGED' ? '损坏' : selectedReturn.inspection_result === 'OK' ? '完好入库' : selectedReturn.inspection_result}）
                      </div>
                  )}
              </div>
          )}
       </Modal>
+
+      {/* RECEIVE MODAL：退货入库进待检区 */}
+      <Modal
+        isOpen={Boolean(receiveTarget)}
+        onClose={() => !receiving && setReceiveTarget(null)}
+        title={receiveTarget ? `退货收货 · ${receiveTarget.rma_no}` : '退货收货'}
+        footer={
+          <>
+            <button type="button" className="ew-btn-outline" onClick={() => setReceiveTarget(null)} disabled={receiving}>取消</button>
+            <button type="button" className="ew-btn-primary" onClick={() => void handleReceive()} disabled={receiving}>{receiving ? '提交中…' : '确认收货'}</button>
+          </>
+        }
+      >
+        {receiveTarget && (
+          <div className="space-y-4 text-sm">
+            <div className="bg-[var(--ew-surface-low)] p-4 rounded-lg border border-[var(--ew-outline-soft)]">
+              <p><span className="text-[var(--ew-text-muted)]">退回设备:</span> {receiveTarget.product_model_name} (SN: <span className="font-mono">{receiveTarget.device_sn}</span>)</p>
+              <p><span className="text-[var(--ew-text-muted)]">客户 / 医院:</span> {receiveTarget.customer_name} / {receiveTarget.terminal_customer_name || '—'}</p>
+              <p><span className="text-[var(--ew-text-muted)]">设备现状:</span> {receiveTarget.device_status_name || '—'}</p>
+            </div>
+            <div className="ew-banner">
+              收货后设备经“退货入库”进待检区（检验前不可用），解除与销售合同的关系，现场运维撤出；检验合格再放入下面的仓库，损坏的生成报废单。
+            </div>
+            <label className="ew-field">
+              <span>检验合格后放入</span>
+              <WarehouseSelect
+                value={receiveForm.warehouse_id}
+                onChange={(id) => setReceiveForm((prev) => ({ ...prev, warehouse_id: id }))}
+                scope="available"
+                placeholder="设备原仓库（停用时默认总仓）"
+              />
+            </label>
+            <label className="ew-field">
+              <span>备注（可选）</span>
+              <input className="ew-input" value={receiveForm.remarks} onChange={(e) => setReceiveForm((prev) => ({ ...prev, remarks: e.target.value }))} placeholder="如：快递单号、外包装情况" />
+            </label>
+          </div>
+        )}
+      </Modal>
+      <PromptModal state={prompt} onClose={() => ask(null)} />
+      <StockReversalModal
+        docId={reversingDocId}
+        onClose={() => setReversingDocId(null)}
+        onDone={() => {
+          setProcessModalOpen(false);
+          loadData();
+        }}
+      />
     </div>
   );
 };

@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { ClipboardCheck, RefreshCw } from 'lucide-react';
 import { api } from '../../services/api';
 import { useStore } from '../../store/useStore';
+import { useBinManagement } from '../../hooks/useBinManagement';
 import { Modal } from '../Modal';
 import { ARRIVAL_CHECK_ITEMS } from '../../shared/domain/inventory';
 import {
@@ -251,6 +252,7 @@ const InspectDialog: React.FC<{ docId: number; lines: InspectionLine[]; onClose:
   );
   const [targetId, setTargetId] = useState<number | null>(lines[0]?.intended_warehouse_id ?? null);
   const [binId, setBinId] = useState<number | null>(null);
+  const binsOn = useBinManagement();
   const [busy, setBusy] = useState(false);
 
   const patch = (id: number, p: Partial<RowState>) => setRows((prev) => ({ ...prev, [id]: { ...prev[id], ...p } }));
@@ -291,7 +293,7 @@ const InspectDialog: React.FC<{ docId: number; lines: InspectionLine[]; onClose:
         ...(quantity != null ? { quantity } : {}),
         ...(l.serial_number ? { checks: r.checks } : {}),
         ...(r.reason.trim() ? { reason: r.reason.trim() } : {}),
-        ...(r.result === 'PASS' ? { target_warehouse_id: targetId!, ...(binId ? { target_bin_id: binId } : {}) } : {}),
+        ...(r.result === 'PASS' ? { target_warehouse_id: targetId!, ...(binsOn && binId ? { target_bin_id: binId } : {}) } : {}),
       });
     }
     setBusy(true);
@@ -332,10 +334,12 @@ const InspectDialog: React.FC<{ docId: number; lines: InspectionLine[]; onClose:
             <span>合格品放入 <span className="text-[var(--ew-error)]">*</span></span>
             <WarehouseSelect value={targetId} onChange={(id) => { setTargetId(id); setBinId(null); }} scope="available" />
           </label>
-          <label className="ew-field">
-            <span>库位（可选）</span>
-            <BinSelect warehouseId={targetId} value={binId} onChange={setBinId} />
-          </label>
+          {binsOn && (
+            <label className="ew-field">
+              <span>库位（可选）</span>
+              <BinSelect warehouseId={targetId} value={binId} onChange={setBinId} />
+            </label>
+          )}
           <div className="flex items-end gap-2">
             <button type="button" className="ew-btn-outline ew-btn-sm" onClick={allChecked}>检查项全部勾选</button>
             <button type="button" className="ew-btn-subtle ew-btn-sm" onClick={() => setAllResult('PASS')}>全部合格</button>
@@ -424,13 +428,14 @@ const ConcessionDialog: React.FC<{ line: InspectionLine; onClose: () => void; on
   const [reason, setReason] = useState('');
   const [targetId, setTargetId] = useState<number | null>(line.intended_warehouse_id ?? null);
   const [binId, setBinId] = useState<number | null>(null);
+  const binsOn = useBinManagement();
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     if (!reason.trim()) return toast.error('请填写让步接收理由');
     if (!targetId) return toast.error('请选择接收后放入的仓库');
     setBusy(true);
     try {
-      const r = await api.inspectionConcession(line.id, { reason: reason.trim(), target_warehouse_id: targetId, ...(binId ? { target_bin_id: binId } : {}) });
+      const r = await api.inspectionConcession(line.id, { reason: reason.trim(), target_warehouse_id: targetId, ...(binsOn && binId ? { target_bin_id: binId } : {}) });
       toast.success(r.confirm?.status === 'APPROVED' ? '已让步接收，已移入所选仓库' : '已提交让步接收，等待确认');
       onDone();
     } catch (e) {
@@ -462,10 +467,12 @@ const ConcessionDialog: React.FC<{ line: InspectionLine; onClose: () => void; on
             <span>接收后放入 <span className="text-[var(--ew-error)]">*</span></span>
             <WarehouseSelect value={targetId} onChange={(id) => { setTargetId(id); setBinId(null); }} scope="available" />
           </label>
-          <label className="ew-field">
-            <span>库位（可选）</span>
-            <BinSelect warehouseId={targetId} value={binId} onChange={setBinId} />
-          </label>
+          {binsOn && (
+            <label className="ew-field">
+              <span>库位（可选）</span>
+              <BinSelect warehouseId={targetId} value={binId} onChange={setBinId} />
+            </label>
+          )}
         </div>
         <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>提交后按“仓储设置 → 确认环节 → 让步接收”配置的环节确认，同意后自动移入所选仓库。</div>
       </div>

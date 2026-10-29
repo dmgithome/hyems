@@ -1,5 +1,5 @@
 // 现场出入库：选合同与明细 → 连续扫序列号（实时校验，本机暂存，断网不丢）或填数量（数量物料）→ 确认后调用现有入库 / 出库接口
-// 入库（及数量物料出库）按 id 选真实仓库与库位（WP4）
+// 入库（及数量物料出库）按 id 选真实仓库与库位（WP4）；库位只在启用库位管理时出现（loadBins 未启用时为空）
 import React, { useEffect, useMemo, useState } from 'react';
 import { ScanLine, Trash2 } from 'lucide-react';
 import { parseScanText } from '../../shared/domain/deviceCode';

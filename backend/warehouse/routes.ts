@@ -68,8 +68,12 @@ export function registerWarehouseRoutes(app: Express, svc: { wh: WarehouseServic
   // 序列号查询（WP4）：录入框实时校验、设备选择粘贴勾选；只读
   app.post('/api/devices/lookup', (req, res) => handle(res, () => lookupSerials(wh.db, req.body?.serial_numbers, normalizeLookupContext(req.body?.context))));
   app.put('/api/products/:id/stock-settings', (req, res) => handle(res, () => wh.updateStockSettings(Number(req.params.id), req.body || {})));
-  // 移库：同一仓库内换库位，一步完成
+  // 移库：同一仓库内换库位，一步完成（未启用库位管理时 409）
   app.post('/api/stock/bin-moves', (req, res) => handle(res, () => wh.moveBins(req.body || {})));
+
+  // ---------------- 库位管理开关（默认不启用：库存只分仓库）----------------
+  app.get('/api/system-settings/bin-management', (_req, res) => handle(res, () => wh.binManagementSetting()));
+  app.put('/api/system-settings/bin-management', (req, res) => handle(res, () => wh.setBinManagement(req.body?.enabled === true || req.body?.enabled === 1 || req.body?.enabled === '1')));
 
   // ---------------- 到货验收 ----------------
   app.get('/api/system-settings/arrival-inspection', (_req, res) => handle(res, () => ({ enabled: wh.arrivalInspectionOn(), check_items: wh.checkItems() })));

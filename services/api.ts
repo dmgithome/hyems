@@ -3,7 +3,7 @@
 
 import { 
     PurchaseContract, Company, CompanyInput, ProductModel, SalesContract, Device, InventorySummary, 
-    DeviceTimelineEvent, RepairTicket, ReturnOrder, LoanOrder, OneTimePurchase, 
+    DeviceTimelineEvent, RepairTicket, ReturnOrder, ReturnProcessResult, LoanOrder, OneTimePurchase, 
     ImprovementSuggestion, EnumType, CustomFieldDefinition, StockMovement, StockDocument,
     StockDocumentDetail,
     // 新增类型导入
@@ -68,7 +68,7 @@ import type { ConfirmBizType, ConfirmStepConfig } from '../shared/domain/confirm
 import type { AcceptanceTest, CheckResultInput, DeviceCategory, ExamItem } from '../shared/domain/siteOps';
 import type { SlaConfig } from '../shared/domain/repairSla';
 import type { PermissionDef } from '../shared/domain/permissions';
-import type { ImportBatch, ImportCommitResult, ImportKind, ImportKindView, ImportParseResult, ImportPreviewResult, SourceRow } from '../shared/domain/openingImport';
+import type { ImportBatch, ImportCommitResult, ImportKind, ImportKindView, ImportParseResult, ImportPreviewResult, ImportUndoCheck, ImportUndoResult, SourceRow } from '../shared/domain/openingImport';
 import type { SerialLookupContext, SerialLookupRow } from '../shared/domain/serialEntry';
 import type { TodoItem, TodoType } from '../shared/domain/myTodos';
 
@@ -81,6 +81,13 @@ export interface ContractStockTask {
     terminal_customer_name: string | null;
     delivery_deadline: string | null;
     lines: Array<{ id: number; product_model_id: number; product_name: string; model_code: string | null; quantity: number; done: number; remaining: number }>;
+}
+
+/** 库位管理开关；stock_in_bins：已记在库位上的库存件数；warning：关闭时（或已启用时关闭）的提示 */
+export interface BinManagementSetting {
+    enabled: boolean;
+    stock_in_bins: number;
+    warning: string | null;
 }
 
 /** 整单入库 / 出库结果 */
@@ -390,7 +397,8 @@ async function handleMockRequest(endpoint: string, method: string, body?: any) {
         }
         if (path.startsWith('/returns/')) {
             const id = Number(path.split('/')[2]);
-            return mockStore.update(STORAGE_KEYS.RETURNS, id, { status: 'COMPLETED', ...body });
+            const status = path.endsWith('/receive') ? 'RECEIVED' : path.endsWith('/cancel') ? 'CANCELLED' : 'COMPLETED';
+            return mockStore.update(STORAGE_KEYS.RETURNS, id, { status, ...body });
         }
     }
 
@@ -895,7 +903,7 @@ export const api = {
     createRepair: (data: any) => request('/repairs', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }),
     updateRepairStatus: (id: number, status: string, technician?: string, reason?: string) => request(`/repairs/${id}/status`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ status, technician, reason }) }),
     // 维修工单重新打开（S4：原因必填）
-    reopenRepair: (id: number, reason: string) => mutate<any>(`/repairs/${id}/reopen`, json('POST', { reason }), ['devices']),
+    reopenRepair: (id: number, reason: string, backToFactory?: boolean) => mutate<any>(`/repairs/${id}/reopen`, json('POST', { reason, back_to_factory: backToFactory }), ['devices', 'site']),
     // 设备标签（S4）：返回可打印的 HTML
     printDeviceLabels: (data: { device_ids?: number[]; serial_numbers?: string[]; layout?: 'LABEL' | 'A4' }) =>
         request('/device-labels', json('POST', data)) as Promise<{ count: number; html: string }>,
@@ -909,7 +917,13 @@ export const api = {
     getReturnOrdersBySalesContract: (salesContractId: number) =>
         request(`/returns?sales_contract_id=${salesContractId}`) as Promise<ReturnOrder[]>,
     createReturnOrder: (data: any) => mutate('/returns', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['returns', 'devices', 'inventory', 'contracts', 'stats']),
-    processReturn: (id: number, data: any) => mutate(`/returns/${id}/process`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['returns', 'devices', 'inventory', 'contracts', 'stats']),
+    processReturn: (id: number, data: any) => mutate<ReturnProcessResult>(`/returns/${id}/process`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['returns', 'devices', 'inventory', 'contracts', 'stats', 'stockDocuments', 'warehouse', 'confirm', 'site']),
+    /** 退货收货：经库存账进待检区；warehouse_id 为检验合格后放入的仓库（不填取设备原仓库） */
+    receiveReturn: (id: number, data: { warehouse_id?: number | null; remarks?: string }) =>
+        mutate<ReturnOrder>(`/returns/${id}/receive`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['returns', 'devices', 'inventory', 'stats', 'stockDocuments', 'warehouse', 'site']),
+    /** 取消待收货的退货申请 */
+    cancelReturn: (id: number, reason: string) =>
+        mutate<ReturnOrder>(`/returns/${id}/cancel`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ reason }) }, ['returns', 'stats']),
     
     getLoanOrders: () => request('/loans'),
     createLoanOrder: (data: any) => mutate('/loans', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }, ['loanContracts', 'devices', 'inventory', 'stats']),
@@ -1141,6 +1155,9 @@ export const api = {
         mutate<{ success: boolean; doc_no: string; doc_id: number; count: number }>('/stock/bin-moves', json('POST', data), ['warehouse', 'inventory', 'devices', 'stockDocuments']),
 
     // 到货验收
+    /** 库位管理开关（默认不启用：库存只分仓库）；界面请用 hooks/useBinManagement 读取（只请求一次） */
+    getBinManagement: () => request('/system-settings/bin-management') as Promise<BinManagementSetting>,
+    setBinManagement: (enabled: boolean) => mutate<BinManagementSetting>('/system-settings/bin-management', json('PUT', { enabled }), ['warehouse', 'inventory', 'stocktake']),
     getArrivalInspectionSetting: () => request('/system-settings/arrival-inspection') as Promise<{ enabled: boolean; check_items: Array<{ code: string; label: string }> }>,
     setArrivalInspection: (enabled: boolean) => mutate<{ enabled: boolean }>('/system-settings/arrival-inspection', json('PUT', { enabled }), ['warehouse']),
     getInspections: (status: 'PENDING' | 'FAIL' | 'ALL' = 'PENDING') => request(`/inspections?status=${status}`) as Promise<InspectionLine[]>,
@@ -1438,6 +1455,9 @@ export const api = {
     commitImport: (kind: ImportKind, rows: SourceRow[], file_name: string | null) =>
         mutate<ImportCommitResult>(`/import/${kind}/commit`, json('POST', { rows, file_name }), ['contracts', 'inventory', 'stats', 'devices', 'stockDocuments', 'warehouse', 'site']),
     getImportBatches: (kind?: ImportKind | null) => request(`/import/batches${kind ? `?kind=${kind}` : ''}`) as Promise<ImportBatch[]>,
+    checkImportUndo: (batchId: number) => request(`/import/batches/${batchId}/undo-check`) as Promise<ImportUndoCheck>,
+    undoImport: (batchId: number, reason: string) =>
+        mutate<ImportUndoResult>(`/import/batches/${batchId}/undo`, json('POST', { reason }), ['contracts', 'inventory', 'stats', 'devices', 'stockDocuments', 'warehouse', 'site']),
 };
 
 /** 查询串：跳过空值 */

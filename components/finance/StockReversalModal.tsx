@@ -10,7 +10,7 @@ import { movementTypeLabel } from '../../shared/domain/inventory';
 // S5：领用、盘盈 / 盘亏、位置调整单与数量物料的出入库按通用冲红（序列号可勾选，数量行可部分冲红）
 // --------------------------------------------
 
-export const REVERSIBLE_DOC_TYPES = ['PURCHASE_IN', 'SALES_OUT', 'ISSUE_OUT', 'STOCKTAKE_GAIN', 'STOCKTAKE_LOSS', 'LOCATION_ADJUST', 'BIN_MOVE'];
+export const REVERSIBLE_DOC_TYPES = ['PURCHASE_IN', 'SALES_OUT', 'ISSUE_OUT', 'STOCKTAKE_GAIN', 'STOCKTAKE_LOSS', 'LOCATION_ADJUST', 'BIN_MOVE', 'RETURN_IN'];
 
 export const DOC_TYPE_LABELS: Record<string, string> = {
   PURCHASE_IN: '采购入库',
@@ -22,6 +22,8 @@ export const DOC_TYPE_LABELS: Record<string, string> = {
   STOCKTAKE_LOSS: '盘亏',
   LOCATION_ADJUST: '位置调整',
   BIN_MOVE: '移库',
+  // 退货收货（进待检区）：收错时冲红，退货单回到待收货
+  RETURN_IN: '退货收货',
 };
 
 /** 单据类型中文名；*_REVERSAL 统一显示为“xx冲红” */

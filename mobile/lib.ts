@@ -195,7 +195,7 @@ export function loadProducts(): Promise<ProductLite[]> {
   return productsReady;
 }
 // --------------------------------------------
-// 仓库与库位（WP4）：入库选真实仓库（按 id，不按名称），断网时用本机缓存
+// 仓库与库位（WP4）：入库选真实仓库（按 id，不按名称），断网时用本机缓存；库位只在启用库位管理时出现
 // --------------------------------------------
 export interface WarehouseLite {
   id: number;
@@ -215,8 +215,36 @@ export async function loadInboundWarehouses(): Promise<WarehouseLite[]> {
   const { data } = await getCached<WarehouseLite[]>('/warehouses', 'warehouses');
   return (data ?? []).filter((w) => w.status === 'ACTIVE' && w.counts_available && w.type !== 'IN_TRANSIT');
 }
-/** 某仓库启用的库位 */
+/**
+ * 库位管理开关（默认不启用：库存只分仓库）：本次打开只请求一次，断网时用本机缓存；读不到按不启用。
+ * 不启用时各页面不显示库位选择，盘点只选仓库。
+ */
+let binManagementReady: Promise<boolean> | null = null;
+export function loadBinManagement(): Promise<boolean> {
+  binManagementReady ??= getCached<{ enabled: boolean }>('/system-settings/bin-management', 'bin-management')
+    .then((r) => Boolean(r.data?.enabled))
+    .catch(() => {
+      binManagementReady = null;
+      return false;
+    });
+  return binManagementReady;
+}
+/** 是否启用库位管理；null 表示还在读取（按不启用显示） */
+export function useBinManagement(): boolean | null {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void loadBinManagement().then((v) => alive && setOn(v));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return on;
+}
+
+/** 某仓库启用的库位（未启用库位管理时为空） */
 export async function loadBins(warehouseId: number): Promise<BinLite[]> {
+  if (!(await loadBinManagement())) return [];
   const { data } = await getCached<{ bins: Array<BinLite & { status: string }> }>(`/warehouses/${warehouseId}`, `warehouse:${warehouseId}`);
   return (data?.bins ?? []).filter((b) => b.status === 'ACTIVE').map((b) => ({ id: b.id, code: b.code, remark: b.remark ?? null }));
 }

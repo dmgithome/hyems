@@ -1093,6 +1093,18 @@ export class FlowEngine {
     })();
   }
 
+  /**
+   * 撤销期初导入（WP3）：经流程把导入的合同作废（审核状态 → 作废并留版本，流程取消）。
+   * 须在调用方事务内调用；调用方已确认合同在导入后没有执行、收付款与人工办理。
+   */
+  voidImported(type: ContractKindCode, id: number, reason: string) {
+    this.tx(() => {
+      this.ops.setAuditStatus(type, id, 'VOID', { reason: `撤销期初导入：${reason}` });
+      this.ops.recordVersion(type, id, 'AUDIT_STATUS', { reason: `撤销期初导入：${reason}` });
+      this.cancelForVoid(type, id);
+    })();
+  }
+
   // ==========================================================
   // 变更、终止、撤销审核
   // ==========================================================

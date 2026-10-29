@@ -3,7 +3,10 @@ import * as fc from 'fast-check';
 import {
   assertDeviceUsable,
   availableQuantity,
+  binManagementEnabled,
+  effectiveBinId,
   pickReservationSerials,
+  planWarehouseDeduction,
   transferAutoReceives,
   transferStatusAfter,
   validateBinMoveInput,
@@ -14,7 +17,9 @@ import {
 } from '../shared/domain/inventory';
 import {
   allowedDiffActions,
+  bookRowsWithoutBins,
   computeDiffs,
+  computeInputWithoutBins,
   defaultReviewerId,
   effectiveScans,
   needsSuggestion,
@@ -504,5 +509,78 @@ describe('WP4 仓储简化规则', () => {
     expect(validateBinMoveInput({ warehouse_id: 1, to_bin_id: 2, lines: [{ product_id: 3, quantity: 0, from_bin_id: 1 }] })[0].message).toContain('数量必须大于 0');
     expect(validateBinMoveInput({ warehouse_id: 1, to_bin_id: 2, lines: [{ product_id: 3, quantity: 1, from_bin_id: 2 }] })[0].message).toContain('原库位与目标库位相同');
     expect(validateBinMoveInput({ warehouse_id: 1, to_bin_id: null, lines: [{ product_id: 3, quantity: 1, from_bin_id: null }] })[0].message).toContain('原库位与目标库位相同');
+  });
+});
+
+describe('库位管理未启用：只分仓库', () => {
+  it('开关：只有 \'1\' 为启用；未启用时库位一律 0', () => {
+    expect([binManagementEnabled('1'), binManagementEnabled(' 1 '), binManagementEnabled('0'), binManagementEnabled(undefined), binManagementEnabled(null), binManagementEnabled('true')]).toEqual([true, true, false, false, false, false]);
+    expect([effectiveBinId(5, true), effectiveBinId(null, true), effectiveBinId(5, false)]).toEqual([5, 0, 0]);
+  });
+
+  it('按仓库扣减：合计够才扣，先扣不分库位，再按库位顺序；每个库位不超过余额，合计等于要扣的数量', () => {
+    fc.assert(
+      fc.property(fc.array(fc.record({ bin_id: fc.nat(6), quantity: fc.integer({ min: 0, max: 20 }) }), { maxLength: 6 }), fc.integer({ min: 1, max: 60 }), (raw, qty) => {
+        const balances = [...new Map(raw.map((b) => [b.bin_id, b])).values()];
+        const total = balances.reduce((s, b) => s + b.quantity, 0);
+        const plan = planWarehouseDeduction(balances, qty);
+        if (total < qty) {
+          expect(plan).toBeNull();
+          return;
+        }
+        expect(plan).not.toBeNull();
+        expect(plan!.reduce((s, p) => s + p.take, 0)).toBe(qty);
+        for (const p of plan!) {
+          expect(p.take).toBeGreaterThan(0);
+          expect(p.take).toBeLessThanOrEqual(balances.find((b) => b.bin_id === p.bin_id)!.quantity);
+        }
+        // 只有最后一个库位可能没扣完；不分库位的有余额时最先扣
+        plan!.slice(0, -1).forEach((p) => expect(p.take).toBe(balances.find((b) => b.bin_id === p.bin_id)!.quantity));
+        const zero = balances.find((b) => b.bin_id === 0 && b.quantity > 0);
+        if (zero) expect(plan![0].bin_id).toBe(0);
+        expect(plan!.filter((p) => p.bin_id !== 0).map((p) => p.bin_id)).toEqual([...plan!.filter((p) => p.bin_id !== 0).map((p) => p.bin_id)].sort((a, b) => a - b));
+      }),
+      { numRuns: 300 }
+    );
+  });
+
+  it('账面行去掉库位：序列号保留、库位为 0；数量物料按产品 + 仓库合计', () => {
+    const rows = bookRowsWithoutBins([
+      { product_id: 10, warehouse_id: 1, bin_id: 2, serial_number: 'A', book_quantity: 1 },
+      { product_id: 20, warehouse_id: 1, bin_id: 0, book_quantity: 3 },
+      { product_id: 20, warehouse_id: 1, bin_id: 2, book_quantity: 4.5 },
+      { product_id: 20, warehouse_id: 2, bin_id: 1, book_quantity: 1 },
+    ]);
+    expect(rows).toEqual([
+      { product_id: 10, warehouse_id: 1, bin_id: 0, serial_number: 'A', book_quantity: 1 },
+      { product_id: 20, warehouse_id: 1, bin_id: 0, book_quantity: 7.5 },
+      { product_id: 20, warehouse_id: 2, bin_id: 0, book_quantity: 1 },
+    ]);
+  });
+
+  it('不分库位盘点：扫码时库位随便选、范围里的库位忽略、数量按仓库盘一次，如实盘点时没有差异；换了仓库仍是位置不符', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 2 ** 31 - 1 }), (seed) => {
+        const { scenario, r, clock } = buildScenario(seed);
+        // 序列号扫码的库位随意（不按库位管理时盘点人不选库位）；数量物料每个仓库最后按合计盘一次
+        const scans: ScanRow[] = scenario.scans.filter((x) => x.serial_number).map((x) => ({ ...x, bin_id: Math.floor(r() * 3) }));
+        const at = ts(clock);
+        for (const w of SCOPE.warehouse_ids) {
+          const total = scenario.snapshot.filter((x) => !x.serial_number && x.warehouse_id === w).reduce((s, x) => s + x.book_quantity, 0)
+            + scenario.qtyMoves.filter((m) => m.warehouse_id === w).reduce((s, m) => s + m.delta, 0);
+          scans.push({ scanned_at: at, warehouse_id: w, bin_id: Math.floor(r() * 3), product_id: QTY_PRODUCT, quantity: total });
+        }
+        const input = { ...scenario, scope: { ...SCOPE, bin_ids: [1] }, scans, asOf: ts(clock + 1) };
+        expect(open(computeDiffs(computeInputWithoutBins(input)))).toEqual([]);
+        // 真实差异仍被识别：静态在库设备在另一个仓库被扫到
+        const moved = scenario.staticInScope[0];
+        if (moved) {
+          const wrong = scans.map((x) => (x.serial_number === moved ? { ...x, warehouse_id: x.warehouse_id === 1 ? 2 : 1 } : x));
+          const diffs = open(computeDiffs(computeInputWithoutBins({ ...input, scans: wrong })));
+          expect(diffs.map((d) => [d.serial_number, d.diff_type, d.book_bin_id, d.found_bin_id])).toEqual([[moved, 'LOCATION', 0, 0]]);
+        }
+      }),
+      { numRuns: 300 }
+    );
   });
 });

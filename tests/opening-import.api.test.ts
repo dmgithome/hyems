@@ -80,6 +80,8 @@ describe('期初数据导入（WP3）', () => {
     await createUser('E', ['ENGINEER']);
     const hq = (rawDb.prepare(`SELECT id FROM warehouses WHERE code = 'WH-001'`).get() as any).id;
     await admin.ok(`/warehouses/${hq}/bins`, { method: 'POST', body: { code: `A-${tag}` } });
+    // 库位管理默认关闭；前面的在库设备、数量库存用例按库位导入，先开启（关闭时的用例在后面）
+    await admin.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: true } });
   });
 
   afterAll(() => {
@@ -452,5 +454,268 @@ describe('期初数据导入（WP3）', () => {
     const contracts = await admin.ok<any[]>('/import/batches?kind=contracts');
     expect(contracts[0]).toMatchObject({ kind: 'contracts', kind_label: '未执行完的合同', row_count: 3, created_count: 3, file_name: 'contracts.xlsx' });
     expect(today).toBe(localDate(Date.now()));
+  });
+
+  // ==========================================================
+  // 截至日期、在用设备计入合同、撤销本批导入、库位管理关闭
+  // ==========================================================
+  const PO2 = `PO-AS-${tag}`;
+  const SO2 = `SO-IN-${tag}`;
+  const SO3 = `SO-TR-${tag}`;
+  const SO4 = `SO-UN-${tag}`;
+  const flowTask = (contractId: number, stepName: string) =>
+    rawDb.prepare(`SELECT * FROM contract_flow_tasks WHERE contract_type = 'SALES' AND contract_id = ? AND step_name = ? ORDER BY id DESC LIMIT 1`).get(contractId, stepName) as any;
+  const salesContract = (no: string) => rawDb.prepare('SELECT * FROM sales_contracts WHERE contract_no = ?').get(no) as any;
+  const salesRow = (no: string, qty: number) => ({
+    contract_no: no, contract_type: '销售', partner: CUSTOMER, hospital: HOSPITAL, project_name: '二期', signed_date: '2024-02-01',
+    warranty_start_date: '2024-03-01', warranty_end_date: '2027-02-28', model_code: P_CAB, quantity: String(qty), unit_price: '1000',
+  });
+  const installedRow = (sn: string, contractNo: string | null, status = '在用') => ({
+    serial_number: sn, model_code: P_CAB, hospital: HOSPITAL, dept_name: '手术室', commissioned_at: '2024-05-20', operation_status: status, ...(contractNo ? { sales_contract_no: contractNo } : {}),
+  });
+  const undoCheck = (id: number) => admin.ok<any>(`/import/batches/${id}/undo-check`);
+  const undo = (id: number, reason = '导错了') => admin.call(`/import/batches/${id}/undo`, { method: 'POST', body: { reason } });
+
+  it('合同截至日期：作为期初收付款、发票的日期；不晚于今天、不早于签订日期', async () => {
+    const base = { contract_no: PO2, contract_type: '采购', partner: SUPPLIER, signed_date: '2024-01-10', model_code: P_CAB, quantity: '5', unit_price: '100', executed_quantity: '2', paid_amount: '300', invoiced_amount: '200' };
+    const bad = await preview('contracts', [{ ...base, as_of_date: '2099-01-01' }, { ...base, contract_no: `${PO2}-B`, as_of_date: '2023-12-31' }]);
+    const e = errorsOf(bad);
+    expect(e[0]).toContain('截至日期不能晚于今天');
+    expect(e[1]).toContain('截至日期不能早于签订日期');
+    const r = await commit('contracts', [{ ...base, as_of_date: '2024/12/31' }]);
+    expect(r.status).toBe(200);
+    const po = rawDb.prepare('SELECT * FROM purchase_contracts WHERE contract_no = ?').get(PO2) as any;
+    expect(rawDb.prepare('SELECT payment_date, remarks FROM payment_records WHERE contract_id = ?').get(po.id)).toMatchObject({ payment_date: '2024-12-31' });
+    expect((rawDb.prepare(`SELECT remarks FROM payment_records WHERE contract_id = ?`).get(po.id) as any).remarks).toContain('截至 2024-12-31');
+    expect((rawDb.prepare(`SELECT invoice_date FROM invoice_records WHERE contract_type = 'PURCHASE' AND contract_id = ?`).get(po.id) as any).invoice_date).toBe('2024-12-31');
+    // 不填时为导入当天
+    const kinds = await admin.ok<any[]>('/import/kinds');
+    expect(kinds.find((k) => k.kind === 'contracts').columns.map((c: any) => c.header)).toContain('截至日期');
+  });
+
+  it('在用设备关联销售合同：计入已出库，超出未出库数量预览报错；在用的记为验收通过，全部出库、安装验收完成环节完成', async () => {
+    const step = (over: Record<string, unknown>) => ({ handler_type: 'OWNER', handler_user_ids: [], pass_mode: 'ANY', overdue_action: 'REMIND', enabled: true, ...over });
+    await admin.ok('/contract-flows/config/SALES', {
+      method: 'PUT',
+      body: { steps: [step({ name: '审批', kind: 'APPROVE' }), step({ name: '全部出库', kind: 'AUTO', auto_condition: 'OUTBOUND_ALL' }), step({ name: '安装验收完成', kind: 'AUTO', auto_condition: 'ACCEPTANCE_DONE' })], settings: { change_step_seqs: 'ALL' } },
+    });
+    expect((await commit('contracts', [salesRow(SO2, 2), salesRow(SO3, 1), salesRow(SO4, 1)])).status).toBe(200);
+    const so2 = salesContract(SO2);
+    expect(flowTask(so2.id, '全部出库').status).toBe('PENDING');
+
+    const [a, b, c, d] = ['A', 'B', 'C', 'D'].map((x) => `SN-IN-${tag}-${x}`);
+    const pv = await preview('installed', [installedRow(a, SO2), installedRow(b, SO2), installedRow(c, SO2), { ...installedRow(d, SO2), model_code: P_PART }]);
+    const e = errorsOf(pv);
+    expect(e[0]).toBe('');
+    expect(e[1]).toBe('');
+    expect(e[2]).toContain(`超出销售合同“${SO2}”`);
+    expect(e[2]).toContain('本文件前面的行已占 2');
+    expect(e[3]).toContain('明细');
+    expect(pv.results[0].info).toContain('计入合同已出库');
+
+    const r = await commit('installed', [installedRow(a, SO2), installedRow(b, SO2)]);
+    expect(r.status).toBe(200);
+    expect(rawDb.prepare('SELECT shipped_quantity, opening_shipped_quantity FROM sales_contract_lines WHERE contract_id = ?').get(so2.id)).toEqual({ shipped_quantity: 2, opening_shipped_quantity: 2 });
+    const out = rawDb.prepare(`SELECT l.contract_line_id FROM stock_document_lines l JOIN stock_documents s ON s.id = l.document_id WHERE s.business_type = 'OPENING_OUT' AND s.ref_id = ?`).get(r.data.batch_id) as any;
+    expect(out.contract_line_id).toBeGreaterThan(0);
+    const acc = rawDb.prepare('SELECT * FROM acceptances WHERE sales_contract_id = ?').get(so2.id) as any;
+    expect(acc).toMatchObject({ status: 'ACCEPTED', source: 'OPENING', import_batch_id: r.data.batch_id, conclusion: 'PASS' });
+    expect(acc.accepted_at.slice(0, 10)).toBe('2024-05-20');
+    expect(count('SELECT COUNT(*) AS n FROM acceptance_devices WHERE acceptance_id = ?', acc.id)).toBe(2);
+    expect(flowTask(so2.id, '全部出库').status).toBe('DONE');
+    expect(flowTask(so2.id, '安装验收完成').status).toBe('DONE');
+    expect((rawDb.prepare(`SELECT status FROM contract_flows WHERE contract_type = 'SALES' AND contract_id = ?`).get(so2.id) as any).status).toBe('COMPLETED');
+    // 验收单在 S6 中可见、状态为已通过
+    expect((await admin.ok<any>(`/acceptances/${acc.id}`)).status_label).toBe('已通过');
+    // 试运行的设备：计入已出库，但安装验收等正常验收
+    const so3 = salesContract(SO3);
+    expect((await commit('installed', [installedRow(`SN-IN-${tag}-E`, SO3, '试运行')])).status).toBe(200);
+    expect((rawDb.prepare('SELECT shipped_quantity FROM sales_contract_lines WHERE contract_id = ?').get(so3.id) as any).shipped_quantity).toBe(1);
+    expect(flowTask(so3.id, '全部出库').status).toBe('DONE');
+    expect(flowTask(so3.id, '安装验收完成').status).toBe('PENDING');
+    expect(count('SELECT COUNT(*) AS n FROM acceptances WHERE sales_contract_id = ?', so3.id)).toBe(0);
+    // 再导入一台到已全部出库的合同：超出
+    expect(errorsOf(await preview('installed', [installedRow(`SN-IN-${tag}-F`, SO3)]))[0]).toContain('超出');
+  });
+
+  it('撤销：在库设备（设备被预留时不能撤销；撤销后冲红、可用同一 SN 重新导入）', async () => {
+    const [u1, u2] = [`SN-UN-${tag}-1`, `SN-UN-${tag}-2`];
+    const r = await commit('stock_serial', [{ serial_number: u1, model_code: P_CAB, warehouse: '主仓' }, { serial_number: u2, model_code: P_CAB, warehouse: '主仓' }]);
+    expect(r.status).toBe(200);
+    const so2 = salesContract(SO2);
+    const line = rawDb.prepare('SELECT id FROM sales_contract_lines WHERE contract_id = ?').get(so2.id) as any;
+    const wh = device(u1).warehouse_id;
+    const resId = Number(rawDb.prepare(`INSERT INTO stock_reservations (contract_id, contract_line_id, product_id, serial_number, quantity, warehouse_id, status, created_at) VALUES (?, ?, ?, ?, 1, ?, 'ACTIVE', ?)`)
+      .run(so2.id, line.id, device(u1).product_model_id, u1, wh, new Date().toISOString()).lastInsertRowid);
+    const chk = await undoCheck(r.data.batch_id);
+    expect(chk.can_undo).toBe(false);
+    expect(chk.blockers.join('；')).toContain(`${u1}：设备已被预留`);
+    const blocked = await undo(r.data.batch_id);
+    expect(blocked.status).toBe(409);
+    expect(blocked.data.error).toContain('不能撤销');
+    expect(device(u1).status_id).toBe('STOCK');
+    rawDb.prepare(`UPDATE stock_reservations SET status = 'RELEASED' WHERE id = ?`).run(resId);
+
+    expect((await admin.call(`/import/batches/${r.data.batch_id}/undo`, { method: 'POST', body: { reason: ' ' } })).status).toBe(400);
+    const ok = await undo(r.data.batch_id, '仓库填错');
+    expect(ok.status).toBe(200);
+    expect(ok.data.doc_nos).toHaveLength(1);
+    expect(device(u1)).toMatchObject({ status_id: 'REVERSED' });
+    expect(device(u2)).toMatchObject({ status_id: 'REVERSED' });
+    const rev = rawDb.prepare('SELECT * FROM stock_documents WHERE doc_no = ?').get(ok.data.doc_nos[0]) as any;
+    const orig = rawDb.prepare('SELECT * FROM stock_documents WHERE doc_no = ?').get(r.data.doc_nos[0]) as any;
+    expect(rev).toMatchObject({ business_type: 'OPENING_REVERSAL', direction: 'OUT', reversal_of_doc_id: orig.id });
+    const batch = (await admin.ok<any[]>('/import/batches?kind=stock_serial')).find((x) => x.id === r.data.batch_id);
+    expect(batch).toMatchObject({ undone_by: expect.any(String), undo_reason: '仓库填错', undo_doc_nos: ok.data.doc_nos });
+    expect(batch.undone_at).toBeTruthy();
+    expect((await undo(r.data.batch_id)).status).toBe(409);
+    // 同一 SN 可重新导入（沿用已冲红的设备档案）
+    const again = await preview('stock_serial', [{ serial_number: u1, model_code: P_CAB, warehouse: '主仓' }]);
+    expect(again.results[0].errors).toEqual([]);
+    expect(again.results[0].info).toContain('沿用');
+    expect((await commit('stock_serial', [{ serial_number: u1, model_code: P_CAB, warehouse: '主仓' }])).status).toBe(200);
+    expect(device(u1).status_id).toBe('STOCK');
+  });
+
+  it('撤销：数量库存（撤销后余额不够其他合同的预留时不能撤销）', async () => {
+    const pid = (rawDb.prepare('SELECT id FROM products WHERE model_code = ?').get(P_QTY) as any).id;
+    const total = () => count('SELECT COALESCE(SUM(quantity), 0) AS n FROM stock_balances WHERE product_id = ?', pid);
+    const before = total();
+    const r = await commit('stock_qty', [{ model_code: P_QTY, warehouse: '主仓', quantity: '7' }]);
+    expect(r.status).toBe(200);
+    expect(total()).toBe(before + 7);
+    const so2 = salesContract(SO2);
+    const line = rawDb.prepare('SELECT id FROM sales_contract_lines WHERE contract_id = ?').get(so2.id) as any;
+    const wh = (rawDb.prepare(`SELECT id FROM warehouses WHERE code = 'WH-001'`).get() as any).id;
+    const resId = Number(rawDb.prepare(`INSERT INTO stock_reservations (contract_id, contract_line_id, product_id, quantity, warehouse_id, status, created_at) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)`)
+      .run(so2.id, line.id, pid, before + 3, wh, new Date().toISOString()).lastInsertRowid);
+    const chk = await undoCheck(r.data.batch_id);
+    expect(chk.can_undo).toBe(false);
+    expect(chk.blockers[0]).toContain('已预留');
+    expect((await undo(r.data.batch_id)).status).toBe(409);
+    rawDb.prepare(`UPDATE stock_reservations SET status = 'RELEASED' WHERE id = ?`).run(resId);
+    const ok = await undo(r.data.batch_id);
+    expect(ok.status).toBe(200);
+    expect(total()).toBe(before);
+  });
+
+  it('撤销：医院在用设备（已有巡查记录时不能撤销；撤销后设备冲红、验收单作废、合同已出库减回、流程环节重新打开）', async () => {
+    // 有巡查记录的批次不能撤销
+    const so2 = salesContract(SO2);
+    const batchA = Number((rawDb.prepare(`SELECT import_batch_id AS id FROM acceptances WHERE sales_contract_id = ?`).get(so2.id) as any).id);
+    const devA = device(`SN-IN-${tag}-A`);
+    rawDb.prepare(`INSERT INTO inspection_records (record_no, kind, device_id, engineer_id, started_at, items_snapshot_json, status) VALUES (?, 'MONTHLY', ?, ?, ?, '[]', 'SUBMITTED')`)
+      .run(`XC-${tag}`, devA.id, U.E.id, new Date().toISOString());
+    const chk = await undoCheck(batchA);
+    expect(chk.can_undo).toBe(false);
+    expect(chk.blockers).toContain(`${devA.serial_number}：已有巡查养护记录`);
+    expect((await undo(batchA)).status).toBe(409);
+
+    // 没有后续业务的批次可以撤销
+    const so4 = salesContract(SO4);
+    const sn = `SN-IN-${tag}-G`;
+    const r = await commit('installed', [installedRow(sn, SO4)]);
+    expect(r.status).toBe(200);
+    expect(flowTask(so4.id, '安装验收完成').status).toBe('DONE');
+    const acc = rawDb.prepare('SELECT * FROM acceptances WHERE sales_contract_id = ?').get(so4.id) as any;
+    const plan = rawDb.prepare(`INSERT INTO maintenance_plans (plan_no, device_id, terminal_customer_id, kind, period, plan_date, due_date, engineer_id, status, created_at) VALUES (?, ?, ?, 'MONTHLY', '2099-01', '2099-01-03', '2099-01-20', ?, 'PENDING', ?)`)
+      .run(`JH-${tag}`, device(sn).id, so4.terminal_customer_id, U.E.id, new Date().toISOString()).lastInsertRowid;
+    const c2 = await undoCheck(r.data.batch_id);
+    expect(c2.can_undo).toBe(true);
+    expect(c2.effects.join('；')).toContain(`作废期初验收单 ${acc.acceptance_no}`);
+    expect(c2.effects.join('；')).toContain(`销售合同 ${SO4} 已出库减 1`);
+    const ok = await undo(r.data.batch_id, '医院填错');
+    expect(ok.status).toBe(200);
+    expect(ok.data.doc_nos).toHaveLength(2);
+    expect(device(sn)).toMatchObject({ status_id: 'REVERSED', operation_status: null, site_location_id: null, sales_contract_id: null, commissioned_at: null });
+    expect(rawDb.prepare('SELECT status, cancel_reason FROM maintenance_plans WHERE id = ?').get(plan)).toMatchObject({ status: 'CANCELLED', cancel_reason: expect.stringContaining('医院填错') });
+    expect((rawDb.prepare('SELECT status FROM acceptances WHERE id = ?').get(acc.id) as any).status).toBe('VOID');
+    expect(count(`SELECT COUNT(*) AS n FROM acceptance_logs WHERE acceptance_id = ? AND action = 'VOID'`, acc.id)).toBe(1);
+    expect(rawDb.prepare('SELECT shipped_quantity, opening_shipped_quantity FROM sales_contract_lines WHERE contract_id = ?').get(so4.id)).toEqual({ shipped_quantity: 0, opening_shipped_quantity: 0 });
+    expect(flowTask(so4.id, '全部出库').status).toBe('PENDING');
+    const docs = rawDb.prepare(`SELECT business_type FROM stock_documents WHERE doc_no IN (?, ?) ORDER BY id`).all(...ok.data.doc_nos) as any[];
+    expect(docs.map((x) => x.business_type)).toEqual(['OPENING_OUT_REVERSAL', 'OPENING_REVERSAL']);
+    // 可以重新导入同一 SN
+    expect((await preview('installed', [installedRow(sn, SO4)])).summary.error_rows).toBe(0);
+  });
+
+  it('撤销：未执行完的合同（关联设备时不能撤销；撤销后冲销期初收付款、合同作废、让出编号）', async () => {
+    const bySo2 = Number((rawDb.prepare(`SELECT batch_id FROM import_batch_items WHERE entity_type = 'SALES_CONTRACT' AND item_key = ?`).get(SO2) as any).batch_id);
+    const chk = await undoCheck(bySo2);
+    expect(chk.can_undo).toBe(false);
+    expect(chk.blockers.join('；')).toContain(`销售合同 ${SO2} 关联设备 2 台`);
+
+    const po = rawDb.prepare('SELECT * FROM purchase_contracts WHERE contract_no = ?').get(PO2) as any;
+    const batch = Number((rawDb.prepare(`SELECT batch_id FROM import_batch_items WHERE entity_type = 'PURCHASE_CONTRACT' AND entity_id = ?`).get(po.id) as any).batch_id);
+    const c2 = await undoCheck(batch);
+    expect(c2.can_undo).toBe(true);
+    const ok = await undo(batch, '合同金额错');
+    expect(ok.status).toBe(200);
+    const after = rawDb.prepare('SELECT * FROM purchase_contracts WHERE id = ?').get(po.id) as any;
+    expect(after).toMatchObject({ audit_status: 'VOID', contract_no: `${PO2}-撤销${batch}`, paid_amount: 0, invoiced_amount: 0 });
+    expect(rawDb.prepare('SELECT record_kind, amount FROM payment_records WHERE contract_id = ? ORDER BY id').all(po.id)).toEqual([{ record_kind: 'OPENING', amount: 300 }, { record_kind: 'REVERSAL', amount: -300 }]);
+    expect((rawDb.prepare(`SELECT reversed_by_id FROM payment_records WHERE contract_id = ? AND record_kind = 'OPENING'`).get(po.id) as any).reversed_by_id).toBeGreaterThan(0);
+    expect(rawDb.prepare(`SELECT record_kind, amount FROM invoice_records WHERE contract_type = 'PURCHASE' AND contract_id = ? ORDER BY id`).all(po.id)).toEqual([{ record_kind: 'OPENING', amount: 200 }, { record_kind: 'REVERSAL', amount: -200 }]);
+    expect(rawDb.prepare('SELECT delivered_quantity, opening_delivered_quantity FROM purchase_contract_lines WHERE contract_id = ?').get(po.id)).toEqual({ delivered_quantity: 0, opening_delivered_quantity: 0 });
+    expect((rawDb.prepare(`SELECT status FROM contract_flows WHERE contract_type = 'PURCHASE' AND contract_id = ?`).get(po.id) as any).status).toBe('CANCELLED');
+    // 原编号可以重新导入
+    const again = await preview('contracts', [{ contract_no: PO2, contract_type: '采购', partner: SUPPLIER, signed_date: '2024-01-10', model_code: P_CAB, quantity: '5', unit_price: '100', invoiced_amount: '200' }]);
+    expect(again.results[0].errors).toEqual([]);
+  });
+
+  it('撤销：物料、合作伙伴（只删本批新建且未被引用的；被引用时不能撤销；更新不还原）', async () => {
+    const productBatches = (rawDb.prepare(`SELECT id FROM import_batches WHERE kind = 'products' ORDER BY id`).all() as any[]).map((x) => x.id);
+    const blocked = await undoCheck(productBatches[0]);
+    expect(blocked.can_undo).toBe(false);
+    expect(blocked.blockers.join('；')).toContain(`物料 ${P_CAB} 已被引用`);
+    const updateOnly = await undoCheck(productBatches[1]);
+    expect(updateOnly.can_undo).toBe(true);
+    expect(updateOnly.notes[0]).toContain('不还原');
+    const code = `NEW-${tag}`;
+    const r = await commit('products', [{ model_name: '新物料', model_code: code }, { model_name: '主板 V3', model_code: P_PART }]);
+    expect(r.status).toBe(200);
+    expect((await undo(r.data.batch_id)).status).toBe(200);
+    expect(count('SELECT COUNT(*) AS n FROM products WHERE model_code = ?', code)).toBe(0);
+    expect((rawDb.prepare('SELECT model_name FROM products WHERE model_code = ?').get(P_PART) as any).model_name).toBe('主板 V3');
+
+    const partnerBatches = (rawDb.prepare(`SELECT id FROM import_batches WHERE kind = 'partners' ORDER BY id`).all() as any[]).map((x) => x.id);
+    const pb = await undoCheck(partnerBatches[0]);
+    expect(pb.can_undo).toBe(false);
+    expect(pb.blockers.join('；')).toContain(`${HOSPITAL} 已被引用`);
+    const names = [`供应商-U-${tag}`, `客户-U-${tag}`, `医院-U-${tag}`];
+    const p = await commit('partners', [
+      { name: names[0], type_code: '供应商' },
+      { name: names[1], type_code: '客户' },
+      { name: names[2], type_code: '终端客户', customers: names[1], engineer: U.E.mobile, hospital_owner_name: '王主任', hospital_owner_phone: '13911112222' },
+    ]);
+    expect(p.status).toBe(200);
+    const hid = (rawDb.prepare(`SELECT id FROM companies WHERE name = ?`).get(names[2]) as any).id;
+    expect(count('SELECT COUNT(*) AS n FROM site_profiles WHERE terminal_customer_id = ?', hid)).toBe(1);
+    expect((await undo(p.data.batch_id)).status).toBe(200);
+    expect(count(`SELECT COUNT(*) AS n FROM companies WHERE name IN (?, ?, ?)`, ...names)).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM terminal_customer_links WHERE terminal_customer_id = ?', hid)).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM site_profiles WHERE terminal_customer_id = ?', hid)).toBe(0);
+  });
+
+  it('库位管理关闭：模板、预览不出现库位列，填写的库位忽略', async () => {
+    await admin.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: false } });
+    const kinds = await admin.ok<any[]>('/import/kinds');
+    expect(kinds.find((k) => k.kind === 'stock_serial').columns.map((c: any) => c.key)).not.toContain('bin');
+    expect(kinds.find((k) => k.kind === 'stock_qty').columns.map((c: any) => c.key)).not.toContain('bin');
+    expect(kinds.find((k) => k.kind === 'stock_qty').depends).not.toContain('库位');
+    const res = await fetch(`${baseUrl}/import/stock_serial/template`, { headers: { cookie: admin.cookie } });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await res.arrayBuffer()) as any);
+    expect((wb.getWorksheet('在库设备')!.getRow(1).values as unknown[]).filter(Boolean)).not.toContain('库位');
+    // 文件里的库位列按不认识的列忽略
+    const csv = Buffer.from(`SN,型号编码,仓库,库位\nSN-NB-${tag},${P_CAB},主仓,NOPE\n`, 'utf8');
+    const parsed = await upload('stock_serial', '在库.csv', csv, 'text/csv');
+    expect(parsed.data.unknown_headers).toEqual(['库位']);
+    // 预览、导入：库位不校验、不使用
+    const sn = `SN-NB-${tag}`;
+    const pv = await preview('stock_serial', [{ serial_number: sn, model_code: P_CAB, warehouse: '主仓', bin: 'NOPE' }]);
+    expect(pv.results[0].errors).toEqual([]);
+    expect((await commit('stock_serial', [{ serial_number: sn, model_code: P_CAB, warehouse: '主仓', bin: `A-${tag}` }])).status).toBe(200);
+    expect(device(sn).bin_id).toBe(0);
   });
 });

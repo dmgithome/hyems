@@ -1,64 +1,12 @@
 // 首页：待我处理（已超时 / 今天 / 其他；与电脑端「我的待办」同一来源，含仓储、巡查计划、待院方确认、异常、验收、SPD 核查）、
-// 卡住的合同、到期款项、维保与借出到期、快捷入口；现场运维（S6）入口与计数：我的计划、我的异常、验收、培训、SPD 核查（按权限显示）
+// 卡住的合同、到期款项、维保与借出到期、快捷入口；现场运维各页入口在「我的」页（计数已在待办列表里，不再单列）
 import React, { useEffect, useState } from 'react';
-import { ScanLine, Wrench, Wallet, MessageSquarePlus, PackagePlus, PackageMinus, Handshake, AlertTriangle, ClipboardList, CircleAlert, BadgeCheck, GraduationCap, FileSearch } from 'lucide-react';
-import { go, http, shortTime, todayStr, yuan } from '../lib';
+import { ScanLine, Wrench, Wallet, MessageSquarePlus, PackagePlus, PackageMinus, Handshake, AlertTriangle } from 'lucide-react';
+import { go, http, shortTime, yuan } from '../lib';
 import { Card, Empty, Item, Page, SlaPill, useApp } from '../ui';
 import { TODO_TYPE_SHORT } from '../../shared/domain/myTodos';
 
 const KIND_LABEL: Record<string, string> = TODO_TYPE_SHORT;
-
-interface SiteTile { label: string; icon: React.ComponentType<{ size?: number }>; to: string; count: number; alert: boolean }
-
-/** 现场运维入口：各自读“我的”列表计数（读不到就只显示入口） */
-function SiteTiles() {
-  const { can } = useApp();
-  const [tiles, setTiles] = useState<SiteTile[] | null>(null);
-  useEffect(() => {
-    const today = todayStr();
-    const jobs: Array<Promise<SiteTile | null>> = [];
-    const count = <T,>(path: string, fn: (rows: T[]) => Omit<SiteTile, 'label' | 'icon' | 'to'> | null, base: Pick<SiteTile, 'label' | 'icon' | 'to'>) =>
-      http<T[]>(path).then((rows) => {
-        const r = fn(rows);
-        return r ? { ...base, ...r } : null;
-      }).catch(() => ({ ...base, count: 0, alert: false }));
-    if (can('site.inspect')) {
-      jobs.push(count<any>('/maintenance-plans?mine=1&status=OPEN', (rows) => ({ count: rows.length, alert: rows.some((p) => p.status === 'OVERDUE' || p.due_date < today) }), { label: '我的计划', icon: ClipboardList, to: '#/plans' }));
-    }
-    if (can(['site.inspect', 'site.manage', 'site.view'])) {
-      jobs.push(count<any>('/site-issues?mine=1&status=OPEN', (rows) => (rows.length || can(['site.inspect', 'site.manage']) ? { count: rows.length, alert: rows.some((i) => i.overdue) } : null), { label: '我的异常', icon: CircleAlert, to: '#/issues' }));
-    }
-    if (can('site.acceptance')) {
-      jobs.push(count<any>('/acceptances?mine=1', (rows) => ({ count: rows.filter((a) => !['ACCEPTED', 'CONDITIONAL'].includes(a.status)).length, alert: false }), { label: '安装验收', icon: BadgeCheck, to: '#/acceptances' }));
-    }
-    if (can('site.training')) {
-      jobs.push(count<any>('/trainings?mine=1', (rows) => ({ count: rows.filter((t) => t.signin_open).length, alert: false }), { label: '培训', icon: GraduationCap, to: '#/trainings' }));
-    }
-    if (can('site.view')) {
-      // 只有驻场人员有核查待办
-      jobs.push(count<any>('/spd-checks?mine=1', (rows) => (rows.length ? { count: rows.filter((c) => c.status !== 'SUBMITTED').length, alert: false } : null), { label: 'SPD 核查', icon: FileSearch, to: '#/spd-check' }));
-    }
-    if (!jobs.length) return setTiles([]);
-    void Promise.all(jobs).then((r) => setTiles(r.filter((x): x is SiteTile => Boolean(x))));
-  }, []);
-  if (!tiles?.length) return null;
-  return (
-    <Card title="现场运维">
-      <div className="m-shortcuts">
-        {tiles.map((x) => {
-          const Icon = x.icon;
-          return (
-            <button key={x.label} className={`m-shortcut ${x.alert ? 'alert' : ''}`} onClick={() => go(x.to)}>
-              <span className="m-shortcut-icon"><Icon size={20} /></span>
-              {x.label}
-              {x.count > 0 && <span className="m-badge">{x.count > 99 ? '99+' : x.count}</span>}
-            </button>
-          );
-        })}
-      </div>
-    </Card>
-  );
-}
 
 export function HomePage() {
   const { me, setUnread } = useApp();
@@ -109,7 +57,6 @@ export function HomePage() {
         })}
       </div>
       {error && <div className="m-banner bad">{error}</div>}
-      <SiteTiles />
       {!data ? <Empty>加载中…</Empty> : (
         <>
           {data.stuck_contracts > 0 && (

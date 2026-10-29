@@ -180,8 +180,9 @@ export const BUILTIN_ROLES: BuiltinRoleDef[] = [
   {
     code: 'SITE_STAFF',
     name: '项目驻场',
-    description: '本院设备、报修跟进、核查',
-    permissions: ['device.view', 'repair.view', 'repair.edit', 'sales_contract.view', 'site.view'],
+    // 巡查养护由驻场完成（site.inspect）；已有数据库经 seedBuiltinRoles 补上这一项，管理员删掉后不再补回
+    description: '本院设备、巡查养护、报修跟进、核查',
+    permissions: ['device.view', 'repair.view', 'repair.edit', 'sales_contract.view', 'site.view', 'site.inspect'],
     defaultScope: 'TERMINAL_CUSTOMER',
   },
   {

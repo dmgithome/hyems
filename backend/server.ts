@@ -60,6 +60,7 @@ import { FlowError, FlowViews, initFlowSchema, runFlowSchedulerOnce, setupFlow, 
 import { FinanceService, initFinanceSchema, notifyPendingReceipt, receiptConfirmStatus, registerFinanceRoutes, runPaymentTermScheduler } from './finance';
 import { registerStockReversalRoutes } from './stock/reversal';
 import { ContractStockExec } from './stock/contractExec';
+import { ReturnStock } from './stock/returns';
 import { initNotifySchema, NotifyService, registerNotifyRoutes, runDailyDigest, runDailyScan, runNotifyTick, runWeeklyDigest, startNotifyJobs, type DigestDeps } from './notify';
 import { createIdempotencyMiddleware, registerMobileRoutes, registerWechatRoutes, RepairService } from './mobile';
 import { initWarehouseSchema, runWarehouseJobs, setupWarehouse, startWarehouseJobs, type WarehouseJobDeps } from './warehouse';
@@ -1480,6 +1481,16 @@ const initSchema = () => {
     try { db.prepare("ALTER TABLE return_orders ADD COLUMN suggested_deduction REAL").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE return_orders ADD COLUMN actual_deduction REAL").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE return_orders ADD COLUMN deduction_reason TEXT").run(); } catch(e) {}
+    // 退货经库存账（backend/stock/returns.ts）：收货单、检验处理单、报废单、换货出库单；冲红收货时恢复的原销售合同与客户；取消
+    for (const col of [
+        'receive_doc_id INTEGER', 'receive_doc_no TEXT', 'target_warehouse_id INTEGER',
+        'received_prev_sales_contract_id INTEGER', 'received_prev_company_name TEXT',
+        'process_doc_id INTEGER', 'process_doc_no TEXT', 'scrap_order_id INTEGER',
+        'replacement_doc_id INTEGER', 'replacement_doc_no TEXT', 'completed_at TEXT',
+        'cancel_reason TEXT', 'cancelled_at TEXT',
+    ]) {
+        try { db.prepare(`ALTER TABLE return_orders ADD COLUMN ${col}`).run(); } catch(e) {}
+    }
 
     // MIGRATION: 扩展借出单表 (loan_orders) 添加出借合同关联字段
     // Requirements: 5.4
@@ -1555,7 +1566,9 @@ const seedData = () => {
         ]},
         { code: 'RETURN_STATUS', name: '退货状态', items: [
             { id: 'PENDING',   label: '待处理', color: 'warning' },
-            { id: 'COMPLETED', label: '已完成', color: 'success' }
+            { id: 'RECEIVED',  label: '已收货待检', color: 'info' },
+            { id: 'COMPLETED', label: '已完成', color: 'success' },
+            { id: 'CANCELLED', label: '已取消', color: 'neutral' }
         ]},
         // 借出状态
         { code: 'LOAN_STATUS', name: '借出状态', items: [
@@ -1706,7 +1719,9 @@ const ensureEnumSeed = () => {
         ]},
         { code: 'RETURN_STATUS', name: '退货状态', items: [
             { id: 'PENDING',   label: '待处理', color: 'warning' },
-            { id: 'COMPLETED', label: '已完成', color: 'success' }
+            { id: 'RECEIVED',  label: '已收货待检', color: 'info' },
+            { id: 'COMPLETED', label: '已完成', color: 'success' },
+            { id: 'CANCELLED', label: '已取消', color: 'neutral' }
         ]},
         { code: 'LOAN_STATUS', name: '借出状态', items: [
             { id: 'ACTIVE',   label: '借出中', color: 'info' },
@@ -3104,6 +3119,8 @@ registerStockReversalRoutes(app, db, {
         if (doc.ref_type === 'MATERIAL_ISSUE' && doc.business_type === 'ISSUE_OUT') warehouse.wh.afterIssueReversed(doc.ref_id, reversed);
         // S6：出库冲红的设备清空“待安装”
         if (doc.business_type === 'SALES_OUT') site.profiles.onShipReversed(reversed.serials);
+        // 退货收货冲红：退货单回到待收货，恢复原销售合同与客户
+        if (doc.ref_type === 'RETURN' && doc.business_type === 'RETURN_IN') returnStock.afterReceiveReversed(doc.ref_id, reversed.serials);
     },
 });
 
@@ -3152,10 +3169,11 @@ setupImport(app, db, {
     ledger: warehouse.ledger,
     profiles: site.profiles,
     maintenance: site.maintenance,
+    acceptance: site.acceptance,
     flow: flowEngine,
     createContract: (type, body) => (type === 'PURCHASE' ? createPurchaseContract(body) : createSalesContract(body)),
     syncAggregates: (type, id) => { getContractSyncAggregates(type, id); },
-    log: (entity, id, description) => { createOperationLog(entity, id, 'CREATE', description); },
+    log: (entity, id, description, action) => { createOperationLog(entity, id, action ?? 'CREATE', description); },
 });
 
 const warehouseJobDeps: WarehouseJobDeps = {
@@ -4844,7 +4862,9 @@ app.get('/api/devices', (req, res) => {
     const status = req.query.status as string;
     const productModelId = req.query.product_model_id as string;
     const warehouseId = Number(req.query.warehouse_id) || null;
-    const binId = req.query.bin_id !== undefined && req.query.bin_id !== '' ? Number(req.query.bin_id) : null;
+    // 未启用库位管理：不按库位筛选、不返回库位编码
+    const binsOn = warehouse.ledger.binsEnabled();
+    const binId = binsOn && req.query.bin_id !== undefined && req.query.bin_id !== '' ? Number(req.query.bin_id) : null;
     const forContractId = Number(req.query.for_contract_id) || null;
 
     // 数据范围：设备按关联采购 / 销售合同是否可见判定
@@ -4896,7 +4916,7 @@ app.get('/api/devices', (req, res) => {
     `).all(...params, limit, offset);
 
     res.json({
-        data: rows.map((r: any) => ({ ...r, warehouse_counts_available: Boolean(r.warehouse_counts_available), custom_fields: JSON.parse(r.custom_fields || '{}') })),
+        data: rows.map((r: any) => ({ ...r, bin_code: binsOn ? r.bin_code : null, warehouse_counts_available: Boolean(r.warehouse_counts_available), custom_fields: JSON.parse(r.custom_fields || '{}') })),
         total: totalResult ? totalResult.count : 0,
         page, limit
     });
@@ -4974,7 +4994,7 @@ const buildDeviceHistory = (sn: string) => {
     }
 
     const returns = db.prepare('SELECT * FROM return_orders WHERE device_sn=?').all(sn) as any[];
-    returns.forEach(r => events.push({ date: r.created_at, title: 'RMA退货', description: `${r.type} - ${r.reason}`, type: 'RMA' }));
+    returns.forEach(r => events.push({ date: r.created_at, title: 'RMA退货', description: `${r.rma_no ?? ''} ${r.type === 'REFUND' ? '退款' : r.type === 'REPLACEMENT' ? '换货' : r.type} - ${r.reason}${r.status === 'CANCELLED' ? `（已取消：${r.cancel_reason ?? ''}）` : ''}`.trim(), type: 'RMA' }));
 
     const loans = db.prepare('SELECT * FROM loan_orders WHERE device_sn_list LIKE ?').all(`%"${sn}"%`) as any[];
     loans.forEach(l => {
@@ -5113,7 +5133,7 @@ app.get('/api/customer-terminal-consumables/movements', (req, res) => {
 app.get('/api/stats', (req, res) => {
     const totalInventoryCount = db.prepare("SELECT COUNT(*) as c FROM devices WHERE status_id='STOCK'").get() as any;
     const activeLoans = db.prepare("SELECT COUNT(*) as c FROM loan_orders WHERE status='ACTIVE'").get() as any;
-    const pendingReturns = db.prepare("SELECT COUNT(*) as c FROM return_orders WHERE status='PENDING'").get() as any;
+    const pendingReturns = db.prepare("SELECT COUNT(*) as c FROM return_orders WHERE status IN ('PENDING', 'RECEIVED')").get() as any;
     // 低库存型号数：当前在库数量为 0 的型号
     const lowStockItems = db.prepare(`
         SELECT COUNT(*) as c FROM (
@@ -5214,7 +5234,7 @@ app.put('/api/repairs/:id/status', (req, res) => {
     try {
         if (status === ticket.status_name) return res.json({ success: true });
         if (status === '维修中') {
-            if (ticket.status_id === 'COMPLETED') repairService.reopen(ticketId, reason);
+            if (ticket.status_id === 'COMPLETED') repairService.reopen(ticketId, reason, { back_to_factory: req.body?.back_to_factory });
             else repairService.accept(ticketId, technician);
         } else if (status === '已完成') {
             repairService.complete(ticketId, req.body || {});
@@ -5327,7 +5347,7 @@ app.put('/api/repairs/:id', (req, res) => {
     if (statusChange) {
         try {
             if (data.status_name === '维修中') {
-                if (oldTicket.status_id === 'COMPLETED') repairService.reopen(ticketId, data.reopen_reason ?? data.reason);
+                if (oldTicket.status_id === 'COMPLETED') repairService.reopen(ticketId, data.reopen_reason ?? data.reason, { back_to_factory: data.back_to_factory });
                 else repairService.accept(ticketId, data.technician);
             } else if (data.status_name === '已完成') {
                 repairService.complete(ticketId);
@@ -5410,6 +5430,24 @@ app.get('/api/customers/:id/sales-contracts', (req, res) => {
 });
 
 // 10. RETURNS
+// 退货经库存账（backend/stock/returns.ts）：建单只登记 → 收货（退货入库进待检区）→ 按检验结果处理（合格入库 / 损坏报废）→ 换货发出
+const returnStock = new ReturnStock({
+    db,
+    warehouse: () => warehouse,
+    onWithdrawn: (serials, reason) => site.profiles.onWithdrawn(serials, reason),
+    onShipped: (serials) => site.profiles.onShipped(serials),
+});
+// 列表带设备现状（状态、所在仓库）、目标仓库与报废单进度
+const RETURN_LIST_SQL = `
+    SELECT r.*, d.status_id AS device_status_id, d.status_name AS device_status_name,
+        CASE WHEN d.status_id = 'STOCK' THEN w.name END AS device_warehouse_name,
+        tw.name AS target_warehouse_name, s.scrap_no, s.status AS scrap_status
+    FROM return_orders r
+    LEFT JOIN devices d ON d.serial_number = r.device_sn
+    LEFT JOIN warehouses w ON w.id = d.warehouse_id
+    LEFT JOIN warehouses tw ON tw.id = r.target_warehouse_id
+    LEFT JOIN scrap_orders s ON s.id = r.scrap_order_id
+`;
 // 支持按销售合同过滤：/api/returns?sales_contract_id=xxx
 app.get('/api/returns', (req, res) => {
     const salesContractIdRaw = req.query.sales_contract_id;
@@ -5419,13 +5457,17 @@ app.get('/api/returns', (req, res) => {
         if (!Number.isInteger(salesContractId) || salesContractId <= 0) {
             return res.status(400).json({ error: 'sales_contract_id 无效' });
         }
-        rows = db.prepare('SELECT * FROM return_orders WHERE sales_contract_id = ? ORDER BY id DESC').all(salesContractId) as any[];
+        rows = db.prepare(`${RETURN_LIST_SQL} WHERE r.sales_contract_id = ? ORDER BY r.id DESC`).all(salesContractId) as any[];
     } else {
-        rows = db.prepare('SELECT * FROM return_orders ORDER BY id DESC').all() as any[];
+        rows = db.prepare(`${RETURN_LIST_SQL} ORDER BY r.id DESC`).all() as any[];
     }
     rows = scopeFilter('RETURN', rows);
     res.json(rows.map((r:any)=>({...r,custom_fields:JSON.parse(r.custom_fields||'{}')})));
 });
+const returnView = (id: number) => {
+    const r = db.prepare(`${RETURN_LIST_SQL} WHERE r.id = ?`).get(id) as any;
+    return r ? { ...r, custom_fields: JSON.parse(r.custom_fields || '{}') } : null;
+};
 
 // POST /api/returns - 创建退货单（扩展支持合同关联）
 // Requirements: 1.3, 1.4, 2.1
@@ -5455,8 +5497,14 @@ app.post('/api/returns', (req, res) => {
     const terminal = getTerminalCustomerOfCompany(Number(data.customerId), Number(data.terminalCustomerId));
     if (!terminal) return res.status(400).json({ error: '终端客户不属于该客户或不存在' });
 
-    const device = db.prepare('SELECT model_name, product_model_id, location FROM devices WHERE serial_number=?').get(data.deviceSn) as any;
+    const device = db.prepare('SELECT serial_number, model_name, product_model_id, location, status_id, status_name FROM devices WHERE serial_number=?').get(data.deviceSn) as any;
     if (!device) return res.status(404).json({ error: '设备 SN 不存在' });
+    // 建单只登记申请：设备须为已售出且没有未结束的退货单；设备状态、库存在收货时才变
+    try {
+        returnStock.checkCreate(device);
+    } catch (e: any) {
+        return sendStockError(res, e, '创建退货单失败');
+    }
     
     // 处理销售合同关联 - Requirements: 1.3, 1.4, 2.1
     let salesContractId: number | null = null;
@@ -5561,33 +5609,39 @@ app.post('/api/returns', (req, res) => {
         actorId(),
         actorId()
     );
-    // Update Device to RMA status
-    db.prepare("UPDATE devices SET status_id='RMA', status_name='退货待检' WHERE serial_number=?").run(data.deviceSn);
-    // Log Movement: Return In (Technically logic might vary, usually on Receive, but simple here)
-    if (device) {
-        createMovement(
-            device.product_model_id,
-            device?.model_name,
-            device.location,
-            'RETURN_IN',
-            '退货入库',
-            1,
-            data.rma_no,
-            null,
-            null,
-            Number(data.customerId),
-            customerCompany.name,
-            Number(data.terminalCustomerId),
-            terminal.name
-        );
-    }
 
     res.json({
         id: info.lastInsertRowid,
         suggested_deduction: suggestedDeduction
     });
 });
-// PUT /api/returns/:id/process - 处理退货（扩展支持财务抵扣）
+
+// POST /api/returns/:id/receive - 退货收货：退货入库进待检区（经库存账），记下检验合格后放入的仓库
+app.post('/api/returns/:id/receive', (req, res) => {
+    try {
+        const rma = returnStock.order(Number(req.params.id));
+        const { device } = returnStock.checkReceive(rma);
+        const target = returnStock.targetWarehouse(req.body?.warehouse_id, rma, device);
+        db.transaction(() => { returnStock.receive(rma, target, { remarks: req.body?.remarks }); })();
+        if (rma.sales_contract_id) flowEngine.recheckAuto('SALES', Number(rma.sales_contract_id));
+        res.json(returnView(rma.id));
+    } catch (e: any) {
+        sendStockError(res, e, '退货收货失败');
+    }
+});
+
+// POST /api/returns/:id/cancel - 取消退货申请（只限待收货的）
+app.post('/api/returns/:id/cancel', (req, res) => {
+    try {
+        returnStock.cancel(Number(req.params.id), String(req.body?.reason ?? ''));
+        res.json(returnView(Number(req.params.id)));
+    } catch (e: any) {
+        sendStockError(res, e, '取消退货单失败');
+    }
+});
+// PUT /api/returns/:id/process - 按检验结果处理退货（扩展支持财务抵扣）
+// 未收货的先收货（同一事务内写退货入库单）；合格 → 待检区移入目标仓库；损坏 → 移入不合格区并提交报废单（经报废确认环节）；
+// 换货设备经库存账换货出库；退款抵扣照旧（负数收款 RETURN_DEDUCTION）
 // Requirements: 2.2, 2.3, 2.4, 3.2, 3.3, 3.4, 3.5
 // Property 5: 退货退款财务数据一致性
 // Property 6: 换货设备型号一致性
@@ -5596,7 +5650,7 @@ app.post('/api/returns', (req, res) => {
 // Property 9: 换货无财务记录
 app.put('/api/returns/:id/process', (req, res) => {
     const id = Number(req.params.id);
-    const { result, replacementDeviceSn, actual_deduction, deduction_reason } = req.body || {};
+    const { result, replacementDeviceSn, actual_deduction, deduction_reason, target_warehouse_id, inspection_note } = req.body || {};
     if (!id) return res.status(400).json({ error: '无效的退货单 ID' });
     if (!result) return res.status(400).json({ error: 'result 为必填项' });
     if (!['OK', 'DAMAGED'].includes(String(result))) {
@@ -5607,6 +5661,9 @@ app.put('/api/returns/:id/process', (req, res) => {
     if (!rma) return res.status(404).json({ error: '退货单不存在' });
     if (rma.status === 'COMPLETED') {
         return res.status(409).json({ error: '退货单已处理完成，不能重复处理' });
+    }
+    if (rma.status === 'CANCELLED') {
+        return res.status(409).json({ error: '退货单已取消' });
     }
     if (rma.type === 'REPLACEMENT' && !String(replacementDeviceSn || '').trim()) {
         return res.status(400).json({ error: '换货类型必须提供换货设备序列号' });
@@ -5661,113 +5718,80 @@ app.put('/api/returns/:id/process', (req, res) => {
         }
     }
 
-    const tx = db.transaction(() => {
-        // S6：退回的设备撤出现场运维（停计划）
-        site.profiles.onWithdrawn([rma.device_sn], `退货 ${rma.rma_no ?? rma.id}`);
-        // 更新退货单状态和抵扣金额
-        db.prepare(`
-            UPDATE return_orders 
-            SET status='COMPLETED', 
-                inspection_result=?, 
-                replacement_sn=?,
-                actual_deduction=?,
-                deduction_reason=?
-            WHERE id=?
-        `).run(result, replacementDeviceSn || null, finalDeduction, deduction_reason || null, id);
-
-        // 处理设备状态
-        if (result === 'OK') {
-            // 检验合格回库：回到原仓库（已停用则默认总仓），位置文本同步（S5）
-            const back = warehouse.ledger.warehouse(originalDev.warehouse_id)?.status === 'ACTIVE' ? warehouse.ledger.warehouse(originalDev.warehouse_id)! : warehouse.ledger.defaultWarehouse();
-            db.prepare("UPDATE devices SET status_id='STOCK', status_name='在库', warehouse_id = ?, bin_id = 0, location = ? WHERE serial_number=?").run(back.id, back.name, rma.device_sn);
-        } else {
-            db.prepare("UPDATE devices SET status_id='SCRAP', status_name='已报废' WHERE serial_number=?").run(rma.device_sn);
-            // Log Movement: Scrap Out
-            createMovement(
-                originalDev.product_model_id,
-                originalDev.model_name,
-                originalDev.location,
-                'SCRAP_OUT',
-                '报废出库',
-                -1,
-                rma.rma_no,
-                null,
-                null,
-                rma.customer_id || null,
-                rma.customer_name || null,
-                rma.terminal_customer_id || null,
-                rma.terminal_customer_name || null
-            );
-        }
-
-        // Property 5: 退货退款财务数据一致性
-        // Requirements: 2.3, 2.4 - 退货退款类型的财务处理
-        if (rma.type === 'REFUND' && finalDeduction && finalDeduction > 0 && rma.sales_contract_id) {
-            // 更新销售合同的已收款金额（减去抵扣金额）
-            db.prepare(`
-                UPDATE sales_contracts 
-                SET received_amount = COALESCE(received_amount, 0) - ?
-                WHERE id = ?
-            `).run(finalDeduction, rma.sales_contract_id);
-            
-            // 创建一条负数收款记录用于财务对账
-            db.prepare(`
-                INSERT INTO receipt_records (
-                    contract_id, amount, receipt_date, receipt_method, 
-                    remarks, operator, operator_id, created_at, record_kind
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RETURN_DEDUCTION')
-            `).run(
-                rma.sales_contract_id,
-                -finalDeduction,  // 负数金额
-                new Date().toISOString().split('T')[0],
-                '退货抵扣',
-                `退货单 ${rma.rma_no} 抵扣`,
-                actorName(),
-                actorId(),
-                new Date().toISOString()
-            );
-        }
-
-        // Property 7, 8: 换货库存流水完整性和设备状态一致性
-        // Requirements: 3.3, 3.4 - 换货处理
-        if (replacementDev) {
-            // Property 8: 更新换货设备状态为已售出
-            db.prepare("UPDATE devices SET status_id='SOLD', status_name='已售出', location='换货发出' WHERE serial_number=?").run(replacementDeviceSn);
-            
-            // Property 7: 创建换货出库流水
-            createMovement(
-                replacementDev.product_model_id,
-                replacementDev.model_name,
-                '换货发出',
-                'REPLACE_OUT',
-                '换货出库',
-                -1,
-                rma.rma_no,
-                null,
-                null,
-                rma.customer_id || null,
-                rma.customer_name || null,
-                rma.terminal_customer_id || null,
-                rma.terminal_customer_name || null
-            );
-        }
-        
-        // Property 9: 换货无财务记录
-        // Requirements: 3.5 - 换货不涉及金额变动，不创建财务记录
-        // 注意：换货类型不会进入上面的财务处理分支，因为 rma.type !== 'REFUND'
-    });
-
     try {
-        tx();
+        // 库存前置检查：未收货的按收货检查（已售出 / 旧数据退货待检）；已收货的设备须仍在库；合格放入的仓库须计入可用
+        const { device } = returnStock.checkProcess(rma);
+        const target = returnStock.targetWarehouse(target_warehouse_id, rma, device);
+        let stock: { receive: { doc_no: string } | null; move: { doc_no: string } | null; scrap: { id: number; scrap_no: string; status: string } | null } = { receive: null, move: null, scrap: null };
+        let replacementDoc: { doc_no: string } | null = null;
+
+        db.transaction(() => {
+            // 原设备：收货（如未收货）并按检验结果入库或报废（S6 撤出在收货时）
+            stock = returnStock.process(rma, { result: result as 'OK' | 'DAMAGED', target, note: inspection_note });
+            // 更新退货单状态和抵扣金额
+            db.prepare(`
+                UPDATE return_orders 
+                SET status='COMPLETED', 
+                    inspection_result=?, 
+                    replacement_sn=?,
+                    actual_deduction=?,
+                    deduction_reason=?,
+                    completed_at=?
+                WHERE id=?
+            `).run(result, replacementDeviceSn || null, finalDeduction, deduction_reason || null, new Date().toISOString(), id);
+
+            // Property 5: 退货退款财务数据一致性
+            // Requirements: 2.3, 2.4 - 退货退款类型的财务处理
+            if (rma.type === 'REFUND' && finalDeduction && finalDeduction > 0 && rma.sales_contract_id) {
+                // 更新销售合同的已收款金额（减去抵扣金额）
+                db.prepare(`
+                    UPDATE sales_contracts 
+                    SET received_amount = COALESCE(received_amount, 0) - ?
+                    WHERE id = ?
+                `).run(finalDeduction, rma.sales_contract_id);
+                
+                // 创建一条负数收款记录用于财务对账
+                db.prepare(`
+                    INSERT INTO receipt_records (
+                        contract_id, amount, receipt_date, receipt_method, 
+                        remarks, operator, operator_id, created_at, record_kind
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RETURN_DEDUCTION')
+                `).run(
+                    rma.sales_contract_id,
+                    -finalDeduction,  // 负数金额
+                    new Date().toISOString().split('T')[0],
+                    '退货抵扣',
+                    `退货单 ${rma.rma_no} 抵扣`,
+                    actorName(),
+                    actorId(),
+                    new Date().toISOString()
+                );
+            }
+
+            // Property 7, 8: 换货设备经库存账换货出库为已售出，关联原销售合同与客户
+            // Requirements: 3.3, 3.4 - 换货处理
+            if (replacementDev) {
+                replacementDoc = returnStock.shipReplacement(id, replacementDev.serial_number, { warranty_end_date: originalDev.warranty_end_date ?? null });
+            }
+            
+            // Property 9: 换货无财务记录
+            // Requirements: 3.5 - 换货不涉及金额变动，不创建财务记录
+            // 注意：换货类型不会进入上面的财务处理分支，因为 rma.type !== 'REFUND'
+        })();
+
         // 退款抵扣会减少已收款：重新判断收款类自动环节
         if (rma.sales_contract_id) flowEngine.recheckAuto('SALES', Number(rma.sales_contract_id));
         res.json({ 
             success: true,
-            actual_deduction: finalDeduction
+            actual_deduction: finalDeduction,
+            receive_doc_no: stock.receive?.doc_no ?? rma.receive_doc_no ?? null,
+            process_doc_no: stock.move?.doc_no ?? null,
+            scrap: stock.scrap,
+            replacement_doc_no: (replacementDoc as { doc_no: string } | null)?.doc_no ?? null,
+            return_order: returnView(id),
         });
     } catch (e: any) {
-        console.error('RMA 处理失败', e);
-        res.status(500).json({ error: 'RMA 处理失败' });
+        sendStockError(res, e, 'RMA 处理失败');
     }
 });
 
@@ -7461,11 +7485,11 @@ app.get('/api/stats/dashboard-enhanced', (req, res) => {
         // 5. 退货统计 (Requirements: 7.1, 7.2)
         // ============================================
         
-        // 待处理退货数量
+        // 待处理退货数量（待收货、已收货待检）
         const pendingReturnResult = db.prepare(`
             SELECT COUNT(*) as count
             FROM return_orders
-            WHERE status = 'PENDING'
+            WHERE status IN ('PENDING', 'RECEIVED')
         `).get() as any;
         const pendingReturnCount = pendingReturnResult?.count || 0;
         

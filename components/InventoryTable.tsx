@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, ListTree, RefreshCw, Search } from 'lucide-r
 import { api } from '../services/api';
 import { Company, StockSerialRow, StockSummary, StockSummaryProduct, TerminalCustomer } from '../types';
 import { useStore } from '../store/useStore';
+import { useBinManagement } from '../hooks/useBinManagement';
 import { Modal } from './Modal';
 import { TRACK_MODE_LABELS, WAREHOUSE_TYPE_LABELS } from '../shared/domain/inventory';
 import { EmptyRow, Pill, WarehouseSelect, errMsg, fmtAmount, fmtDate, fmtQty, useProducts, useWarehouses } from './warehouse/common';
@@ -29,8 +30,9 @@ const NumCell: React.FC<{ value: number | null | undefined; strong?: boolean; to
   </td>
 );
 
-/** 序列号明细：每台设备的仓库、库位、入库日期、库龄、预留合同 */
+/** 序列号明细：每台设备的仓库、库位（启用库位管理时）、入库日期、库龄、预留合同 */
 const SerialDetailModal: React.FC<{ product: StockSummaryProduct | null; warehouseId: number | null; onClose: () => void }> = ({ product, warehouseId, onClose }) => {
+  const binsOn = useBinManagement();
   const [rows, setRows] = useState<StockSerialRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState('');
@@ -55,7 +57,7 @@ const SerialDetailModal: React.FC<{ product: StockSummaryProduct | null; warehou
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative w-72">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--ew-text-muted)' }} />
-            <input className="ew-input pl-9" placeholder="序列号 / 仓库 / 库位 / 合同号" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <input className="ew-input pl-9" placeholder={binsOn ? '序列号 / 仓库 / 库位 / 合同号' : '序列号 / 仓库 / 合同号'} value={filter} onChange={(e) => setFilter(e.target.value)} />
           </div>
           <span className="text-sm" style={{ color: 'var(--ew-text-muted)' }}>共 {rows.length} 台在库{shown.length !== rows.length ? `，筛选出 ${shown.length} 台` : ''}</span>
         </div>
@@ -65,7 +67,7 @@ const SerialDetailModal: React.FC<{ product: StockSummaryProduct | null; warehou
               <tr>
                 <th>序列号</th>
                 <th>仓库</th>
-                <th>库位</th>
+                {binsOn && <th>库位</th>}
                 <th>入库日期</th>
                 <th className="text-right">库龄（天）</th>
                 <th>预留合同</th>
@@ -73,7 +75,7 @@ const SerialDetailModal: React.FC<{ product: StockSummaryProduct | null; warehou
             </thead>
             <tbody>
               {loading || shown.length === 0 ? (
-                <EmptyRow colSpan={6} loading={loading} text="没有在库设备" />
+                <EmptyRow colSpan={binsOn ? 6 : 5} loading={loading} text="没有在库设备" />
               ) : (
                 shown.map((r) => (
                   <tr key={r.id}>
@@ -84,7 +86,7 @@ const SerialDetailModal: React.FC<{ product: StockSummaryProduct | null; warehou
                         <span className="ml-1"><Pill tone="warning">{WAREHOUSE_TYPE_LABELS[r.warehouse_type]}</Pill></span>
                       )}
                     </td>
-                    <td className="px-3 py-2">{r.bin_code || '—'}</td>
+                    {binsOn && <td className="px-3 py-2">{r.bin_code || '—'}</td>}
                     <td className="px-3 py-2">{fmtDate(r.inbound_at)}</td>
                     <td className="px-3 py-2 text-right font-mono" style={{ color: (r.age_days ?? 0) > 180 ? 'var(--ew-error)' : 'var(--ew-text-secondary)' }}>
                       {r.age_days ?? '—'}

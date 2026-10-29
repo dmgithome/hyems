@@ -89,6 +89,8 @@ export function RepairPage({ id }: { id: number }) {
   const [busy, setBusy] = useState(false);
   const [reopen, setReopen] = useState(false);
   const [reason, setReason] = useState('');
+  // 返厂工单重新打开：设备是否再次返厂（null = 未选）
+  const [again, setAgain] = useState<boolean | null>(null);
 
   const load = async () => {
     try {
@@ -239,7 +241,15 @@ export function RepairPage({ id }: { id: number }) {
 
       <Sheet open={reopen} title="重新打开工单" onClose={() => setReopen(false)}>
         <Field label="原因（必填）"><VoiceTextarea value={reason} onChange={setReason} placeholder="如：第二天又不亮了" /></Field>
-        <button className="m-btn primary block" disabled={busy} onClick={() => void run('已重新打开', async () => { await http(`/repairs/${id}/reopen`, { method: 'POST', body: { reason } }); setReopen(false); setReason(''); })}>确认重新打开</button>
+        {mode === 'DEPOT' && (
+          <Field label="设备是否再次返厂">
+            <div className="m-chips">
+              <button type="button" className={`m-chip ${again === true ? 'on' : ''}`} onClick={() => setAgain(true)}>是，再次返厂</button>
+              <button type="button" className={`m-chip ${again === false ? 'on' : ''}`} onClick={() => setAgain(false)}>否，现场维修</button>
+            </div>
+          </Field>
+        )}
+        <button className="m-btn primary block" disabled={busy || !reason.trim() || (mode === 'DEPOT' && again === null)} onClick={() => void run('已重新打开', async () => { await http(`/repairs/${id}/reopen`, { method: 'POST', body: { reason, ...(mode === 'DEPOT' ? { back_to_factory: again } : {}) } }); setReopen(false); setReason(''); setAgain(null); })}>确认重新打开</button>
       </Sheet>
     </Page>
   );

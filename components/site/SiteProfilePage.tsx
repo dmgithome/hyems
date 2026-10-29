@@ -234,7 +234,7 @@ const SiteProfileModal: React.FC<{ terminalId: number; onClose: () => void }> = 
               <Field label="售后电话" hint="印在设备标签上">
                 <input className="ew-input" value={form.service_phone} disabled={!canManage} onChange={(e) => set({ service_phone: e.target.value })} />
               </Field>
-              <Field label="默认运维工程师" required hint="巡查计划执行人、报修默认处理人">
+              <Field label="默认运维工程师" required hint="报修默认处理人；没有驻场人员时为巡查计划执行人">
                 <UserPicker value={form.engineer_id} disabled={!canManage} onChange={(id) => set({ engineer_id: id })} />
               </Field>
               <Field label="报修受理人" hint="可代工程师处理工单">
@@ -247,7 +247,7 @@ const SiteProfileModal: React.FC<{ terminalId: number; onClose: () => void }> = 
                 </select>
               </Field>
             </div>
-            <Field label="驻场人员" hint="SPD 核查、新进人员登记由驻场人员负责">
+            <Field label="驻场人员" hint="巡查养护（计划派给第一位，本院驻场都可执行）、SPD 核查、新进人员登记由驻场人员负责">
               <UserMultiPicker value={form.site_staff_ids} disabled={!canManage} onChange={(ids) => set({ site_staff_ids: ids })} emptyText="未指定" />
             </Field>
             <div>

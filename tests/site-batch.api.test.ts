@@ -111,6 +111,8 @@ describe('巡查养护一键批量（WP2）', () => {
     await createHospital('乙', '13900000102');
     await createHospital('丙', '13900000103');
     await createHospital('丁', '13900000104');
+    // 默认不需要院方确认；本文件覆盖“需要院方确认”的按批确认，先改为 BATCH
+    await admin.ok('/system-settings/inspection-confirm-mode', { method: 'PUT', body: { value: 'BATCH' } });
   });
 
   afterAll(() => {
@@ -141,7 +143,10 @@ describe('巡查养护一键批量（WP2）', () => {
     const pE2 = makePlan(makeDevice('GZ', '甲'), 'MONTHLY', 'E2', '甲');
     const seenBefore = rawDb.prepare('SELECT last_seen_at FROM devices WHERE id = ?').get(plan(p1).device_id) as any;
 
-    expect((await U.S.client.call('/inspection-records/batch-complete', { method: 'POST', body: { plan_ids: [p1] } })).status).toBe(403);
+    // 驻场有巡查权限，但不是甲院驻场：不能执行甲院的计划（跳过并说明）
+    const notStaff = await batchComplete(U.S.client, [p1]);
+    expect(notStaff.completed).toHaveLength(0);
+    expect(notStaff.skipped[0].reason).toBe('只有执行人、本院驻场或运维负责人可以执行');
     expect((await U.E.client.call('/inspection-records/batch-complete', { method: 'POST', body: { plan_ids: [] } })).status).toBe(400);
 
     const out = await batchComplete(U.E.client, [p1, p2, p3, pNum, pSensor, pOther, pSuspended, pE2, 999999], '月度例行巡查');
@@ -151,7 +156,7 @@ describe('巡查养护一键批量（WP2）', () => {
     expect(reason(pNum)).toContain('数值项须现场填写：柜内温度');
     expect(reason(pSensor)).toContain('传感器比对');
     expect(reason(pSuspended)).toContain('运行状态为“停用”');
-    expect(reason(pE2)).toBe('只有执行人或运维负责人可以执行');
+    expect(reason(pE2)).toBe('只有执行人、本院驻场或运维负责人可以执行');
     expect(reason(999999)).toBe('计划不存在');
     expect(out.skipped.find((s) => s.plan_id === pNum)).toMatchObject({ kind: 'MONTHLY', terminal_customer_id: hospitals.甲.id });
 
@@ -336,10 +341,12 @@ describe('巡查养护一键批量（WP2）', () => {
     rawDb.prepare(`UPDATE maintenance_plans SET status = 'DONE' WHERE id = ?`).run(pDone);
 
     expect((await U.E.client.call('/maintenance-plans/batch-reassign', { method: 'POST', body: { plan_ids: [pa], to_user_id: U.E2.id } })).status).toBe(400);
-    expect((await U.S.client.call('/maintenance-plans/batch-reassign', { method: 'POST', body: { plan_ids: [pa], to_user_id: U.E2.id, reason: 'x' } })).status).toBe(403);
+    // 不是乙院驻场的驻场、不是执行人的工程师：都不能改派
+    const notStaff = await U.S.client.ok<any>('/maintenance-plans/batch-reassign', { method: 'POST', body: { plan_ids: [pa], to_user_id: U.E2.id, reason: 'x' } });
+    expect(notStaff.updated).toHaveLength(0);
     const notMine = await U.E2.client.ok<any>('/maintenance-plans/batch-reassign', { method: 'POST', body: { plan_ids: [pa, pb], to_user_id: U.E2.id, reason: '抢活' } });
     expect(notMine.updated).toHaveLength(0);
-    expect(notMine.skipped[0].reason).toBe('只有执行人或运维负责人可以调整计划');
+    expect(notMine.skipped[0].reason).toBe('只有执行人、本院驻场或运维负责人可以调整计划');
 
     const assigned = events('PLAN_ASSIGNED').length;
     const r = await U.E.client.ok<any>('/maintenance-plans/batch-reassign', { method: 'POST', body: { plan_ids: [pa, pb, pDone], to_user_id: U.E2.id, reason: '休假' } });
@@ -442,6 +449,8 @@ describe('批量规则（shared/domain/siteOps）', () => {
     expect(validateConfirmBatch([{ id: 1, status: 'CONFIRMED', terminal_customer_id: 5, record_no: 'XC-1' }])[0].message).toBe('XC-1 不在待院方确认状态');
     expect(validateConfirmBatch([{ id: 1, status: 'PENDING_CONFIRM', terminal_customer_id: 5 }, { id: 2, status: 'PENDING_CONFIRM', terminal_customer_id: 6 }])[0].message).toBe('一次确认的记录须属于同一家医院');
     expect(parseInspectionConfirmMode('NONE')).toBe('NONE');
-    expect(parseInspectionConfirmMode(undefined)).toBe('BATCH');
+    expect(parseInspectionConfirmMode('BATCH')).toBe('BATCH');
+    // 未设置按“不需要院方确认”
+    expect(parseInspectionConfirmMode(undefined)).toBe('NONE');
   });
 });

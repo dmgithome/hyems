@@ -1,10 +1,10 @@
 // 到货验收：待检清单按到货单分组；扫序列号直接打开该台；逐台或按数量给结论——
-// 合格：整机须勾完 4 项开箱检查，选放入的仓库（默认入库时的目标仓库）；不合格：写原因、拍照，移入不合格区。
+// 合格：整机须勾完 4 项开箱检查，选放入的仓库（默认入库时的目标仓库；启用库位管理时可选库位）；不合格：写原因、拍照，移入不合格区。
 // 数量物料可只验一部分（拆分，其余仍待检）；同一到货单可“本单全部合格”。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { parseScanText } from '../../shared/domain/deviceCode';
 import { ARRIVAL_CHECK_ITEMS } from '../../shared/domain/inventory';
-import { http, shortTime, shouldRenewRequestId, uploadAttachment, useRequestId } from '../lib';
+import { http, loadBins, shortTime, shouldRenewRequestId, uploadAttachment, useRequestId } from '../lib';
 import { Card, Empty, Field, Item, Page, PhotoPicker, Sheet, VoiceTextarea, useApp } from '../ui';
 import { ScanInput } from './Scan';
 
@@ -120,7 +120,8 @@ function InspectSheet({ lines, warehouses, onClose, onDone }: { lines: any[] | n
 
   useEffect(() => {
     if (!warehouseId) return setBins([]);
-    http<any>(`/warehouses/${warehouseId}`).then((w) => setBins((w.bins ?? []).filter((b: any) => b.status !== 'DISABLED'))).catch(() => setBins([]));
+    // 未启用库位管理时没有库位可选
+    loadBins(warehouseId).then(setBins).catch(() => setBins([]));
   }, [warehouseId]);
 
   if (!lines) return null;
@@ -152,7 +153,7 @@ function InspectSheet({ lines, warehouses, onClose, onDone }: { lines: any[] | n
         checks: needChecks || anyChecked ? checks : undefined,
         reason: result === 'FAIL' ? reason.trim() : undefined,
         target_warehouse_id: result === 'PASS' ? warehouseId : undefined,
-        target_bin_id: result === 'PASS' && binId ? binId : undefined,
+        target_bin_id: result === 'PASS' && bins.length && binId ? binId : undefined,
         photo_attachment_ids: photoIds,
       }));
       await http(`/inspections/${lines[0].arrival_doc_id}/results`, { method: 'POST', requestId, body: { results } });
@@ -201,19 +202,21 @@ function InspectSheet({ lines, warehouses, onClose, onDone }: { lines: any[] | n
               {!allChecked && <button type="button" className="m-btn sm" onClick={() => setChecks(Object.fromEntries(ARRIVAL_CHECK_ITEMS.map((c) => [c.code, true])))}>全部检查通过</button>}
             </div>
           </Field>
-          <div className="m-grid2">
+          <div className={bins.length > 0 ? 'm-grid2' : undefined}>
             <Field label="放入仓库">
               <select className="m-input" value={warehouseId} onChange={(e) => { setWarehouseId(Number(e.target.value)); setBinId(0); }}>
                 {warehouses.length === 0 && <option value={0}>加载中…</option>}
                 {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
               </select>
             </Field>
-            <Field label="库位（可选）">
-              <select className="m-input" value={binId} onChange={(e) => setBinId(Number(e.target.value))}>
-                <option value={0}>不指定</option>
-                {bins.map((b) => <option key={b.id} value={b.id}>{b.code}</option>)}
-              </select>
-            </Field>
+            {bins.length > 0 && (
+              <Field label="库位（可选）">
+                <select className="m-input" value={binId} onChange={(e) => setBinId(Number(e.target.value))}>
+                  <option value={0}>不指定</option>
+                  {bins.map((b) => <option key={b.id} value={b.id}>{b.code}</option>)}
+                </select>
+              </Field>
+            )}
           </div>
         </>
       ) : (

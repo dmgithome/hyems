@@ -278,21 +278,39 @@ export class RepairService {
     return this.get(id);
   }
 
-  /** 重新打开：原因必填，回到维修中，设备回到维修状态，记入设备时间线 */
-  reopen(id: number, reason: string | null | undefined) {
+  /**
+   * 重新打开：原因必填，回到维修中，记入设备时间线。
+   * 返厂工单须说明设备是否再次返厂：是 → 从今天起算返厂期间（巡查计划免检），设备进维修区，之后仍经“返厂完成”登记去向；
+   * 否 → 改为现场维修（设备留在原处），之后经“已恢复”关闭。
+   */
+  reopen(id: number, reason: string | null | undefined, opts: { back_to_factory?: unknown } = {}) {
     const { ticket, status } = this.transition(id, 'REOPEN', { reason });
+    const depot = (ticket.repair_mode || 'DEPOT') === 'DEPOT';
+    const flag = opts.back_to_factory;
+    if (depot && (flag === undefined || flag === null || flag === '')) throw new FlowError(400, '返厂维修工单重新打开时，请选择设备是否再次返厂');
+    const again = flag === true || flag === 'true' || flag === 1 || flag === '1';
     this.db.transaction(() => {
       this.db.prepare('UPDATE repair_tickets SET reopen_count = COALESCE(reopen_count, 0) + 1, completed_at = NULL, accepted_at = ? WHERE id = ?').run(nowIso(), id);
       this.setStatus(id, ticket.status_name || '已完成', status, '');
-      this.deps.log(id, 'REOPEN', `重新打开${sourceTag()}：${String(reason).trim()}`);
+      this.deps.log(id, 'REOPEN', `重新打开${sourceTag()}：${String(reason).trim()}${depot ? (again ? '；设备再次返厂' : '；设备未返厂，改为现场维修') : ''}`);
       this.db.prepare('UPDATE repair_tickets SET closed_at = NULL, close_mode = NULL, recovered_at = NULL WHERE id = ?').run(id);
       const dev = this.db.prepare('SELECT * FROM devices WHERE serial_number = ?').get(ticket.device_sn) as any;
-      if (dev && (ticket.repair_mode || 'DEPOT') === 'DEPOT' && dev.status_id === 'STOCK') {
-        this.db.prepare(`UPDATE devices SET status_id = 'REPAIR', status_name = '维修中' WHERE id = ?`).run(dev.id);
-        this.deps.createMovement(
-          dev.product_model_id, dev.model_name, dev.location || '未指定', 'REPAIR_OUT', '维修出库', -1, ticket.ticket_no, null, null,
-          ticket.customer_id ?? null, ticket.customer_name ?? null, ticket.terminal_customer_id ?? null, ticket.terminal_customer_name ?? null
-        );
+      if (depot && again) {
+        // 新的返厂期间：清掉上次去向，记下当前状态与位置，返厂完成时按此恢复
+        this.db.prepare('UPDATE repair_tickets SET depot_destination = NULL, depot_pickup_at = ?, depot_prev_status = ?, depot_prev_warehouse_id = ?, depot_prev_location = ? WHERE id = ?')
+          .run(localDate(Date.now()), dev?.status_id ?? null, dev?.warehouse_id ?? null, dev?.location ?? null, id);
+        if (dev && dev.status_id !== 'REPAIR') {
+          const repairWh = this.db.prepare(`SELECT id FROM warehouses WHERE type = 'REPAIR' ORDER BY id LIMIT 1`).get() as any;
+          this.db.prepare(`UPDATE devices SET status_id = 'REPAIR', status_name = '维修中', warehouse_id = COALESCE(?, warehouse_id), bin_id = 0 WHERE id = ?`).run(repairWh?.id ?? null, dev.id);
+          if (dev.status_id === 'STOCK') {
+            this.deps.createMovement(
+              dev.product_model_id, dev.model_name, dev.location || '未指定', 'REPAIR_OUT', '维修出库', -1, ticket.ticket_no, null, null,
+              ticket.customer_id ?? null, ticket.customer_name ?? null, ticket.terminal_customer_id ?? null, ticket.terminal_customer_name ?? null
+            );
+          }
+        }
+      } else if (depot) {
+        this.db.prepare(`UPDATE repair_tickets SET repair_mode = 'ONSITE' WHERE id = ?`).run(id);
       }
       emitEvent(this.db, 'REPAIR_REOPENED', {
         bizType: 'REPAIR', bizId: id, receivers: [ticket.technician_id ?? 0, this.deps.opsLeadId() ?? 0],

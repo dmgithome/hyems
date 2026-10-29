@@ -7,8 +7,12 @@ import { FlowError } from '../backend/flow/common';
 
 // --------------------------------------------
 // 库存账属性测试（S5 Property 6、7）：内存库 + 最小表结构
+// 默认按启用库位管理测（库位维度最严格）；末尾另测未启用（默认配置）时只分仓库
 // --------------------------------------------
-function makeDb() {
+const setBins = (db: Database.Database, on: boolean) =>
+  db.prepare(`INSERT INTO system_settings (key, value) VALUES ('bin_management', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(on ? '1' : '0');
+
+function makeDb(opts: { bins?: boolean } = {}) {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE users (id INTEGER PRIMARY KEY, display_name TEXT, status TEXT DEFAULT 'ACTIVE');
@@ -47,6 +51,7 @@ function makeDb() {
     db.prepare(`INSERT INTO warehouse_bins (warehouse_id, code) VALUES (?, 'X'), (?, 'Y')`).run(w, w);
   }
   const bins = new Map<number, number[]>(whs.map((w) => [w, [0, ...(db.prepare('SELECT id FROM warehouse_bins WHERE warehouse_id = ?').all(w) as any[]).map((b) => b.id)]]));
+  setBins(db, opts.bins ?? true);
   let n = 0;
   const ledger = new Ledger(db, (p) => `${p}-${++n}`);
   return { db, ledger, whs, bins };
@@ -206,6 +211,115 @@ describe('冲红还原离库设备的位置', () => {
     const doc = env.ledger.postStockDocument({ prefix: 'I', business_type: 'STOCKTAKE_GAIN', direction: 'IN', lines: [{ product_id: 1, serial_numbers: ['S0'], from: null, to: { warehouse_id: w, bin_id: b0 } }] });
     env.ledger.reverseDocument(doc.id, '录错');
     expect(env.db.prepare('SELECT status_id, warehouse_id, bin_id FROM devices WHERE serial_number = ?').get('S0')).toEqual({ status_id: 'SOLD', warehouse_id: w, bin_id: b1 });
+    env.db.close();
+  });
+});
+
+// --------------------------------------------
+// 未启用库位管理（默认）：只分仓库
+// --------------------------------------------
+/** 按仓库看的账面：设备（状态、仓库），数量余额按产品 + 仓库合计 */
+const warehouseState = (db: Database.Database) => ({
+  devices: db.prepare('SELECT serial_number, status_id, warehouse_id FROM devices ORDER BY serial_number').all(),
+  balances: db.prepare('SELECT product_id, warehouse_id, ROUND(SUM(quantity), 6) AS q FROM stock_balances GROUP BY product_id, warehouse_id HAVING q <> 0 ORDER BY product_id, warehouse_id').all(),
+});
+
+describe('库位管理未启用：只分仓库', () => {
+  it('启用期间放在库位上的库存关闭后照常可用：新单据一律不分库位，数量按仓库合计扣减，余额 ≥ 0 且等于变动之和', () => {
+    fc.assert(
+      fc.property(fc.array(opArb.filter((o) => o.kind !== 'REVERSE'), { minLength: 1, maxLength: 15 }), fc.array(opArb, { minLength: 1, maxLength: 30 }), (setup, ops) => {
+        const env = makeDb({ bins: true });
+        const posted: number[] = [];
+        for (const op of setup) apply(env, op, posted);
+        setBins(env.db, false);
+        const firstNew = Number((env.db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM stock_documents').get() as any).id);
+        for (const op of ops) {
+          // 按仓库合计够就能扣（不看库位）
+          if (op.kind === 'OUT_QTY') {
+            const w = env.whs[op.w];
+            const total = Number((env.db.prepare('SELECT COALESCE(SUM(quantity), 0) AS q FROM stock_balances WHERE product_id = 2 AND warehouse_id = ?').get(w) as any).q);
+            const before = posted.length;
+            apply(env, op, posted);
+            expect(posted.length > before).toBe(total >= op.q);
+          } else apply(env, op, posted);
+          expect((env.db.prepare('SELECT COUNT(*) AS c FROM stock_balances WHERE quantity < 0').get() as any).c).toBe(0);
+        }
+        // 关闭后的新单据：明细与流水的库位都是 0
+        const newLines = env.db.prepare('SELECT bin_id, to_bin_id FROM stock_document_lines WHERE document_id > ?').all(firstNew) as any[];
+        newLines.forEach((l) => {
+          expect(l.bin_id).toBe(0);
+          expect([0, null]).toContain(l.to_bin_id);
+        });
+        const newDocs = (env.db.prepare('SELECT doc_no FROM stock_documents WHERE id > ?').all(firstNew) as any[]).map((d) => d.doc_no);
+        if (newDocs.length) {
+          const bins = env.db.prepare(`SELECT DISTINCT bin_id FROM stock_movements WHERE related_document_no IN (${newDocs.map(() => '?').join(',')})`).all(...newDocs) as any[];
+          bins.forEach((b) => expect(b.bin_id).toBe(0));
+        }
+        const byMoves = env.db.prepare('SELECT product_id, warehouse_id, bin_id, ROUND(SUM(delta), 6) AS q FROM stock_qty_moves GROUP BY product_id, warehouse_id, bin_id HAVING q <> 0 ORDER BY product_id, warehouse_id, bin_id').all() as any[];
+        const bal = env.db.prepare('SELECT product_id, warehouse_id, bin_id, quantity AS q FROM stock_balances WHERE quantity <> 0 ORDER BY product_id, warehouse_id, bin_id').all() as any[];
+        expect(byMoves).toEqual(bal);
+        env.db.close();
+      }),
+      { numRuns: 120 }
+    );
+  });
+
+  it('冲红后按仓库看恢复到单据前（设备状态与所在仓库、各仓库数量合计）', () => {
+    fc.assert(
+      fc.property(
+        fc.array(opArb.filter((o) => o.kind !== 'REVERSE'), { minLength: 0, maxLength: 12 }),
+        fc.array(opArb.filter((o) => o.kind !== 'REVERSE'), { minLength: 0, maxLength: 12 }),
+        opArb.filter((o) => o.kind !== 'REVERSE'),
+        (enabledSetup, disabledSetup, target) => {
+          const env = makeDb({ bins: true });
+          const posted: number[] = [];
+          for (const op of enabledSetup) apply(env, op, posted);
+          setBins(env.db, false);
+          for (const op of disabledSetup) apply(env, op, posted);
+          const before = warehouseState(env.db);
+          const count = posted.length;
+          apply(env, target, posted);
+          if (posted.length === count) {
+            env.db.close();
+            return;
+          }
+          const after = warehouseState(env.db);
+          env.db.transaction(() => env.ledger.reverseDocument(posted[posted.length - 1], '冲红'))();
+          const restored = warehouseState(env.db);
+          const created = (after.devices as any[]).filter((d) => !(before.devices as any[]).some((b) => b.serial_number === d.serial_number)).map((d) => d.serial_number);
+          expect((restored.devices as any[]).filter((d) => !created.includes(d.serial_number))).toEqual(before.devices);
+          expect(restored.balances).toEqual(before.balances);
+          env.db.close();
+        }
+      ),
+      { numRuns: 150 }
+    );
+  });
+
+  it('同一仓库内换库位不算移动；数量按仓库扣减时先扣不分库位的', () => {
+    const env = makeDb({ bins: true });
+    const w = env.whs[0];
+    const [b0, b1, b2] = env.bins.get(w)!;
+    env.ledger.postStockDocument({ prefix: 'I', business_type: 'STOCKTAKE_GAIN', direction: 'IN', lines: [{ product_id: 1, serial_numbers: ['S1'], from: null, to: { warehouse_id: w, bin_id: b1 }, create_devices: { model_name: '柜子', model_code: 'CAB', source: 'TEST' } }] });
+    env.ledger.postStockDocument({ prefix: 'I', business_type: 'STOCKTAKE_GAIN', direction: 'IN', lines: [{ product_id: 2, quantity: 3, from: null, to: { warehouse_id: w, bin_id: b2 } }, { product_id: 2, quantity: 2, from: null, to: { warehouse_id: w, bin_id: b1 } }] });
+    setBins(env.db, false);
+    expect(env.ledger.binsEnabled()).toBe(false);
+    expect(env.ledger.requireBin(w, b1)).toBe(0);
+    expect(env.ledger.requireBin(w, 999)).toBe(0);
+    expect(env.ledger.binCode(b1)).toBeNull();
+    expect(env.ledger.balance(2, w, b1)).toBe(5);
+    expect(() => env.ledger.postStockDocument({ prefix: 'M', business_type: 'LOCATION_ADJUST', direction: 'MOVE', lines: [{ product_id: 1, serial_numbers: ['S1'], from: { warehouse_id: w, bin_id: b1 }, to: { warehouse_id: w, bin_id: b2 } }] })).toThrow('不需要移动');
+    expect(() => env.ledger.postStockDocument({ prefix: 'M', business_type: 'LOCATION_ADJUST', direction: 'MOVE', lines: [{ product_id: 2, quantity: 1, from: { warehouse_id: w, bin_id: b1 }, to: { warehouse_id: w, bin_id: b2 } }] })).toThrow('位置相同');
+    env.ledger.postStockDocument({ prefix: 'I', business_type: 'STOCKTAKE_GAIN', direction: 'IN', lines: [{ product_id: 2, quantity: 1, from: null, to: { warehouse_id: w, bin_id: b2 } }] });
+    const q = (b: number) => Number((env.db.prepare('SELECT COALESCE(SUM(quantity), 0) AS q FROM stock_balances WHERE product_id = 2 AND warehouse_id = ? AND bin_id = ?').get(w, b) as any).q);
+    expect([q(b0), q(b1), q(b2)]).toEqual([1, 2, 3]);
+    env.ledger.postStockDocument({ prefix: 'O', business_type: 'ISSUE_OUT', direction: 'OUT', lines: [{ product_id: 2, quantity: 4, from: { warehouse_id: w, bin_id: b2 }, to: null }] });
+    expect([q(b0), q(b1), q(b2)]).toEqual([0, 0, 2]);
+    expect(() => env.ledger.postStockDocument({ prefix: 'O', business_type: 'ISSUE_OUT', direction: 'OUT', lines: [{ product_id: 2, quantity: 3, from: { warehouse_id: w, bin_id: 0 }, to: null }] })).toThrow('只剩 2');
+    // 设备照常出库，位置文本只有仓库
+    env.ledger.postStockDocument({ prefix: 'O', business_type: 'ISSUE_OUT', direction: 'OUT', lines: [{ product_id: 1, serial_numbers: ['S1'], from: { warehouse_id: w, bin_id: 0 }, to: null, out_status: 'SOLD' }] });
+    env.ledger.postStockDocument({ prefix: 'I', business_type: 'STOCKTAKE_GAIN', direction: 'IN', lines: [{ product_id: 1, serial_numbers: ['S1'], from: null, to: { warehouse_id: w, bin_id: b2 } }] });
+    expect(env.db.prepare('SELECT status_id, warehouse_id, bin_id, location FROM devices WHERE serial_number = ?').get('S1')).toEqual({ status_id: 'STOCK', warehouse_id: w, bin_id: 0, location: '主仓' });
     env.db.close();
   });
 });

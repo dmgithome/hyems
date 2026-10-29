@@ -226,7 +226,7 @@ const DeviceActionDialog: React.FC<{ view: DeviceSiteView; action: Action; onClo
         )}
         {action === 'SPECIAL' && (
           <>
-            <div className="ew-hint">搬迁、重大维修、停用满 {SUSPEND_SPECIAL_CHECK_DAYS} 天恢复前等情况安排一次专项检查，执行人为运维档案的默认工程师。</div>
+            <div className="ew-hint">搬迁、重大维修、停用满 {SUSPEND_SPECIAL_CHECK_DAYS} 天恢复前等情况安排一次专项检查，执行人优先为该院驻场人员，没有驻场时为默认工程师。</div>
             <Field label="原因" required><input className="ew-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="如：停用满 30 天恢复前检查" /></Field>
             <Field label="截止日期" hint="不填为 7 天后"><input type="date" className="ew-input" min={todayStr()} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
           </>

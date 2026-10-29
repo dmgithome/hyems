@@ -4,6 +4,7 @@ import { ClipboardList, Download, Keyboard, Pencil, Play, Plus, RotateCcw, Send,
 import { api } from '../../services/api';
 import { useFocusTarget } from '../../store/navFocus';
 import { useCan, useStore } from '../../store/useStore';
+import { useBinManagement } from '../../hooks/useBinManagement';
 import { Modal } from '../Modal';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { UserPicker } from '../UserPicker';
@@ -27,16 +28,19 @@ import {
 // 差异复核（原因、处理方式、全部按建议处理、退回重盘）、复核确认（有调整库存或报损时走确认环节，环节全部关闭时直接生效）、
 // 调整单冲红、报告；盘点计划自动生成。
 // 一人也能盘：复核人可不填（由创建人复核）、可以是盘点人；电脑端可用扫码枪 / 粘贴录入，手机端：我的 → 盘点任务
+// 未启用库位管理（默认）时只分仓库：不显示库位范围、按库位分工、库位选择与库位列
 // --------------------------------------------
 
 const PERIOD_LABELS: Record<StocktakeSchedule['period'], string> = { MONTHLY: '每月', QUARTERLY: '每季度', YEARLY: '每年' };
-const MOBILE_HINT = '录入盘点结果：电脑端在盘点单里用扫码枪或粘贴序列号、按表填数量物料；手机端 → 我的 → 盘点任务（扫库位码切换库位，扫设备码记一台，离线也能扫，联网后自动上传）。';
+const mobileHint = (binsOn: boolean) =>
+  `录入盘点结果：电脑端在盘点单里用扫码枪或粘贴序列号、按表填数量物料；手机端 → 我的 → 盘点任务（${binsOn ? '扫库位码切换库位，' : ''}扫设备码记一台，离线也能扫，联网后自动上传）。`;
 const today = () => new Date().toISOString().slice(0, 10);
 
-/** 多个仓库的库位（盘点范围、按库位分配盘点人用） */
+/** 多个仓库的库位（盘点范围、按库位分配盘点人用）；未启用库位管理时为空 */
 function useScopeBins(warehouseIds: number[]) {
   const [bins, setBins] = useState<Map<number, WarehouseBin[]>>(new Map());
-  const key = [...warehouseIds].sort((a, b) => a - b).join(',');
+  const binsOn = useBinManagement();
+  const key = binsOn ? [...warehouseIds].sort((a, b) => a - b).join(',') : '';
   useEffect(() => {
     let cancelled = false;
     const ids = key ? key.split(',').map(Number) : [];
@@ -54,9 +58,9 @@ const binLabelMap = (bins: Map<number, WarehouseBin[]>, warehouses: Warehouse[])
   return m;
 };
 
-const scopeText = (scope: StocktakeScope, warehouseNames: string[], products: ProductModel[], binLabels?: Map<number, string>) => {
+const scopeText = (scope: StocktakeScope, warehouseNames: string[], products: ProductModel[], binLabels?: Map<number, string>, binsOn = true) => {
   const parts = [warehouseNames.join('、') || '—'];
-  if (scope.bin_ids?.length) parts.push(binLabels ? `库位：${scope.bin_ids.map((b) => binLabels.get(b) ?? `#${b}`).join('、')}` : `${scope.bin_ids.length} 个库位`);
+  if (binsOn && scope.bin_ids?.length) parts.push(binLabels ? `库位：${scope.bin_ids.map((b) => binLabels.get(b) ?? `#${b}`).join('、')}` : `${scope.bin_ids.length} 个库位`);
   if (scope.product_ids?.length) {
     const names = scope.product_ids.map((p) => products.find((x) => x.id === p)?.model_name ?? `#${p}`);
     parts.push(`物料：${names.length > 3 ? `${names.slice(0, 3).join('、')} 等 ${names.length} 种` : names.join('、')}`);
@@ -66,13 +70,14 @@ const scopeText = (scope: StocktakeScope, warehouseNames: string[], products: Pr
 
 export const StocktakePage: React.FC = () => {
   const canManage = useCan('stock.stocktake.manage');
+  const binsOn = useBinManagement();
   const [tab, setTab] = useState<'orders' | 'schedules'>('orders');
   return (
     <div className="space-y-5">
       <PageHeader
         kicker="stocktake"
         title="盘点"
-        subtitle="盘点不冻结出入库：开始时记下账存，盘点期间正常业务不会变成差异。一人或多人分库位扫码（电脑端扫码枪 / 粘贴、手机端扫码），全部提交后由复核人处理差异（可一键按建议处理）；有调整库存或报损的差异经确认后自动生成调整单，调错了可对调整单冲红。"
+        subtitle={`盘点不冻结出入库：开始时记下账存，盘点期间正常业务不会变成差异。一人或多人${binsOn ? '分库位' : ''}扫码（电脑端扫码枪 / 粘贴、手机端扫码），全部提交后由复核人处理差异（可一键按建议处理）；有调整库存或报损的差异经确认后自动生成调整单，调错了可对调整单冲红。`}
       />
       {canManage && (
         <FilterChips value={tab} onChange={setTab} options={[{ value: 'orders', label: '盘点单' }, { value: 'schedules', label: '盘点计划' }]} />
@@ -89,6 +94,7 @@ export const StocktakePage: React.FC = () => {
 type ListFilter = 'ALL' | 'MINE' | StocktakeStatus;
 
 const StocktakeList: React.FC<{ canManage: boolean }> = ({ canManage }) => {
+  const binsOn = useBinManagement();
   const [rows, setRows] = useState<StocktakeListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<ListFilter>('ALL');
@@ -141,7 +147,7 @@ const StocktakeList: React.FC<{ canManage: boolean }> = ({ canManage }) => {
           </button>
         )}
       </div>
-      <div className="ew-banner ew-banner-warning flex items-center gap-2 text-sm"><Smartphone size={16} />{MOBILE_HINT}</div>
+      <div className="ew-banner ew-banner-warning flex items-center gap-2 text-sm"><Smartphone size={16} />{mobileHint(binsOn)}</div>
       <div className="ew-card overflow-hidden p-0">
         <table className="ew-table w-full text-sm">
           <thead>
@@ -169,7 +175,7 @@ const StocktakeList: React.FC<{ canManage: boolean }> = ({ canManage }) => {
                       {r.schedule_id ? <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>计划自动生成</div> : null}
                     </td>
                     <td className="px-4 py-3">{STOCKTAKE_KIND_LABELS[r.kind] ?? r.kind}</td>
-                    <td className="max-w-xs px-4 py-3 text-xs">{scopeText(r.scope, r.warehouse_names, products)}</td>
+                    <td className="max-w-xs px-4 py-3 text-xs">{scopeText(r.scope, r.warehouse_names, products, undefined, binsOn)}</td>
                     <td className="px-4 py-3" style={{ color: late ? 'var(--ew-error)' : undefined }}>{r.planned_date}{late ? '（未开始）' : ''}</td>
                     <td className="px-4 py-3 text-xs">
                       {r.counter_names.join('、') || '—'}
@@ -282,6 +288,7 @@ const StocktakeCreateModal: React.FC<{ onClose: () => void; onCreated: (s: Stock
   // 默认本人盘点（小仓库一个人盘完、复核完）
   const [counters, setCounters] = useState<CounterRow[]>([{ user_id: me?.id && me.id > 0 ? me.id : null, bin_ids: [] }]);
   const [busy, setBusy] = useState(false);
+  const binsOn = useBinManagement();
   const bins = useScopeBins(scope.warehouse_ids);
 
   // 可分配给盘点人的库位：范围指定了库位用指定的，否则所选仓库的全部库位
@@ -302,7 +309,7 @@ const StocktakeCreateModal: React.FC<{ onClose: () => void; onCreated: (s: Stock
     try {
       const created = await api.createStocktake({
         kind,
-        scope: { warehouse_ids: scope.warehouse_ids, bin_ids: scope.bin_ids?.length ? scope.bin_ids : null, product_ids: scope.product_ids?.length ? scope.product_ids : null },
+        scope: { warehouse_ids: scope.warehouse_ids, bin_ids: binsOn && scope.bin_ids?.length ? scope.bin_ids : null, product_ids: scope.product_ids?.length ? scope.product_ids : null },
         planned_date: plannedDate,
         reviewer_id: reviewer ?? undefined,
         assignments: rows.map((c) => ({ user_id: c.user_id!, bin_ids: c.bin_ids.filter((b) => assignableBins.some((x) => x.id === b)) })),
@@ -349,7 +356,7 @@ const StocktakeCreateModal: React.FC<{ onClose: () => void; onCreated: (s: Stock
         <ScopeEditor value={scope} onChange={setScope} warehouses={warehouses} bins={bins} products={products} />
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="ew-label">盘点人（可多人；不分库位 = 负责全部范围）</span>
+            <span className="ew-label">{binsOn ? '盘点人（可多人；不分库位 = 负责全部范围）' : '盘点人（可多人，都负责全部范围）'}</span>
             <button type="button" className="ew-btn-outline ew-btn-sm text-xs" onClick={() => setCounters((prev) => [...prev, { user_id: null, bin_ids: [] }])}><Plus size={13} />添加盘点人</button>
           </div>
           {counters.map((c, i) => (
@@ -400,6 +407,7 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
   const me = useStore((s) => s.currentUser);
   const { warehouses } = useWarehouses(true);
   const products = useProducts();
+  const binsOn = useBinManagement();
   const scopeBins = useScopeBins(st?.scope.warehouse_ids ?? []);
   const binLabels = useMemo(() => binLabelMap(scopeBins, warehouses), [scopeBins, warehouses]);
 
@@ -476,7 +484,7 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
           <div><span style={{ color: 'var(--ew-text-muted)' }}>状态：</span><Pill tone={statusTone(st.status)}>{STOCKTAKE_STATUS_LABELS[st.status]}</Pill></div>
           <div><span style={{ color: 'var(--ew-text-muted)' }}>类型：</span>{STOCKTAKE_KIND_LABELS[st.kind]}{st.schedule_id ? '（计划生成）' : ''}</div>
           <div><span style={{ color: 'var(--ew-text-muted)' }}>计划日期：</span>{st.planned_date}</div>
-          <div className="sm:col-span-3"><span style={{ color: 'var(--ew-text-muted)' }}>范围：</span>{scopeText(st.scope, st.warehouse_names, products, binLabels)}</div>
+          <div className="sm:col-span-3"><span style={{ color: 'var(--ew-text-muted)' }}>范围：</span>{scopeText(st.scope, st.warehouse_names, products, binLabels, binsOn)}</div>
           <div><span style={{ color: 'var(--ew-text-muted)' }}>复核人：</span>{st.reviewer_name}</div>
           <div><span style={{ color: 'var(--ew-text-muted)' }}>创建：</span>{st.created_by_name || '系统'} · {fmtDate(st.created_at)}</div>
           <div><span style={{ color: 'var(--ew-text-muted)' }}>开始（账存快照）：</span>{fmtTime(st.snapshot_at)}</div>
@@ -486,7 +494,7 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
         </div>
         {st.void_reason && <div className="ew-banner ew-banner-warning">已作废：{st.void_reason}</div>}
         {st.status === 'DRAFT' && (
-          <div className="ew-banner ew-banner-warning flex items-center gap-2"><Smartphone size={16} />{MOBILE_HINT}</div>
+          <div className="ew-banner ew-banner-warning flex items-center gap-2"><Smartphone size={16} />{mobileHint(binsOn)}</div>
         )}
         {st.status === 'COUNTING' && !canPcCount && (
           <div className="ew-banner ew-banner-warning flex items-center gap-2"><Smartphone size={16} />手机扫码：手机端 → 我的 → 盘点任务。</div>
@@ -499,7 +507,7 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
             <thead>
               <tr>
                 <th className="text-left">盘点人</th>
-                <th className="text-left">负责库位</th>
+                {binsOn && <th className="text-left">负责库位</th>}
                 <th className="text-left">提交</th>
                 <th className="text-left">操作</th>
               </tr>
@@ -508,7 +516,7 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
               {st.assignments.map((a) => (
                 <tr key={a.user_id}>
                   <td>{a.user_name}</td>
-                  <td className="text-xs">{a.bin_ids.length ? a.bin_ids.map((b) => binLabels.get(b) ?? `#${b}`).join('、') : '全部范围'}</td>
+                  {binsOn && <td className="text-xs">{a.bin_ids.length ? a.bin_ids.map((b) => binLabels.get(b) ?? `#${b}`).join('、') : '全部范围'}</td>}
                   <td className="text-xs">
                     {a.submitted_at ? (
                       <>
@@ -538,7 +546,7 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
         {/* 进度 */}
         {progress && (
           <div className="space-y-2">
-            <div className="ew-section-title">盘点进度{myAssignment && myAssignment.bin_ids.length ? '（未盘清单为本人负责的库位）' : ''}</div>
+            <div className="ew-section-title">盘点进度{binsOn && myAssignment && myAssignment.bin_ids.length ? '（未盘清单为本人负责的库位）' : ''}</div>
             <div className="flex flex-wrap gap-3">
               <Stat label="已盘" value={progress.counted} />
               <Stat label="未盘" value={progress.uncounted} tone={progress.uncounted > 0 ? 'warning' : undefined} />
@@ -555,7 +563,7 @@ const StocktakeDetailModal: React.FC<{ id: number; onClose: () => void }> = ({ i
                 {showUncounted && (
                   <div className="mt-1 max-h-60 overflow-y-auto">
                     <table className="ew-table w-full text-xs">
-                      <thead><tr><th className="text-left">物料</th><th className="text-left">序列号</th><th className="text-left">仓库 / 库位</th><th className="text-right">账存</th></tr></thead>
+                      <thead><tr><th className="text-left">物料</th><th className="text-left">序列号</th><th className="text-left">{binsOn ? '仓库 / 库位' : '仓库'}</th><th className="text-right">账存</th></tr></thead>
                       <tbody>
                         {progress.uncounted_list.map((u, i) => (
                           <tr key={i}>
@@ -770,7 +778,9 @@ const PcCountPanel: React.FC<{
   onUploaded: () => void;
 }> = ({ stocktake, scopeBins, warehouses, products, progress, onUploaded }) => {
   const scope = stocktake.scope;
-  const allowNoBin = !scope.bin_ids?.length;
+  // 未启用库位管理：只选仓库，一律记“不分库位”
+  const binsOn = useBinManagement();
+  const allowNoBin = !binsOn || !scope.bin_ids?.length;
   const [warehouseId, setWarehouseId] = useState<number>(scope.warehouse_ids[0] ?? 0);
   const binOptions = useMemo(
     () => (scopeBins.get(warehouseId) ?? []).filter((b) => b.status === 'ACTIVE' && (allowNoBin || scope.bin_ids!.includes(b.id))),
@@ -860,13 +870,15 @@ const PcCountPanel: React.FC<{
             {scope.warehouse_ids.map((w) => <option key={w} value={w}>{whName(w)}</option>)}
           </select>
         </label>
-        <label className="ew-field">
-          <span>库位</span>
-          <select className="ew-input" value={binId} onChange={(e) => setBinId(Number(e.target.value))}>
-            {allowNoBin && <option value={0}>不分库位</option>}
-            {binOptions.map((b) => <option key={b.id} value={b.id}>{b.code}{b.remark ? ` · ${b.remark}` : ''}</option>)}
-          </select>
-        </label>
+        {binsOn && (
+          <label className="ew-field">
+            <span>库位</span>
+            <select className="ew-input" value={binId} onChange={(e) => setBinId(Number(e.target.value))}>
+              {allowNoBin && <option value={0}>不分库位</option>}
+              {binOptions.map((b) => <option key={b.id} value={b.id}>{b.code}{b.remark ? ` · ${b.remark}` : ''}</option>)}
+            </select>
+          </label>
+        )}
       </div>
       <label className="ew-field">
         <span>序列号（扫码枪 / 粘贴，每行一个）</span>
@@ -885,7 +897,7 @@ const PcCountPanel: React.FC<{
             <span className="text-sm font-medium" style={{ color: 'var(--ew-text-primary)' }}>数量物料（填实盘数，重录覆盖上一次）</span>
             <div className="flex gap-2">
               {uncountedQty.length > 0 && (
-                <button type="button" className="ew-btn-outline ew-btn-sm text-xs" onClick={fillUncounted}>列出本库位未盘的（{uncountedQty.length}）</button>
+                <button type="button" className="ew-btn-outline ew-btn-sm text-xs" onClick={fillUncounted}>{binsOn ? '列出本库位未盘的' : '列出本仓库未盘的'}（{uncountedQty.length}）</button>
               )}
               <button type="button" className="ew-btn-outline ew-btn-sm text-xs" onClick={() => setQtyRows((prev) => [...prev, { key: Date.now(), product_id: null, quantity: '' }])}>
                 <Plus size={13} />添加物料
@@ -911,7 +923,7 @@ const PcCountPanel: React.FC<{
         </div>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>记到：{whName(warehouseId)} / {binId ? binOptions.find((b) => b.id === binId)?.code ?? `库位#${binId}` : '不分库位'}</span>
+        <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>记到：{whName(warehouseId)}{binsOn ? ` / ${binId ? binOptions.find((b) => b.id === binId)?.code ?? `库位#${binId}` : '不分库位'}` : ''}</span>
         <button type="button" className="ew-btn-primary text-sm" disabled={busy} onClick={() => void submit()}>{busy ? '录入中…' : '记录盘点结果'}</button>
       </div>
       {results && (
@@ -1114,13 +1126,14 @@ const RecountModal: React.FC<{
   onClose: () => void;
   onDone: () => void;
 }> = ({ stocktake, diffs, binLabels, scopeBins, onClose, onDone }) => {
+  const binsOn = useBinManagement();
   const [bins, setBins] = useState<number[]>([]);
   const [productIds, setProductIds] = useState<number[]>([]);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
 
   // 可选库位：范围指定的库位，否则范围仓库的全部库位；可选物料：有差异的物料
-  const binOptions = stocktake.scope.bin_ids?.length
+  const binOptions = !binsOn ? [] : stocktake.scope.bin_ids?.length
     ? stocktake.scope.bin_ids
     : stocktake.scope.warehouse_ids.flatMap((w) => (scopeBins.get(w) ?? []).map((b) => b.id));
   const productOptions = Array.from(new Map<number, string>(diffs.filter((d) => d.product_id && !d.auto_resolved).map((d) => [d.product_id!, d.model_name ?? `#${d.product_id}`] as [number, string])).entries());
@@ -1155,7 +1168,7 @@ const RecountModal: React.FC<{
     >
       <div className="space-y-3 text-sm">
         <div className="ew-banner ew-banner-warning text-xs">
-          所选库位 / 物料的扫码作废，负责这些库位的盘点人（未分库位的全部）重新扫码并提交。都不选 = 整单重盘。
+          {binsOn ? '所选库位 / 物料的扫码作废，负责这些库位的盘点人（未分库位的全部）重新扫码并提交。都不选 = 整单重盘。' : '所选物料的扫码作废，盘点人重新扫码并提交。都不选 = 整单重盘。'}
         </div>
         {binOptions.length > 0 && (
           <div>
@@ -1183,7 +1196,7 @@ const RecountModal: React.FC<{
         )}
         <label className="ew-field">
           <span>退回原因 <span className="text-[var(--ew-error)]">*</span></span>
-          <textarea className="ew-input ew-textarea" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="如：A-01 库位抽查数量不符" />
+          <textarea className="ew-input ew-textarea" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={binsOn ? '如：A-01 库位抽查数量不符' : '如：抽查数量不符'} />
         </label>
       </div>
     </Modal>
@@ -1198,6 +1211,7 @@ const ScheduleList: React.FC = () => {
   const [rows, setRows] = useState<StocktakeSchedule[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<StocktakeSchedule | 'new' | null>(null);
+  const binsOn = useBinManagement();
   const { warehouses } = useWarehouses(true);
   const products = useProducts();
   const users = useUserMap();
@@ -1247,7 +1261,7 @@ const ScheduleList: React.FC = () => {
                   <td className="px-4 py-3">{r.name}</td>
                   <td className="px-4 py-3">{STOCKTAKE_KIND_LABELS[r.kind] ?? r.kind}</td>
                   <td className="px-4 py-3">{PERIOD_LABELS[r.period]}第 {r.day_of_period} 天</td>
-                  <td className="max-w-xs px-4 py-3 text-xs">{scopeText(r.scope, whNames(r.scope.warehouse_ids ?? []), products)}</td>
+                  <td className="max-w-xs px-4 py-3 text-xs">{scopeText(r.scope, whNames(r.scope.warehouse_ids ?? []), products, undefined, binsOn)}</td>
                   <td className="px-4 py-3 text-xs">{r.counter_ids.map((id) => users.get(id)?.display_name ?? `#${id}`).join('、')}</td>
                   <td className="px-4 py-3">{r.reviewer_name}</td>
                   <td className="px-4 py-3"><Pill tone={r.enabled ? 'success' : 'neutral'}>{r.enabled ? '启用' : '停用'}</Pill></td>
@@ -1293,6 +1307,7 @@ const ScheduleModal: React.FC<{
   const [reviewer, setReviewer] = useState<number | null>(schedule?.reviewer_id ?? null);
   const [enabled, setEnabled] = useState(schedule?.enabled ?? true);
   const [busy, setBusy] = useState(false);
+  const binsOn = useBinManagement();
   const bins = useScopeBins(scope.warehouse_ids ?? []);
 
   const submit = async () => {
@@ -1301,7 +1316,7 @@ const ScheduleModal: React.FC<{
     if (counterIds.length === 0) return toast.error('请选择盘点人');
     const data = {
       name: name.trim(), kind, period, day_of_period: Math.min(28, Math.max(1, Number(day) || 1)), counter_ids: counterIds, reviewer_id: reviewer ?? undefined, enabled,
-      scope: { warehouse_ids: scope.warehouse_ids, bin_ids: scope.bin_ids?.length ? scope.bin_ids : null, product_ids: scope.product_ids?.length ? scope.product_ids : null },
+      scope: { warehouse_ids: scope.warehouse_ids, bin_ids: binsOn && scope.bin_ids?.length ? scope.bin_ids : null, product_ids: scope.product_ids?.length ? scope.product_ids : null },
     };
     setBusy(true);
     try {

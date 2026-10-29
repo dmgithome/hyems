@@ -125,6 +125,8 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'GET', path: '/api/stock/serials', permission: 'stock.view' },
   { method: 'PUT', path: '/api/products/:id/stock-settings', permission: 'product.edit' },
   { method: 'POST', path: '/api/stock/bin-moves', permission: 'stock.transfer' },
+  { method: 'GET', path: '/api/system-settings/bin-management', permission: 'LOGIN' },
+  { method: 'PUT', path: '/api/system-settings/bin-management', permission: 'warehouse.manage' },
   { method: 'GET', path: '/api/system-settings/arrival-inspection', permission: 'LOGIN' },
   { method: 'PUT', path: '/api/system-settings/arrival-inspection', permission: 'warehouse.manage' },
   { method: 'GET', path: '/api/inspections', permission: 'stock.inbound' },
@@ -433,6 +435,9 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'GET', path: '/api/returns', permission: 'return.view' },
   { method: 'POST', path: '/api/returns', permission: 'return.edit' },
   { method: 'PUT', path: '/api/returns/:id/process', permission: 'return.process' },
+  // 退货收货（经库存账进待检区）、取消待收货的退货申请
+  { method: 'POST', path: '/api/returns/:id/receive', permission: 'return.process' },
+  { method: 'POST', path: '/api/returns/:id/cancel', permission: 'return.edit' },
   { method: 'GET', path: '/api/loans', permission: 'loan.view' },
   { method: 'POST', path: '/api/loans', permission: 'loan.edit' },
   { method: 'PUT', path: '/api/loans/:id/close', permission: 'loan.edit' },
@@ -466,6 +471,8 @@ export const ROUTE_RULES: RouteRule[] = [
   // 期初数据导入（WP3）
   { method: 'GET', path: '/api/import/kinds', permission: 'system.data.import' },
   { method: 'GET', path: '/api/import/batches', permission: 'system.data.import' },
+  { method: 'GET', path: '/api/import/batches/:id/undo-check', permission: 'system.data.import' },
+  { method: 'POST', path: '/api/import/batches/:id/undo', permission: 'system.data.import' },
   { method: 'GET', path: '/api/import/:kind/template', permission: 'system.data.import' },
   { method: 'POST', path: '/api/import/:kind/parse', permission: 'system.data.import' },
   { method: 'POST', path: '/api/import/:kind/preview', permission: 'system.data.import' },

@@ -1,18 +1,20 @@
 // --------------------------------------------
-// 期初数据导入（WP3）服务：模板、读取上传文件、预览（逐行标错）、整批导入（一个事务，全部成功或全部不写）、导入记录
+// 期初数据导入（WP3）服务：模板、读取上传文件、预览（逐行标错）、整批导入（一个事务，全部成功或全部不写）、导入记录、撤销本批导入
 // 规则（列定义、格式校验、合同分组）在 shared/domain/openingImport.ts；这里查库判断引用与冲突，并经各业务入口写库：
 // 库存只经库存账 postStockDocument；合同经合同创建与流程引擎（importApproved）；收付款、发票写记录后由聚合重算。
+// 每批写了什么记在 import_batch_items，撤销（undo.ts）按它和批次的库存单据找。
 // --------------------------------------------
 import type Database from 'better-sqlite3';
 import ExcelJS from 'exceljs';
 import { roundCurrencyAmount, validateProductPayload } from '../../shared/domain/business';
-import { validateTrackModeChange, WAREHOUSE_TYPE_LABELS, type WarehouseType } from '../../shared/domain/inventory';
+import { BIN_MANAGEMENT_SETTING, binManagementEnabled, validateTrackModeChange, WAREHOUSE_TYPE_LABELS, type WarehouseType } from '../../shared/domain/inventory';
 import {
   columnTitle,
   contractGroupErrors,
   DEFAULT_COMPANY_TYPE_OPTIONS,
   groupContractRows,
   IMPORT_MAX_ROWS,
+  importDefForBins,
   importKindDef,
   INSTALLED_STATUS_OPTIONS,
   normalizeImportRow,
@@ -35,9 +37,11 @@ import { purchaseContractCreateSchema, salesContractCreateSchema } from '../../s
 import { actorId, actorName, validateContractOwner } from '../auth';
 import { FlowError, nowIso } from '../flow/common';
 import type { FlowEngine } from '../flow/engine';
+import type { AcceptanceService } from '../site/acceptance';
 import type { MaintenanceService } from '../site/maintenance';
 import type { ProfileService } from '../site/profiles';
 import type { Ledger, LedgerLine } from '../warehouse/ledger';
+import { ImportUndo } from './undo';
 
 type ContractKind = 'PURCHASE' | 'SALES';
 
@@ -45,12 +49,14 @@ export interface ImportDeps {
   ledger: Ledger;
   profiles: ProfileService;
   maintenance: MaintenanceService;
+  /** 期初导入的在用设备记为安装验收通过（验收单编号与 S6 一致） */
+  acceptance: AcceptanceService;
   flow: FlowEngine;
   /** 新建合同（草稿），与 POST /api/{purchase|sales}-contracts 同一套校验与写入 */
   createContract(type: ContractKind, body: Record<string, unknown>): number;
   /** 由收付款、发票记录重算合同聚合值 */
   syncAggregates(type: ContractKind, id: number): void;
-  log(entity: 'PURCHASE_CONTRACT' | 'SALES_CONTRACT' | 'DEVICE', id: number, description: string): void;
+  log(entity: 'PURCHASE_CONTRACT' | 'SALES_CONTRACT' | 'DEVICE', id: number, description: string, action?: 'CREATE' | 'UPDATE' | 'STATUS_CHANGE'): void;
 }
 
 interface Item {
@@ -114,15 +120,25 @@ function decodeCsv(buf: Buffer): string {
 export class ImportRowsError extends FlowError {}
 
 export class ImportService {
-  constructor(private db: Database.Database, private deps: ImportDeps) {}
+  private undoer: ImportUndo;
+
+  constructor(private db: Database.Database, private deps: ImportDeps) {
+    this.undoer = new ImportUndo(db, deps);
+  }
 
   // ==========================================================
   // 类别与模板
   // ==========================================================
+  /** 库位管理（系统设置 bin_management = '1' 时启用，默认关闭） */
+  private binsEnabled(): boolean {
+    return binManagementEnabled((this.db.prepare('SELECT value FROM system_settings WHERE key = ?').get(BIN_MANAGEMENT_SETTING) as any)?.value);
+  }
+
+  /** 类别定义（库位管理关闭时去掉“库位”列：模板、读取、预览都不认，填了也忽略） */
   def(kind: string): ImportKindDef {
     const def = importKindDef(kind);
     if (!def) throw new FlowError(404, '导入类别不存在');
-    return def;
+    return importDefForBins(def, this.binsEnabled());
   }
 
   /** 企业类型取 COMPANY_TYPE 字典（标签可能被改过）；默认标签与“医院”也认 */
@@ -140,11 +156,12 @@ export class ImportService {
     return def.kind === 'partners' ? { type_code: this.companyTypeOptions() } : {};
   }
 
-  /** 列定义（枚举选项按字典覆盖）与最近一次导入 */
+  /** 列定义（枚举选项按字典覆盖）与最近一次导入（已撤销的不算） */
   kinds() {
-    return OPENING_IMPORT_KINDS.map((def) => {
+    return OPENING_IMPORT_KINDS.map(({ kind }) => {
+      const def = this.def(kind);
       const overrides = this.optionOverrides(def);
-      const last = this.db.prepare('SELECT id, file_name, row_count, created_at, operator FROM import_batches WHERE kind = ? ORDER BY id DESC LIMIT 1').get(def.kind) ?? null;
+      const last = this.db.prepare('SELECT id, file_name, row_count, created_at, operator FROM import_batches WHERE kind = ? AND undone_at IS NULL ORDER BY id DESC LIMIT 1').get(def.kind) ?? null;
       return { ...def, columns: def.columns.map((c) => ({ ...c, options: overrides[c.key] ?? c.options })), last_batch: last };
     });
   }
@@ -298,7 +315,24 @@ export class ImportService {
     const rows = kind
       ? this.db.prepare('SELECT * FROM import_batches WHERE kind = ? ORDER BY id DESC LIMIT 100').all(kind)
       : this.db.prepare('SELECT * FROM import_batches ORDER BY id DESC LIMIT 100').all();
-    return (rows as any[]).map((r) => ({ ...r, kind_label: importKindDef(r.kind)?.label ?? r.kind, doc_nos: r.doc_nos ? String(r.doc_nos).split(',') : [] }));
+    const split = (v: unknown) => (v ? String(v).split(',') : []);
+    return (rows as any[]).map((r) => ({ ...r, kind_label: importKindDef(r.kind)?.label ?? r.kind, doc_nos: split(r.doc_nos), undo_doc_nos: split(r.undo_doc_nos) }));
+  }
+
+  // ==========================================================
+  // 撤销本批导入（规则见 undo.ts）
+  // ==========================================================
+  undoCheck(batchId: number) {
+    return this.undoer.check(batchId);
+  }
+
+  undo(batchId: number, body: any) {
+    return this.undoer.undo(batchId, str(body?.reason));
+  }
+
+  /** 记下批次写了什么（撤销时用） */
+  private addItem(batchId: number, entityType: string, entityId: number, action: 'CREATE' | 'UPDATE' | 'SHIP', quantity: number | null = null, key: string | null = null) {
+    this.db.prepare('INSERT INTO import_batch_items (batch_id, entity_type, entity_id, action, quantity, item_key) VALUES (?, ?, ?, ?, ?, ?)').run(batchId, entityType, entityId, action, quantity, key);
   }
 
   // ==========================================================
@@ -324,8 +358,8 @@ export class ImportService {
 
   private write(kind: ImportKind, a: Analysis, batchId: number, fileName: string | null): WriteResult {
     switch (kind) {
-      case 'products': return this.writeProducts(a);
-      case 'partners': return this.writePartners(a);
+      case 'products': return this.writeProducts(a, batchId);
+      case 'partners': return this.writePartners(a, batchId);
       case 'stock_serial': return this.writeStockSerial(a, batchId, fileName);
       case 'stock_qty': return this.writeStockQty(a, batchId, fileName);
       case 'contracts': return this.writeContracts(a, batchId);
@@ -401,9 +435,15 @@ export class ImportService {
     return ok ? { warehouse_id: w.id, bin_id: binId, name: w.name } : null;
   }
 
-  private snConflict(sn: string): string | null {
+  /** SN 已存在（任何状态）报错；已冲红的（含撤销的导入）沿用原设备档案重新导入 */
+  private checkSn(sn: string, res: ImportRowResult) {
     const d = this.db.prepare('SELECT model_name, status_id, status_name FROM devices WHERE serial_number = ?').get(sn) as any;
-    return d ? `SN 已存在（${d.model_name || '未知物料'}，${d.status_name || d.status_id}）` : null;
+    if (!d) return;
+    if (d.status_id === 'REVERSED') {
+      res.info = [res.info, 'SN 曾冲红或撤销导入，沿用原设备档案'].filter(Boolean).join('；');
+      return;
+    }
+    res.errors.push(`SN 已存在（${d.model_name || '未知物料'}，${d.status_name || d.status_id}）`);
   }
 
   /** 文件内重复：返回第一次出现的行号 */
@@ -457,7 +497,7 @@ export class ImportService {
     }
   }
 
-  private writeProducts(a: Analysis): WriteResult {
+  private writeProducts(a: Analysis, batchId: number): WriteResult {
     const ins = this.db.prepare(`
       INSERT INTO products (model_name, model_code, version, manufacturer, specs, description, material_attribute, standard_price, bom, track_mode, unit, device_category)
       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, '[]', ?, ?, ?)
@@ -466,13 +506,15 @@ export class ImportService {
       const d: ImportData = p.it.n.data;
       if (p.it.res.action === 'SKIP') continue;
       if (!p.existing) {
-        ins.run(str(d.model_name), str(d.model_code), d.manufacturer ?? null, d.specs ?? null, d.description ?? null, d.material_attribute ?? 'FINISHED',
-          Number(d.standard_price ?? 0), d.track_mode ?? 'SERIAL', d.unit ?? null, d.device_category ?? null);
+        const id = Number(ins.run(str(d.model_name), str(d.model_code), d.manufacturer ?? null, d.specs ?? null, d.description ?? null, d.material_attribute ?? 'FINISHED',
+          Number(d.standard_price ?? 0), d.track_mode ?? 'SERIAL', d.unit ?? null, d.device_category ?? null).lastInsertRowid);
+        this.addItem(batchId, 'PRODUCT', id, 'CREATE', null, str(d.model_code));
         continue;
       }
       const sets = (p.changes as string[]).map((k) => `${k} = ?`).join(', ');
       this.db.prepare(`UPDATE products SET ${sets} WHERE id = ?`).run(...(p.changes as string[]).map((k) => d[k]), p.existing.id);
       if ((p.changes as string[]).includes('model_name')) this.db.prepare('UPDATE devices SET model_name = ? WHERE product_model_id = ?').run(str(d.model_name), p.existing.id);
+      this.addItem(batchId, 'PRODUCT', p.existing.id, 'UPDATE', null, str(d.model_code));
     }
     return { doc_nos: [] };
   }
@@ -533,7 +575,7 @@ export class ImportService {
     }
   }
 
-  private writePartners(a: Analysis): WriteResult {
+  private writePartners(a: Analysis, batchId: number): WriteResult {
     const today = localDate(Date.now());
     const rank = (t: string) => (t === 'CUSTOMER' ? 0 : t === 'TERMINAL_CUSTOMER' ? 2 : 1);
     const ordered = [...a.plan].sort((x, y) => rank(x.type) - rank(y.type));
@@ -548,10 +590,12 @@ export class ImportService {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)
         `).run(p.name, this.typeLabel(p.type), p.type, d.contact_name ?? null, d.contact_phone ?? null, d.unified_social_credit_code ?? null,
           d.invoice_info ?? null, d.payment_info ?? null, d.address ?? null, d.notes ?? null, today).lastInsertRowid);
+        this.addItem(batchId, 'COMPANY', id, 'CREATE', null, `${p.name}（${this.typeLabel(p.type)}）`);
       } else {
         id = p.existing.id;
         const changes: string[] = p.changes ?? [];
         if (changes.length) this.db.prepare(`UPDATE companies SET ${changes.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...changes.map((k) => d[k]), id);
+        if (p.it.res.action === 'UPDATE') this.addItem(batchId, 'COMPANY', id, 'UPDATE', null, `${p.name}（${this.typeLabel(p.type)}）`);
       }
       if (p.type === 'CUSTOMER') customerIds.set(p.name, id);
       if (p.type !== 'TERMINAL_CUSTOMER') continue;
@@ -559,7 +603,10 @@ export class ImportService {
       if (ids.length) {
         const linked = new Set((this.db.prepare('SELECT customer_id FROM terminal_customer_links WHERE terminal_customer_id = ?').all(id) as any[]).map((r) => r.customer_id as number));
         const insLink = this.db.prepare('INSERT INTO terminal_customer_links (terminal_customer_id, customer_id, is_primary, created_at) VALUES (?, ?, 0, ?)');
-        for (const cid of ids) if (!linked.has(cid)) insLink.run(id, cid, today);
+        for (const cid of ids) {
+          if (linked.has(cid)) continue;
+          this.addItem(batchId, 'TERMINAL_CUSTOMER_LINK', Number(insLink.run(id, cid, today).lastInsertRowid), 'CREATE');
+        }
         // 第一个为主客户
         this.db.prepare('UPDATE terminal_customer_links SET is_primary = CASE WHEN customer_id = ? THEN 1 ELSE 0 END WHERE terminal_customer_id = ?').run(ids[0], id);
       }
@@ -585,8 +632,7 @@ export class ImportService {
       if (sn) {
         const first = dup(sn, it.row.row_no);
         if (first) it.res.errors.push(`SN 与第 ${first} 行重复`);
-        const conflict = this.snConflict(sn);
-        if (conflict) it.res.errors.push(conflict);
+        this.checkSn(sn, it.res);
       }
       const product = d.model_code ? products.get(str(d.model_code)) : null;
       if (d.model_code && !product) it.res.errors.push(`物料“${d.model_code}”不存在`);
@@ -734,7 +780,12 @@ export class ImportService {
       if (paid > total + 1e-9) errs.push(`${isPurchase ? '已付款' : '已收款'} ${paid} 超过合同金额 ${total}`);
       if (invoiced > total + 1e-9) errs.push(`${isPurchase ? '已到票' : '已开票'} ${invoiced} 超过合同金额 ${total}`);
       const invoiceNo = `期初-${g.contract_no}`;
-      if (invoiced > 0 && this.db.prepare('SELECT 1 FROM invoice_records WHERE invoice_no = ?').get(invoiceNo)) errs.push(`发票号“${invoiceNo}”已存在`);
+      // 已冲销（含撤销导入）的期初发票号可以再用
+      if (invoiced > 0 && this.db.prepare(`SELECT 1 FROM invoice_records WHERE invoice_no = ? AND reversed_by_id IS NULL AND COALESCE(record_kind, 'NORMAL') <> 'REVERSAL'`).get(invoiceNo)) errs.push(`发票号“${invoiceNo}”已存在`);
+      // 截至日期：期初收付款、发票记录的日期（默认导入当天）
+      const asOf = h.as_of_date ? String(h.as_of_date) : null;
+      if (asOf && asOf > localDate(Date.now())) errs.push('截至日期不能晚于今天');
+      if (asOf && h.signed_date && asOf < String(h.signed_date)) errs.push('截至日期不能早于签订日期');
       if (lines.some((l) => l.executed > 0)) first.res.warnings.push('已执行数量只计入合同执行；对应的在库设备、医院在用设备请另行导入');
       if (!h.owner) first.res.info = '合同负责人：导入人';
 
@@ -760,7 +811,7 @@ export class ImportService {
           errs.push(...new Set(messages));
         }
       }
-      a.plan.push({ type, contract_no: g.contract_no, payload, lines, paid, invoiced, invoiceNo, rows: g.indexes });
+      a.plan.push({ type, contract_no: g.contract_no, payload, lines, paid, invoiced, invoiceNo, asOf, rows: g.indexes });
     }
   }
 
@@ -776,6 +827,7 @@ export class ImportService {
       } catch (e: any) {
         throw new FlowError(e?.status || 400, `合同 ${p.contract_no}：${e?.message || '创建失败'}`, e?.details);
       }
+      this.addItem(batchId, isPurchase ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT', id, 'CREATE', null, p.contract_no);
       // 已执行数量：合同明细的执行计数，并记下期初值（冲红不会冲到期初值以下）
       const lineTable = isPurchase ? 'purchase_contract_lines' : 'sales_contract_lines';
       const column = isPurchase ? 'delivered_quantity' : 'shipped_quantity';
@@ -783,26 +835,27 @@ export class ImportService {
       (p.lines as Array<{ executed: number }>).forEach((l, i) => {
         if (l.executed > 0 && lineIds[i]) this.db.prepare(`UPDATE ${lineTable} SET ${column} = ?, opening_${column} = ? WHERE id = ?`).run(l.executed, l.executed, lineIds[i]);
       });
-      // 已收付款、发票：写成期初记录，合计由记录累加
-      const remark = `期初导入（批次 #${batchId}）：截至导入日累计`;
+      // 已收付款、发票：写成期初记录（日期为截至日期，默认导入当天），合计由记录累加
+      const asOf: string = p.asOf || today;
+      const remark = `期初导入（批次 #${batchId}）：截至 ${asOf} 累计`;
       if (p.paid > 0) {
         if (isPurchase) {
           this.db.prepare(`
             INSERT INTO payment_records (contract_id, amount, payment_date, payment_method, bank_info, remarks, operator, operator_id, created_at, term_id, record_kind)
             VALUES (?, ?, ?, '期初', NULL, ?, ?, ?, datetime('now'), NULL, 'OPENING')
-          `).run(id, p.paid, today, remark, actorName(), actorId());
+          `).run(id, p.paid, asOf, remark, actorName(), actorId());
         } else {
           this.db.prepare(`
             INSERT INTO receipt_records (contract_id, amount, receipt_date, receipt_method, bank_info, remarks, operator, operator_id, created_at, term_id, record_kind, confirm_status, confirmed_by, confirmed_at)
             VALUES (?, ?, ?, '期初', NULL, ?, ?, ?, datetime('now'), NULL, 'OPENING', 'CONFIRMED', ?, ?)
-          `).run(id, p.paid, today, remark, actorName(), actorId(), actorId(), nowIso());
+          `).run(id, p.paid, asOf, remark, actorName(), actorId(), actorId(), nowIso());
         }
       }
       if (p.invoiced > 0) {
         this.db.prepare(`
           INSERT INTO invoice_records (contract_id, contract_type, invoice_no, amount, invoice_date, invoice_type, remarks, operator, operator_id, created_at, term_id, record_kind)
           VALUES (?, ?, ?, ?, ?, '期初', ?, ?, ?, datetime('now'), NULL, 'OPENING')
-        `).run(id, type, p.invoiceNo, p.invoiced, today, remark, actorName(), actorId());
+        `).run(id, type, p.invoiceNo, p.invoiced, asOf, remark, actorName(), actorId());
       }
       this.deps.syncAggregates(type, id);
       // 经合同流程变为已审核（审批环节记为“期初导入”通过）
@@ -826,6 +879,17 @@ export class ImportService {
     const products = this.productsByCode();
     const dup = this.dupTracker();
     const today = localDate(Date.now());
+    // 销售合同明细未出库的数量：本文件各行按顺序占用（同一物料多条明细时按明细顺序）
+    const usedInFile = new Map<number, number>();
+    const contractLines = new Map<string, any[]>();
+    const linesOf = (contractId: number, productId: number) => {
+      const key = `${contractId}:${productId}`;
+      if (!contractLines.has(key)) {
+        contractLines.set(key, this.db.prepare('SELECT id, quantity, shipped_quantity FROM sales_contract_lines WHERE contract_id = ? AND product_model_id = ? ORDER BY id').all(contractId, productId) as any[]);
+      }
+      return contractLines.get(key)!;
+    };
+    const addInfo = (res: ImportRowResult, text: string) => (res.info = [res.info, text].filter(Boolean).join('；'));
     for (const it of a.items) {
       const d = it.n.data;
       const sn = str(d.serial_number);
@@ -833,8 +897,7 @@ export class ImportService {
       if (sn) {
         const first = dup(sn, it.row.row_no);
         if (first) it.res.errors.push(`SN 与第 ${first} 行重复`);
-        const conflict = this.snConflict(sn);
-        if (conflict) it.res.errors.push(conflict);
+        this.checkSn(sn, it.res);
       }
       const product = d.model_code ? products.get(str(d.model_code)) : null;
       if (d.model_code && !product) it.res.errors.push(`物料“${d.model_code}”不存在`);
@@ -849,23 +912,44 @@ export class ImportService {
       let location: any = null;
       if (hospital && d.dept_name) {
         location = this.db.prepare(`SELECT id FROM site_locations WHERE terminal_customer_id = ? AND dept_name = ? AND status = 'ACTIVE' ORDER BY id LIMIT 1`).get(hospital.id, str(d.dept_name)) ?? null;
-        if (!location) it.res.info = `将新建安装位置“${d.dept_name}”（${DEPT_TYPE_LABELS[(d.dept_type ?? 'OTHER') as keyof typeof DEPT_TYPE_LABELS]}）`;
+        if (!location) addInfo(it.res, `将新建安装位置“${d.dept_name}”（${DEPT_TYPE_LABELS[(d.dept_type ?? 'OTHER') as keyof typeof DEPT_TYPE_LABELS]}）`);
       }
       let contract: any = null;
+      let contractLineId: number | null = null;
       if (d.sales_contract_no) {
-        contract = this.db.prepare('SELECT * FROM sales_contracts WHERE contract_no = ?').get(str(d.sales_contract_no)) ?? null;
-        if (!contract) it.res.errors.push(`销售合同“${d.sales_contract_no}”不存在`);
-        else if (String(contract.audit_status || 'DRAFT') === 'VOID') it.res.errors.push(`销售合同“${d.sales_contract_no}”已作废`);
+        const no = str(d.sales_contract_no);
+        contract = this.db.prepare('SELECT * FROM sales_contracts WHERE contract_no = ?').get(no) ?? null;
+        const status = String(contract?.audit_status || 'DRAFT');
+        if (!contract) it.res.errors.push(`销售合同“${no}”不存在`);
+        else if (status === 'VOID') it.res.errors.push(`销售合同“${no}”已作废`);
+        else if (status !== 'APPROVED') it.res.errors.push(`销售合同“${no}”尚未审核，不能计入已出库`);
         else if (hospital && Number(contract.terminal_customer_id) !== Number(hospital.id)) {
-          it.res.errors.push(`销售合同“${d.sales_contract_no}”的医院是“${contract.terminal_customer_name || '其他医院'}”`);
-        } else if (product && !this.db.prepare('SELECT 1 FROM sales_contract_lines WHERE contract_id = ? AND product_model_id = ?').get(contract.id, product.id)) {
-          it.res.warnings.push(`销售合同“${d.sales_contract_no}”没有该物料的明细`);
+          it.res.errors.push(`销售合同“${no}”的医院是“${contract.terminal_customer_name || '其他医院'}”`);
+        } else if (product) {
+          // 计入合同已出库：须有该物料的明细，且未出库数量够（本文件前面的行先占）
+          const lines = linesOf(contract.id, product.id);
+          if (lines.length === 0) it.res.errors.push(`销售合同“${no}”没有${product.model_name}的明细`);
+          else if (it.res.errors.length === 0) {
+            const left = (l: any) => Number(l.quantity || 0) - Number(l.shipped_quantity || 0) - (usedInFile.get(l.id) ?? 0);
+            const line = lines.find((l) => left(l) >= 1);
+            if (line) {
+              usedInFile.set(line.id, (usedInFile.get(line.id) ?? 0) + 1);
+              contractLineId = line.id;
+            } else {
+              const qty = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
+              const shipped = lines.reduce((s, l) => s + Number(l.shipped_quantity || 0), 0);
+              const used = lines.reduce((s, l) => s + (usedInFile.get(l.id) ?? 0), 0);
+              it.res.errors.push(`超出销售合同“${no}”${product.model_name}的未出库数量（合同 ${qty}，已出库 ${shipped}${used ? `，本文件前面的行已占 ${used}` : ''}）`);
+            }
+          }
         }
       }
       if (d.commissioned_at && String(d.commissioned_at) > today) it.res.errors.push('启用日期不能晚于今天');
       const warranty = (d.warranty_end_date as string | null) ?? (contract && d.commissioned_at ? deviceWarrantyEnd(String(d.commissioned_at), contract) : null);
       if (!warranty && !it.res.errors.length) it.res.warnings.push('没有保修截止日期（未填写，也没有可推算的销售合同）');
-      a.plan.push({ it, product, hospital, location_id: location?.id ?? null, contract, warranty, status: (d.operation_status ?? 'IN_USE') as string });
+      const status = (d.operation_status ?? 'IN_USE') as string;
+      if (contractLineId) addInfo(it.res, status === 'TRIAL' ? '计入合同已出库；试运行结束后按正常安装验收' : '计入合同已出库，记为安装验收已通过');
+      a.plan.push({ it, product, hospital, location_id: location?.id ?? null, contract, contract_line_id: contractLineId, warranty, status });
     }
   }
 
@@ -892,13 +976,15 @@ export class ImportService {
 
     const customerOf = (hospitalId: number) =>
       (this.db.prepare(`SELECT c.id, c.name FROM terminal_customer_links l JOIN companies c ON c.id = l.customer_id WHERE l.terminal_customer_id = ? ORDER BY l.is_primary DESC, l.id LIMIT 1`).get(hospitalId) as any) ?? null;
-    const outGroups = new Map<string, { hospital: any; contract: any; lines: Map<number, string[]> }>();
+    // 出库单按医院 + 合同；单据行按物料 + 合同明细（计入合同已出库的明细）
+    const outGroups = new Map<string, { hospital: any; contract: any; lines: Map<string, { product_id: number; contract_line_id: number | null; sns: string[] }> }>();
     for (const p of a.plan) {
       const key = `${p.hospital.id}:${p.contract?.id ?? 0}`;
-      const g = outGroups.get(key) ?? { hospital: p.hospital, contract: p.contract, lines: new Map<number, string[]>() };
-      const list = g.lines.get(p.product.id) ?? [];
-      list.push(str(p.it.n.data.serial_number));
-      g.lines.set(p.product.id, list);
+      const g = outGroups.get(key) ?? { hospital: p.hospital, contract: p.contract, lines: new Map() };
+      const lineKey = `${p.product.id}:${p.contract_line_id ?? 0}`;
+      const line = g.lines.get(lineKey) ?? { product_id: p.product.id, contract_line_id: p.contract_line_id ?? null, sns: [] };
+      line.sns.push(str(p.it.n.data.serial_number));
+      g.lines.set(lineKey, line);
       outGroups.set(key, g);
     }
     for (const g of outGroups.values()) {
@@ -909,12 +995,22 @@ export class ImportService {
         company_id: customer?.id ?? null, company_name: customer?.name ?? null,
         terminal_customer_id: g.hospital.id, terminal_customer_name: g.hospital.name,
         remarks: this.docRemark(batchId, fileName, `：${g.hospital.name}在用`), ref_type: 'IMPORT_BATCH', ref_id: batchId,
-        lines: Array.from(g.lines.entries()).map(([productId, sns]) => ({ product_id: productId, serial_numbers: sns, from: place, to: null, out_status: 'SOLD' })),
+        lines: Array.from(g.lines.values()).map((l) => ({ product_id: l.product_id, serial_numbers: l.sns, from: place, to: null, out_status: 'SOLD', contract_line_id: l.contract_line_id })),
       }).doc_no);
+      // 计入合同已出库，同时抬高期初下限（出库冲红不会冲到它以下）
+      for (const l of g.lines.values()) {
+        if (!l.contract_line_id) continue;
+        this.db.prepare('UPDATE sales_contract_lines SET shipped_quantity = COALESCE(shipped_quantity, 0) + ?, opening_shipped_quantity = COALESCE(opening_shipped_quantity, 0) + ? WHERE id = ?')
+          .run(l.sns.length, l.sns.length, l.contract_line_id);
+        this.addItem(batchId, 'SALES_CONTRACT_LINE', l.contract_line_id, 'SHIP', l.sns.length, String(g.contract.id));
+      }
+      const counted = Array.from(g.lines.values()).reduce((s, l) => s + (l.contract_line_id ? l.sns.length : 0), 0);
+      if (g.contract && counted) this.deps.log('SALES_CONTRACT', g.contract.id, `期初导入（批次 #${batchId}）：医院在用设备 ${counted} 台计入已出库`, 'UPDATE');
     }
 
     // 2. 安装位置、运行状态、投用与保修：与安装验收通过后一致（待安装 → 试运行 → 在用；停用再停用）
     const locations = new Map<string, number>();
+    const accepted = new Map<number, { contract: any; hospital: any; devices: Array<{ id: number; location_id: number; date: string }> }>();
     for (const p of a.plan) {
       const d: ImportData = p.it.n.data;
       const sn = str(d.serial_number);
@@ -938,14 +1034,41 @@ export class ImportService {
       if (p.status === 'SUSPENDED') profiles.applyOperation(dev.id, 'SUSPEND', { suspended_at: nowIso(), suspend_reason: '期初导入：停用' });
       const statusLabel = INSTALLED_STATUS_OPTIONS.find((o) => o.code === p.status)?.label ?? p.status;
       this.deps.log('DEVICE', dev.id, `期初导入：${p.hospital.name} ${str(d.dept_name)}，${statusLabel}，启用 ${commissioned}${d.remarks ? `；${d.remarks}` : ''}`);
+      // 关联销售合同、已在用（含停用）的设备：记为安装验收已通过
+      if (p.contract_line_id && (p.status === 'IN_USE' || p.status === 'SUSPENDED')) {
+        const g = accepted.get(p.contract.id) ?? { contract: p.contract, hospital: p.hospital, devices: [] };
+        g.devices.push({ id: dev.id, location_id: locationId!, date: commissioned });
+        accepted.set(p.contract.id, g);
+      }
     }
+
+    // 3. 期初验收单（与院方确认后一致：已通过、设备关联；不需要测试项与院方确认），S2“安装验收完成”与 S3 验收日期都按它判断
+    for (const g of accepted.values()) {
+      const engineer = (this.db.prepare('SELECT engineer_id FROM site_profiles WHERE terminal_customer_id = ?').get(g.hospital.id) as any)?.engineer_id ?? actorId() ?? 0;
+      const latest = g.devices.reduce((m, x) => (x.date > m ? x.date : m), '');
+      const acceptedAt = new Date(`${latest}T12:00:00+08:00`).toISOString();
+      const no = this.deps.acceptance.dailyNo('acceptances', 'acceptance_no', 'YS');
+      const id = Number(this.db.prepare(`
+        INSERT INTO acceptances (acceptance_no, sales_contract_id, terminal_customer_id, lead_engineer_id, tests_json, open_items_json, conclusion, status, accepted_at, created_by, created_at, source, import_batch_id)
+        VALUES (?, ?, ?, ?, '[]', '[]', 'PASS', 'ACCEPTED', ?, ?, ?, 'OPENING', ?)
+      `).run(no, g.contract.id, g.hospital.id, engineer, acceptedAt, actorId(), nowIso(), batchId).lastInsertRowid);
+      const insDevice = this.db.prepare(`INSERT INTO acceptance_devices (acceptance_id, device_id, site_location_id, result) VALUES (?, ?, ?, 'PASS')`);
+      for (const x of g.devices) insDevice.run(id, x.id, x.location_id);
+      this.db.prepare('INSERT INTO acceptance_logs (acceptance_id, action, operator_id, operator, comment, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, 'IMPORT', actorId(), actorName(), `期初导入（批次 #${batchId}）：${g.devices.length} 台设备已在用，记为验收通过（不需要测试项与院方确认）`, nowIso());
+      this.addItem(batchId, 'ACCEPTANCE', id, 'CREATE', g.devices.length, no);
+    }
+
+    const contracts = Array.from(new Set(a.plan.filter((p) => p.contract_line_id).map((p) => Number(p.contract.id))));
     return {
       doc_nos: docNos,
-      // 进入巡查养护计划（按计划规则生成本周期计划；之后由每日调度继续）
       after: () => {
+        // 进入巡查养护计划（按计划规则生成本周期计划；之后由每日调度继续）
         this.deps.maintenance.generatePlans();
+        // 合同“全部出库”“安装验收完成”等自动环节重新判断
+        for (const id of contracts) this.deps.flow.recheckAuto('SALES', id);
+        this.deps.flow.flushRechecks();
       },
     };
   }
 }
-

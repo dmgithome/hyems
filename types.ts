@@ -428,12 +428,41 @@ export interface ReturnOrder {
     deduction_reason?: string;       // 抵扣调整原因
 
     // Processing details
-    inbound_date?: string;
+    inbound_date?: string; // 收货日期
     inspection_result?: string; // e.g. "Good", "Damaged", "Scrap"
     replacement_sn?: string; // If type is REPLACEMENT, this is the NEW device sent out
 
+    // 经库存账（收货 → 检验处理 → 换货发出）的单据与去向
+    receive_doc_id?: number | null;
+    receive_doc_no?: string | null;     // 退货入库单（进待检区）
+    target_warehouse_id?: number | null; // 检验合格后放入的仓库
+    target_warehouse_name?: string | null;
+    process_doc_no?: string | null;     // 检验合格 / 不合格移库单
+    scrap_order_id?: number | null;     // 损坏时的报废单
+    scrap_no?: string | null;
+    scrap_status?: string | null;
+    replacement_doc_no?: string | null; // 换货出库单
+    completed_at?: string | null;
+    cancel_reason?: string | null;
+    cancelled_at?: string | null;
+    // 设备现状（列表带出）
+    device_status_id?: string | null;
+    device_status_name?: string | null;
+    device_warehouse_name?: string | null;
+
     // Dynamic Fields
     custom_fields?: Record<string, any>;
+}
+
+/** PUT /api/returns/:id/process 的返回 */
+export interface ReturnProcessResult {
+    success: boolean;
+    actual_deduction: number | null;
+    receive_doc_no: string | null;
+    process_doc_no: string | null;
+    scrap: { id: number; scrap_no: string; status: string } | null;
+    replacement_doc_no: string | null;
+    return_order: ReturnOrder | null;
 }
 
 export interface LoanOrder {
@@ -3565,6 +3594,8 @@ export interface InspectionRecordRow {
   model_name: string | null;
   /** BATCH：一键批量完成（全部正常） */
   entry_mode: 'BATCH' | null;
+  /** 已确认时的确认方式；NONE 为按设置不需要院方确认（提交即完成） */
+  confirm_mode?: 'SIGNATURE' | 'SMS' | 'NONE' | null;
 }
 
 export interface InspectionItemResult extends CheckItem {

@@ -291,6 +291,65 @@ export function overduePlanStatus(kind: string, awayOnDueDate: boolean): 'EXEMPT
 }
 
 // --------------------------------------------
+// 巡查养护执行人：巡查养护由我方驻院人员（项目驻场）完成，没有驻场的医院由运维工程师上门
+// --------------------------------------------
+/**
+ * 计划生成时派给谁：运维档案的驻场人员（第一位在职的）→ 默认运维工程师（在职）→ 运维负责人。
+ * source = 'OPS_LEAD' 表示该院既没有驻场也没有默认工程师（提醒补档案）。
+ */
+export function planExecutor(
+  profile: { site_staff_ids?: readonly number[] | null; engineer_id?: number | null } | null | undefined,
+  isActive: (userId: number) => boolean,
+  opsLeadId: number | null,
+): { executor: number | null; source: 'SITE_STAFF' | 'ENGINEER' | 'OPS_LEAD' } {
+  const staff = (profile?.site_staff_ids ?? []).map(Number).find((id) => id > 0 && isActive(id));
+  if (staff) return { executor: staff, source: 'SITE_STAFF' };
+  if (profile?.engineer_id && isActive(Number(profile.engineer_id))) return { executor: Number(profile.engineer_id), source: 'ENGINEER' };
+  return { executor: opsLeadId, source: 'OPS_LEAD' };
+}
+
+/** 操作人：用户 id、是否运维负责人、驻场的医院 */
+export interface PlanActor {
+  id: number;
+  opsLead: boolean;
+  staffTerminalIds: readonly number[];
+}
+
+/**
+ * 谁能执行一条巡查养护计划（开始记录、填写、提交、一键完成、找不到设备、改派、调整日期）：
+ * 派给的执行人、该医院的驻场人员、运维负责人。记录同样按 (执行人, 医院) 判断。
+ */
+export function canExecutePlan(target: { engineer_id?: number | null; terminal_customer_id?: number | null }, actor: PlanActor): boolean {
+  if (actor.opsLead) return true;
+  if (target.engineer_id != null && Number(target.engineer_id) === actor.id) return true;
+  return target.terminal_customer_id != null && actor.staffTerminalIds.includes(Number(target.terminal_customer_id));
+}
+
+/** “我的计划”（计划列表 mine=1、手机我的计划、我的待办）：派给我的，加上我驻场医院的；运维负责人也只看这些 */
+export const isMyPlan = (target: { engineer_id?: number | null; terminal_customer_id?: number | null }, actor: PlanActor): boolean =>
+  canExecutePlan(target, { ...actor, opsLead: false });
+
+/** 不能执行时的提示 */
+export const NOT_EXECUTOR_MESSAGE = '只有执行人、本院驻场或运维负责人可以执行';
+
+/** 用户驻场的医院：运维档案“驻场人员”含该用户（site_staff_ids 为 JSON 数组或已解析的数组） */
+export function staffTerminalIds(userId: number, profiles: ReadonlyArray<{ terminal_customer_id: number; site_staff_ids: string | readonly number[] | null | undefined }>): number[] {
+  const out: number[] = [];
+  for (const p of profiles) {
+    let ids: unknown = p.site_staff_ids;
+    if (typeof ids === 'string') {
+      try {
+        ids = JSON.parse(ids || '[]');
+      } catch {
+        ids = [];
+      }
+    }
+    if (Array.isArray(ids) && ids.map(Number).includes(userId)) out.push(Number(p.terminal_customer_id));
+  }
+  return out;
+}
+
+// --------------------------------------------
 // 一键批量完成（WP2）：选一批计划，检查项全部按“正常”生成记录并提交；
 // 需要现场填写的（数值项、传感器比对的参考仪器与证书）跳过，列出来逐台执行
 // --------------------------------------------
@@ -319,14 +378,17 @@ export function normalizeBatchIds(ids: unknown, what = '计划'): { ids: number[
   return { ids: list, error: null };
 }
 
-/** 巡查养护是否需要院方确认：BATCH 同一医院一批记录一次签名或一条短信；NONE 提交即完成 */
+/**
+ * 巡查养护是否需要院方确认：巡查养护由我方驻院人员（项目驻场）完成，默认不需要院方确认（NONE，提交即完成）；
+ * 管理员可改为 BATCH（同一医院一批记录一次签名或一条短信）。未设置按 NONE。维修、验收的院方确认不受影响。
+ */
 export type InspectionConfirmMode = 'BATCH' | 'NONE';
 export const INSPECTION_CONFIRM_MODE_LABELS: Record<InspectionConfirmMode, string> = {
+  NONE: '不需要院方确认（默认，提交即完成）',
   BATCH: '需要院方确认（同一医院一批记录一次签名或一条短信）',
-  NONE: '不需要院方确认（提交即完成）',
 };
-export const DEFAULT_INSPECTION_CONFIRM_MODE: InspectionConfirmMode = 'BATCH';
-export const parseInspectionConfirmMode = (v: unknown): InspectionConfirmMode => (v === 'NONE' ? 'NONE' : 'BATCH');
+export const DEFAULT_INSPECTION_CONFIRM_MODE: InspectionConfirmMode = 'NONE';
+export const parseInspectionConfirmMode = (v: unknown): InspectionConfirmMode => (v === 'BATCH' ? 'BATCH' : 'NONE');
 /** 按设置无需院方确认时写入确认记录的说明 */
 export const NO_CONFIRM_NOTE = '按设置无需院方确认';
 

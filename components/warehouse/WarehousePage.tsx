@@ -4,16 +4,18 @@ import QRCode from 'qrcode';
 import { Pencil, Plus, Printer, Warehouse as WarehouseIcon } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan, useStore } from '../../store/useStore';
+import { useBinManagement } from '../../hooks/useBinManagement';
 import { Modal } from '../Modal';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { openLabelWindow } from '../deviceLabels';
-import { WAREHOUSE_TYPE_LABELS } from '../../shared/domain/inventory';
+import { BIN_MANAGEMENT_OFF_TEXT, WAREHOUSE_TYPE_LABELS } from '../../shared/domain/inventory';
 import type { BinLabels, TerminalCustomer, UserSummary, Warehouse, WarehouseDetail, WarehouseInput, WarehouseType } from '../../types';
 import { EmptyRow, PageHeader, Pill, UserMultiPicker, errMsg, fmtQty } from './common';
 
 // --------------------------------------------
 // 仓库与库位（S5 需求 1）：仓库是主数据；现场备件仓关联终端客户；待检、不合格、维修、在途由系统预置
 // 停用前须清空库存、完成调拨与盘点；库位可选，可打印库位码（手机盘点扫码切换库位）
+// 库位管理默认不启用：不显示库位列与库位维护，只提示可在仓储设置中开启
 // --------------------------------------------
 
 const CREATABLE_TYPES: WarehouseType[] = ['HQ', 'SITE_SPARE'];
@@ -68,6 +70,7 @@ export const WarehousePage: React.FC = () => {
   const [binRemark, setBinRemark] = useState('');
   const [binBusy, setBinBusy] = useState(false);
   const [printLayout, setPrintLayout] = useState<'LABEL' | 'A4'>('LABEL');
+  const binsOn = useBinManagement();
 
   useEffect(() => {
     let cancelled = false;
@@ -180,7 +183,7 @@ export const WarehousePage: React.FC = () => {
     <div className="space-y-5">
       <PageHeader
         kicker="warehouses"
-        title="仓库与库位"
+        title={binsOn ? '仓库与库位' : '仓库'}
         subtitle="总仓、现场备件仓的库存计入可用，可以出库、预留、领用；待检区、不合格区、维修区、在途由系统预置，不计入可用、不能停用（可改名）。"
         actions={canManage ? <button className="ew-btn-primary" onClick={openCreate}><Plus size={16} />新建仓库</button> : undefined}
       />
@@ -193,6 +196,7 @@ export const WarehousePage: React.FC = () => {
               <input type="checkbox" checked={showDisabled} onChange={(e) => setShowDisabled(e.target.checked)} />显示已停用（{disabledCount}）
             </label>
           )}
+          {!binsOn && <span className="ml-auto text-xs" style={{ color: 'var(--ew-text-muted)' }}>{BIN_MANAGEMENT_OFF_TEXT}</span>}
         </div>
         <div className="overflow-x-auto">
           <table className="ew-table w-full text-sm text-left">
@@ -203,7 +207,7 @@ export const WarehousePage: React.FC = () => {
                 <th className="whitespace-nowrap px-3">类型</th>
                 <th className="whitespace-nowrap px-3">所属终端客户</th>
                 <th className="whitespace-nowrap px-3">负责人</th>
-                <th className="whitespace-nowrap px-3 text-right">库位</th>
+                {binsOn && <th className="whitespace-nowrap px-3 text-right">库位</th>}
                 <th className="whitespace-nowrap px-3 text-right">在库</th>
                 <th className="whitespace-nowrap px-3">状态</th>
                 <th className="whitespace-nowrap px-3">操作</th>
@@ -211,7 +215,7 @@ export const WarehousePage: React.FC = () => {
             </thead>
             <tbody>
               {loading || shown.length === 0 ? (
-                <EmptyRow colSpan={9} loading={loading} text="暂无仓库" />
+                <EmptyRow colSpan={binsOn ? 9 : 8} loading={loading} text="暂无仓库" />
               ) : (
                 shown.map((w) => (
                   <tr key={w.id} style={w.status !== 'ACTIVE' ? { opacity: 0.6 } : undefined}>
@@ -226,7 +230,7 @@ export const WarehousePage: React.FC = () => {
                     </td>
                     <td className="px-3 py-2.5">{w.terminal_customer_name || '—'}</td>
                     <td className="px-3 py-2.5">{w.manager_names.length ? w.manager_names.join('、') : <span style={{ color: 'var(--ew-text-muted)' }}>—</span>}</td>
-                    <td className="px-3 py-2.5 text-right font-mono">{w.type === 'IN_TRANSIT' ? '—' : w.bin_count}</td>
+                    {binsOn && <td className="px-3 py-2.5 text-right font-mono">{w.type === 'IN_TRANSIT' ? '—' : w.bin_count}</td>}
                     <td className="px-3 py-2.5 text-right font-mono">{fmtQty(w.stock_quantity)}</td>
                     <td className="px-3 py-2.5">
                       {w.status === 'ACTIVE' ? <Pill tone="success">启用</Pill> : <Pill tone="danger">已停用</Pill>}
@@ -234,7 +238,7 @@ export const WarehousePage: React.FC = () => {
                     </td>
                     <td className="px-3 py-2.5">
                       <div className="flex flex-wrap gap-1.5">
-                        {w.type !== 'IN_TRANSIT' && (
+                        {binsOn && w.type !== 'IN_TRANSIT' && (
                           <button className="ew-btn-outline ew-btn-sm text-xs" onClick={() => void openDetail(w)}><WarehouseIcon size={13} />库位</button>
                         )}
                         {canManage && (
@@ -327,7 +331,7 @@ export const WarehousePage: React.FC = () => {
       />
 
       {/* 库位 */}
-      <Modal isOpen={detail != null} onClose={() => setDetail(null)} title={detail ? `库位 · ${detail.name}` : '库位'} wide>
+      <Modal isOpen={binsOn && detail != null} onClose={() => setDetail(null)} title={detail ? `库位 · ${detail.name}` : '库位'} wide>
         {detail && (
           <div className="space-y-4">
             <div className="text-sm" style={{ color: 'var(--ew-text-secondary)' }}>

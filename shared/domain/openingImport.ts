@@ -80,7 +80,7 @@ export const CONTRACT_TYPE_OPTIONS: ImportOption[] = [
   { code: 'SALES', label: '销售', aliases: ['销售合同'] },
 ];
 
-const SN_NOTE = '全系统唯一（不分物料）；已存在的 SN（任何状态）不能导入';
+const SN_NOTE = '全系统唯一（不分物料）；已存在的 SN 不能导入（已冲红的可以，沿用原设备档案）';
 
 export const OPENING_IMPORT_KINDS: ImportKindDef[] = [
   {
@@ -165,13 +165,14 @@ export const OPENING_IMPORT_KINDS: ImportKindDef[] = [
       { key: 'executed_quantity', header: '已执行数量', type: 'number', aliases: ['已入库/已出库', '已入库', '已出库'], note: '采购为已入库、销售为已出库；不超过数量。只计入合同执行，库存请另行导入', example: '3' },
       { key: 'paid_amount', header: '已付款/已收款', type: 'number', contractHeader: true, aliases: ['已付款', '已收款'], note: '合同合计，写成一条期初收付款记录', example: '200000' },
       { key: 'invoiced_amount', header: '已到票/已开票', type: 'number', contractHeader: true, aliases: ['已到票', '已开票'], note: '合同合计，写成一条期初发票记录', example: '200000' },
+      { key: 'as_of_date', header: '截至日期', type: 'date', contractHeader: true, aliases: ['截止日期'], note: '已收付款、已开票累计到哪天：作为期初收付款、发票记录的日期；不晚于今天、不早于签订日期，默认导入当天', example: '2024-12-31' },
       { key: 'remarks', header: '备注', type: 'text', contractHeader: true, note: '', example: '' },
     ],
   },
   {
     kind: 'installed', label: '医院在用设备', sheet: '在用设备', order: 6,
-    summary: '已装在医院的设备：直接为在用（或试运行、停用），自动建安装位置，进入巡查养护计划。',
-    depends: '物料、医院；所属销售合同号须为已导入或已有的销售合同',
+    summary: '已装在医院的设备：直接为在用（或试运行、停用），自动建安装位置，进入巡查养护计划。填了所属销售合同号的计入合同已出库；在用、停用的设备记为安装验收已通过（期初导入）。',
+    depends: '物料、医院；所属销售合同号须为已导入或已有的已审核销售合同，且有该物料未出库的数量',
     columns: [
       { key: 'serial_number', header: 'SN', required: true, type: 'text', asText: true, aliases: ['序列号', '设备SN', 'SN码'], note: SN_NOTE, example: 'SN202300001' },
       { key: 'model_code', header: '型号编码', required: true, type: 'ref', asText: true, aliases: ['物料编码'], note: '物料须按序列号管理', example: 'GZ-2000' },
@@ -181,13 +182,21 @@ export const OPENING_IMPORT_KINDS: ImportKindDef[] = [
       { key: 'commissioned_at', header: '启用日期', required: true, type: 'date', aliases: ['投用日期'], note: '巡查计划从启用后的下一周期开始', example: '2023-05-20' },
       { key: 'warranty_end_date', header: '保修截止', type: 'date', aliases: ['质保截止'], note: '不填时按所属销售合同的质保期推算', example: '2026-05-19' },
       { key: 'operation_status', header: '运行状态', type: 'enum', options: INSTALLED_STATUS_OPTIONS, note: '在用（默认）/ 试运行 / 停用', example: '在用' },
-      { key: 'sales_contract_no', header: '所属销售合同号', type: 'ref', asText: true, aliases: ['销售合同号'], note: '可不填；填写时须存在且医院一致', example: 'XS-2024-001' },
+      { key: 'sales_contract_no', header: '所属销售合同号', type: 'ref', asText: true, aliases: ['销售合同号'], note: '可不填；填写时须为已审核的销售合同、医院一致、有该物料的明细且未出库数量够（本文件各行合计）；导入后计入合同已出库', example: 'XS-2024-001' },
       { key: 'remarks', header: '备注', type: 'text', note: '记入设备操作日志', example: '' },
     ],
   },
 ];
 
 export const importKindDef = (kind: string): ImportKindDef | undefined => OPENING_IMPORT_KINDS.find((k) => k.kind === kind);
+
+/**
+ * 库位管理关闭（系统设置 bin_management 不为 '1'，默认关闭）时：模板、预览不出现“库位”列，文件里的库位列按不认识的列忽略，只按仓库放。
+ */
+export function importDefForBins(def: ImportKindDef, binsEnabled: boolean): ImportKindDef {
+  if (binsEnabled || !def.columns.some((c) => c.key === 'bin')) return def;
+  return { ...def, columns: def.columns.filter((c) => c.key !== 'bin'), depends: def.depends.replace('仓库与库位', '仓库') };
+}
 
 /** 模板与列表显示的表头：必填列带 * */
 export const columnTitle = (c: ImportColumn) => (c.required ? `${c.header}*` : c.header);
@@ -582,6 +591,26 @@ export interface ImportBatch {
   operator: string | null;
   operator_id: number | null;
   created_at: string;
+  /** 撤销本批导入（撤销后不能再撤销） */
+  undone_at: string | null;
+  undone_by: string | null;
+  undo_reason: string | null;
+  /** 撤销生成的冲红单据 */
+  undo_doc_nos: string[];
+}
+
+/** 撤销本批导入前的检查：blockers 为空才能撤销；effects 为撤销会做什么；notes 为不会还原的内容 */
+export interface ImportUndoCheck {
+  batch_id: number;
+  kind: ImportKind;
+  can_undo: boolean;
+  blockers: string[];
+  effects: string[];
+  notes: string[];
+}
+
+export interface ImportUndoResult extends ImportUndoCheck {
+  doc_nos: string[];
 }
 
 export interface ImportKindView extends ImportKindDef {

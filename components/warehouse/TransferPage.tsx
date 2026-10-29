@@ -4,6 +4,7 @@ import { ArrowLeftRight, ListChecks, MoveRight, Plus, Search, Trash2 } from 'luc
 import { api } from '../../services/api';
 import { useFocusTarget } from '../../store/navFocus';
 import { useCan, useStore } from '../../store/useStore';
+import { useBinManagement } from '../../hooks/useBinManagement';
 import { Modal } from '../Modal';
 import { UserPicker } from '../UserPicker';
 import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from '../SerialInput';
@@ -19,6 +20,7 @@ import {
 // 调拨（S5 需求 6）：源仓库 → 在途 → 目标仓库；目标负责人签收（可部分签收、拒收），
 // 不在时可转交签收，超过 7 天库管负责人可代签；签收后发现问题走反向调拨。
 // 简化（WP4）：发出人本身是目标仓库负责人时发出即签收；同一仓库内换库位用“移库”，一步完成。
+// 未启用库位管理（默认）时不显示库位，也没有“移库”。
 // --------------------------------------------
 
 type Filter = 'ALL' | 'MINE' | TransferStatus;
@@ -44,6 +46,7 @@ export const TransferPage: React.FC = () => {
   const [openId, setOpenId] = useState<number | null>(null);
   useFocusTarget('transfers', (t) => { if (t.id) setOpenId(t.id); });
   const canTransfer = useCan('stock.transfer');
+  const binsOn = useBinManagement();
   const version = useStore((s) => s.refreshVersions.warehouse);
 
   useEffect(() => {
@@ -76,10 +79,10 @@ export const TransferPage: React.FC = () => {
       <PageHeader
         kicker="stock transfer"
         title="调拨"
-        subtitle="发出后库存转入“在途”，目标仓库负责人签收后入库；可部分签收或拒收（拒收退回源仓库）。发出人本身是目标仓库负责人时发出即签收。同一仓库内换库位用“移库”，一步完成。手机端可扫码签收。"
+        subtitle={`发出后库存转入“在途”，目标仓库负责人签收后入库；可部分签收或拒收（拒收退回源仓库）。发出人本身是目标仓库负责人时发出即签收。${binsOn ? '同一仓库内换库位用“移库”，一步完成。' : ''}手机端可扫码签收。`}
         actions={canTransfer && (
           <>
-            <button type="button" className="ew-btn-outline" onClick={() => setMoving(true)}><MoveRight size={16} />移库</button>
+            {binsOn && <button type="button" className="ew-btn-outline" onClick={() => setMoving(true)}><MoveRight size={16} />移库</button>}
             <button type="button" className="ew-btn-primary" onClick={() => setCreating(true)}><Plus size={16} />新建调拨</button>
           </>
         )}
@@ -141,7 +144,7 @@ export const TransferPage: React.FC = () => {
       </div>
 
       {creating && <TransferCreateModal onClose={() => setCreating(false)} onCreated={(t) => { setCreating(false); setOpenId(t.id); }} />}
-      {moving && <BinMoveModal onClose={() => setMoving(false)} />}
+      {moving && binsOn && <BinMoveModal onClose={() => setMoving(false)} />}
       {openId != null && <TransferDetailModal id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />}
     </div>
   );
@@ -160,6 +163,7 @@ interface QtyRow {
 
 const TransferCreateModal: React.FC<{ onClose: () => void; onCreated: (t: TransferOrder) => void }> = ({ onClose, onCreated }) => {
   const { warehouses } = useWarehouses(false);
+  const binsOn = useBinManagement();
   const products = useProducts();
   const [fromId, setFromId] = useState<number | null>(null);
   const [toId, setToId] = useState<number | null>(null);
@@ -186,7 +190,7 @@ const TransferCreateModal: React.FC<{ onClose: () => void; onCreated: (t: Transf
     if (block) return toast.error(block);
     const lines: TransferCreateInput['lines'] = [
       ...serials.map((sn) => ({ serial_number: sn })),
-      ...qtyLines.map((r) => ({ product_id: r.product_id!, quantity: Number(r.quantity), from_bin_id: r.from_bin_id })),
+      ...qtyLines.map((r) => ({ product_id: r.product_id!, quantity: Number(r.quantity), from_bin_id: binsOn ? r.from_bin_id : null })),
     ];
     if (lines.length === 0) return toast.error('请添加调拨物料');
     setBusy(true);
@@ -270,13 +274,13 @@ const TransferCreateModal: React.FC<{ onClose: () => void; onCreated: (t: Transf
           ) : (
             <table className="ew-table w-full text-sm">
               <thead>
-                <tr><th className="text-left">物料</th><th className="text-left">源库位</th><th className="text-right">数量</th><th /></tr>
+                <tr><th className="text-left">物料</th>{binsOn && <th className="text-left">源库位</th>}<th className="text-right">数量</th><th /></tr>
               </thead>
               <tbody>
                 {qtyRows.map((r) => (
                   <tr key={r.key}>
                     <td><ProductSelect products={products} trackMode="QUANTITY" value={r.product_id} onChange={(id) => updateRow(r.key, { product_id: id })} /></td>
-                    <td><BinSelect warehouseId={fromId} value={r.from_bin_id} onChange={(id) => updateRow(r.key, { from_bin_id: id })} /></td>
+                    {binsOn && <td><BinSelect warehouseId={fromId} value={r.from_bin_id} onChange={(id) => updateRow(r.key, { from_bin_id: id })} /></td>}
                     <td className="text-right"><input type="number" min={0} step="any" className="ew-input w-28 text-right" value={r.quantity} onChange={(e) => updateRow(r.key, { quantity: e.target.value })} /></td>
                     <td className="text-right">
                       <button type="button" className="ew-btn-icon-sm" onClick={() => setQtyRows((prev) => prev.filter((x) => x.key !== r.key))} aria-label="删除"><Trash2 size={14} /></button>
@@ -441,6 +445,7 @@ const TransferDetailModal: React.FC<{ id: number; onClose: () => void; onOpen: (
   const [reassignReason, setReassignReason] = useState('');
   const [prompt, ask] = usePrompt();
   const canTransfer = useCan('stock.transfer');
+  const binsOn = useBinManagement();
   const version = useStore((s) => s.refreshVersions.warehouse);
 
   useEffect(() => {
@@ -507,7 +512,7 @@ const TransferDetailModal: React.FC<{ id: number; onClose: () => void; onOpen: (
         if (received + rejected > remaining) return toast.error(`${label}：签收与拒收合计不能超过 ${remaining}`);
         if ((rejected > 0 || received + rejected < remaining) && !f.reason.trim()) return toast.error(`${label}：有拒收或少收，请填写差异原因`);
       }
-      lines.push({ id: l.id, received, rejected, reason: f.reason.trim() || undefined, to_bin_id: toBin });
+      lines.push({ id: l.id, received, rejected, reason: f.reason.trim() || undefined, to_bin_id: binsOn ? toBin : null });
     }
     if (lines.length === 0) return toast.error('请填写签收或拒收数量');
     if (proxyOnly && !proxyReason.trim()) return toast.error('代签请填写原因');
@@ -568,7 +573,7 @@ const TransferDetailModal: React.FC<{ id: number; onClose: () => void; onOpen: (
               <tr>
                 <th className="text-left">物料</th>
                 <th className="text-left">序列号</th>
-                <th className="text-left">源库位</th>
+                {binsOn && <th className="text-left">源库位</th>}
                 <th className="text-right">发出</th>
                 <th className="text-right">已签收</th>
                 <th className="text-right">已拒收</th>
@@ -580,7 +585,7 @@ const TransferDetailModal: React.FC<{ id: number; onClose: () => void; onOpen: (
                 <tr key={l.id}>
                   <td>{l.model_name}</td>
                   <td className="font-mono">{l.serial_number || '—'}</td>
-                  <td>{l.from_bin_code || '—'}</td>
+                  {binsOn && <td>{l.from_bin_code || '—'}</td>}
                   <td className="text-right font-mono">{fmtQty(l.quantity)}</td>
                   <td className="text-right font-mono">{fmtQty(l.received_quantity)}</td>
                   <td className="text-right font-mono" style={{ color: Number(l.rejected_quantity) > 0 ? 'var(--ew-error)' : undefined }}>{fmtQty(l.rejected_quantity)}</td>
@@ -595,8 +600,12 @@ const TransferDetailModal: React.FC<{ id: number; onClose: () => void; onOpen: (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-sm" style={{ color: 'var(--ew-text-primary)' }}>签收</span>
                 <div className="flex items-center gap-2 text-sm">
-                  <span style={{ color: 'var(--ew-text-muted)' }}>签收到库位</span>
-                  <BinSelect warehouseId={t.to_warehouse_id} value={toBin} onChange={setToBin} className="ew-input w-44" />
+                  {binsOn && (
+                    <>
+                      <span style={{ color: 'var(--ew-text-muted)' }}>签收到库位</span>
+                      <BinSelect warehouseId={t.to_warehouse_id} value={toBin} onChange={setToBin} className="ew-input w-44" />
+                    </>
+                  )}
                   <button type="button" className="ew-btn-outline ew-btn-sm" onClick={fillAll}>全部签收</button>
                 </div>
               </div>

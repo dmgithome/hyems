@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { ClipboardPaste, Download, FileUp, History, RefreshCw, Upload } from 'lucide-react';
+import { ClipboardPaste, Download, FileUp, History, RefreshCw, Undo2, Upload } from 'lucide-react';
 import { api } from '../../services/api';
 import {
   columnTitle,
@@ -15,13 +15,16 @@ import {
   type ImportKindView,
   type ImportPreviewResult,
   type ImportRowResult,
+  type ImportUndoCheck,
   type SourceRow,
 } from '../../shared/domain/openingImport';
-import { FilterChips, PageHeader, Pill, errMsg, fmtTime } from '../warehouse/common';
+import { Modal } from '../Modal';
+import { FilterChips, PageHeader, Pill, PromptModal, errMsg, fmtTime, usePrompt } from '../warehouse/common';
 
 // --------------------------------------------
 // 期初数据导入（WP3）：按推荐顺序逐类导入；每类：下载模板 → 上传 .xlsx / .csv 或粘贴从 Excel 复制的单元格
 // → 预览逐行标错（红色错误、黄色提示）→ 没有错误才能导入（整批成功或整批不写）→ 导入记录
+// 导入记录可“撤销本批导入”：先检查（列出会做什么、为什么不能撤销），填原因后撤销（留痕：冲红、冲销、作废）
 // --------------------------------------------
 
 type RowFilter = 'all' | 'error' | 'warning';
@@ -56,6 +59,9 @@ export const OpeningImportPage: React.FC = () => {
   const [paste, setPaste] = useState('');
   const [filter, setFilter] = useState<RowFilter>('all');
   const [batches, setBatches] = useState<ImportBatch[]>([]);
+  const [prompt, ask] = usePrompt();
+  const [blocked, setBlocked] = useState<{ batch: ImportBatch; check: ImportUndoCheck } | null>(null);
+  const [checking, setChecking] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const def = useMemo(() => kinds.find((k) => k.kind === kind) ?? (OPENING_IMPORT_KINDS.find((k) => k.kind === kind) as ImportKindView), [kinds, kind]);
@@ -135,7 +141,7 @@ export const OpeningImportPage: React.FC = () => {
   const commit = async () => {
     if (!loaded || !preview) return;
     const s = preview.summary;
-    const text = `导入 ${s.total} 行「${def.label}」：新增 ${s.create}、更新 ${s.update}、跳过 ${s.skip}${s.warning_rows ? `（${s.warning_rows} 行有提示）` : ''}。整批写入，导入后不能撤销（错了用冲红、冲销或修改更正）。继续吗？`;
+    const text = `导入 ${s.total} 行「${def.label}」：新增 ${s.create}、更新 ${s.update}、跳过 ${s.skip}${s.warning_rows ? `（${s.warning_rows} 行有提示）` : ''}。整批写入；导入后还没有后续业务时，可在导入记录中撤销本批。继续吗？`;
     if (!window.confirm(text)) return;
     setCommitting(true);
     try {
@@ -153,6 +159,50 @@ export const OpeningImportPage: React.FC = () => {
       void runPreview(loaded);
     } finally {
       setCommitting(false);
+    }
+  };
+
+  /** 撤销本批导入：先检查，能撤销时填原因确认，不能时列出原因 */
+  const startUndo = async (b: ImportBatch) => {
+    setChecking(b.id);
+    try {
+      const check = await api.checkImportUndo(b.id);
+      if (!check.can_undo) {
+        setBlocked({ batch: b, check });
+        return;
+      }
+      ask({
+        title: `撤销本批导入 · 批次 #${b.id}（${b.kind_label}）`,
+        label: '撤销原因',
+        placeholder: '如：仓库填错，改正后重新导入',
+        confirmText: '撤销本批',
+        danger: true,
+        hint: (
+          <div className="space-y-1">
+            <div className="font-medium">撤销将：</div>
+            <ul className="list-disc space-y-0.5 pl-5">
+              {check.effects.map((x, i) => <li key={`e${i}`}>{x}</li>)}
+            </ul>
+            {check.notes.length > 0 && (
+              <ul className="list-disc space-y-0.5 pl-5" style={{ color: 'var(--ew-text-secondary)' }}>
+                {check.notes.map((x, i) => <li key={`n${i}`}>{x}</li>)}
+              </ul>
+            )}
+            <div style={{ color: 'var(--ew-text-secondary)' }}>原记录保留，撤销生成冲红 / 冲销记录留痕；撤销后不能恢复，需要时重新导入。</div>
+          </div>
+        ),
+        onSubmit: async (reason) => {
+          const r = await api.undoImport(b.id, reason);
+          toast.success(`已撤销批次 #${b.id}${r.doc_nos.length ? `，冲红单据 ${r.doc_nos.join('、')}` : ''}`);
+          setResult(null);
+          loadKinds();
+          loadBatches();
+        },
+      });
+    } catch (e) {
+      toast.error(errMsg(e, '检查失败'));
+    } finally {
+      setChecking(null);
     }
   };
 
@@ -360,23 +410,38 @@ export const OpeningImportPage: React.FC = () => {
                     <th className="text-right">新增 / 更新 / 跳过</th>
                     <th>库存单据</th>
                     <th>操作人</th>
+                    <th>撤销</th>
                   </tr>
                 </thead>
                 <tbody>
                   {batches.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="ew-table-empty">还没有导入记录</td>
+                      <td colSpan={8} className="ew-table-empty">还没有导入记录</td>
                     </tr>
                   ) : (
                     batches.map((b) => (
-                      <tr key={b.id}>
+                      <tr key={b.id} style={b.undone_at ? { color: 'var(--ew-text-muted)' } : undefined}>
                         <td className="whitespace-nowrap text-xs">{fmtTime(b.created_at)}</td>
                         <td className="whitespace-nowrap">{b.kind_label}</td>
                         <td className="max-w-[14rem] truncate" title={b.file_name ?? ''}>{b.file_name || '粘贴'}</td>
                         <td className="text-right font-mono">{b.row_count}</td>
                         <td className="text-right font-mono">{b.created_count} / {b.updated_count} / {b.skipped_count}</td>
-                        <td className="font-mono text-xs">{b.doc_nos.join('、') || '—'}</td>
+                        <td className="font-mono text-xs">
+                          {b.doc_nos.join('、') || '—'}
+                          {b.undo_doc_nos?.length > 0 && <div title="撤销生成的冲红单据">冲红：{b.undo_doc_nos.join('、')}</div>}
+                        </td>
                         <td className="whitespace-nowrap">{b.operator || '—'}</td>
+                        <td className="whitespace-nowrap">
+                          {b.undone_at ? (
+                            <span title={`${b.undone_by || ''} 于 ${fmtTime(b.undone_at)} 撤销：${b.undo_reason || ''}`}>
+                              <Pill tone="neutral">已撤销</Pill>
+                            </span>
+                          ) : (
+                            <button type="button" className="ew-btn-subtle text-xs" onClick={() => void startUndo(b)} disabled={checking !== null}>
+                              <Undo2 size={14} />{checking === b.id ? '检查中…' : '撤销'}
+                            </button>
+                          )}
+                        </td>
                       </tr>
                     ))
                   )}
@@ -386,6 +451,23 @@ export const OpeningImportPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <PromptModal state={prompt} onClose={() => ask(null)} />
+      {blocked && (
+        <Modal
+          isOpen
+          onClose={() => setBlocked(null)}
+          title={`不能撤销 · 批次 #${blocked.batch.id}（${blocked.batch.kind_label}）`}
+          footer={<button type="button" className="ew-btn-outline" onClick={() => setBlocked(null)}>知道了</button>}
+        >
+          <div className="space-y-2 text-sm">
+            <div style={{ color: 'var(--ew-text-secondary)' }}>导入之后已有依赖这批数据的业务，先处理下面这些（如撤销后面导入的批次、冲红后续单据、释放预留），再撤销：</div>
+            <ul className="max-h-[50vh] list-disc space-y-0.5 overflow-y-auto pl-5" style={{ color: 'var(--destructive)' }}>
+              {blocked.check.blockers.map((x, i) => <li key={i}>{x}</li>)}
+            </ul>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 };

@@ -239,10 +239,10 @@ const toInput = (it: CheckItem): CheckItemInput => ({
 // 计划规则 + 年度运维计划
 // --------------------------------------------
 
-/** 巡查养护是否需要院方确认（WP2）：需要时同一医院一批记录一次签名或一条短信；不需要时提交即完成。维修、验收的院方确认不受影响 */
+/** 巡查养护是否需要院方确认（WP2）：默认不需要（驻场自己做，提交即完成）；需要时同一医院一批记录一次签名或一条短信。维修、验收的院方确认不受影响 */
 const InspectionConfirmModeCard: React.FC<{ canManage: boolean }> = ({ canManage }) => {
   const [setting, setSetting] = useState<InspectionConfirmModeSetting | null>(null);
-  const [value, setValue] = useState<'BATCH' | 'NONE'>('BATCH');
+  const [value, setValue] = useState<'BATCH' | 'NONE'>('NONE');
   const [busy, setBusy] = useState(false);
   const version = useSiteVersion();
   useEffect(() => {
@@ -279,7 +279,7 @@ const InspectionConfirmModeCard: React.FC<{ canManage: boolean }> = ({ canManage
         ))}
       </div>
       <div className="ew-hint">
-        不需要院方确认时，记录提交即为“院方已确认”并注明“按设置无需院方确认”，考核看板第 36 项、月报“记录完整率”按已确认计。
+        巡查养护由我方驻场 / 工程师完成，默认不需要院方确认：记录提交即完成（记为“院方已确认”并注明“按设置无需院方确认”），考核看板第 36 项、月报“记录完整率”按已确认计。
         只影响之后提交的记录；已在等待确认的记录照常确认。维修工单、安装验收的院方确认不受影响。
         {setting.updated_at ? ` 最近修改：${setting.updated_by_name ?? ''} ${fmtTime(setting.updated_at)}` : ''}
       </div>
@@ -374,7 +374,7 @@ const PlanRulesPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
         <div className="ew-hint">
           生成日：M1＝每月 1 日；QEND_M1＝季末月（3、6、9、12 月）1 日；10-01＝每年 10 月 1 日。
           截止日：M25＝当月 25 日；MEND＝当月最后一个工作日；QEND_LAST_WORKDAY＝季末月最后一个工作日；12-15＝当年 12 月 15 日（遇非工作日提前）。
-          某类别没有专门规则时用“全部类别”的规则；不要的规则请停用。计划只为试运行、在用的设备生成，执行人为运维档案的默认工程师。
+          某类别没有专门规则时用“全部类别”的规则；不要的规则请停用。计划只为试运行、在用的设备生成，执行人优先为运维档案的驻场人员（第一位），没有驻场时为默认工程师；本院驻场都可以执行。
         </div>
         <div className="overflow-x-auto">
           <table className="ew-table w-full text-sm">

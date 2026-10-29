@@ -72,10 +72,10 @@ export function DevicePage({ sn, k }: { sn: string; k: string | null }) {
         <div className="m-actions" style={{ marginTop: 8 }}>
           {has('LOAN') && <button className="m-btn sm" onClick={() => go(`#/loan?sn=${encodeURIComponent(card.serial_number)}`)}>借出</button>}
           {has('LOAN_RETURN') && <button className="m-btn sm" onClick={() => void returnLoan()}>归还入库</button>}
-          {has('RETURN_RECEIVE') && <button className="m-btn sm" onClick={() => go(`#/return-receive/${card.pending_return.id}?sn=${encodeURIComponent(card.serial_number)}`)}>退货收货</button>}
+          {has('RETURN_RECEIVE') && <button className="m-btn sm" onClick={() => go(`#/return-receive/${card.pending_return.id}?sn=${encodeURIComponent(card.serial_number)}`)}>{card.pending_return.status === 'RECEIVED' ? '退货检验' : '退货收货'}</button>}
         </div>
         {card.active_loan && <div className="m-banner" style={{ marginTop: 8 }}>借出中：{card.active_loan.loan_no} {card.active_loan.borrower_name}，{card.active_loan.due_date} 到期</div>}
-        {card.pending_return && <div className="m-banner" style={{ marginTop: 8 }}>待处理退货：{card.pending_return.rma_no}（{card.pending_return.type === 'REFUND' ? '退款' : '换货'}）{card.pending_return.reason}</div>}
+        {card.pending_return && <div className="m-banner" style={{ marginTop: 8 }}>{card.pending_return.status === 'RECEIVED' ? '退货已收货待检' : '待收货退货'}：{card.pending_return.rma_no}（{card.pending_return.type === 'REFUND' ? '退款' : '换货'}）{card.pending_return.reason}</div>}
       </Card>
 
       {card.open_repairs.length > 0 && (

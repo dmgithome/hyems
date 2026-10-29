@@ -3,6 +3,8 @@ import { toast } from 'sonner';
 import { ArrowDown, ArrowUp, Plus, Save, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan } from '../../store/useStore';
+import { setBinManagementCache } from '../../hooks/useBinManagement';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { UserPicker } from '../UserPicker';
 import { TIME_UNIT_LABELS } from '../../shared/domain/contractFlow';
 import { ARRIVAL_CHECK_ITEMS } from '../../shared/domain/inventory';
@@ -11,7 +13,7 @@ import type { UserSummary } from '../../types';
 import { PageHeader, UserMultiPicker, errMsg } from './common';
 
 // --------------------------------------------
-// 仓储设置（S5）：到货需验收开关；报废、让步接收、盘点差异的确认环节
+// 仓储设置（S5）：库位管理开关（默认不启用）、到货需验收开关；报废、让步接收、盘点差异的确认环节
 // 每个环节只配：叫什么、谁确认、多久、超时怎么办；另可设“金额达到多少才需要本环节”
 // 可以一个环节都不启用（小公司常用）：单据提交后直接生效，确认记录写“未配置确认环节，直接生效”
 // --------------------------------------------
@@ -83,6 +85,66 @@ const ArrivalInspectionCard: React.FC = () => {
   );
 };
 
+/** 库位管理：默认不启用（库存只分仓库）；关闭时库位上还有库存的先确认 */
+const BinManagementCard: React.FC = () => {
+  const canManage = useCan('warehouse.manage');
+  const [setting, setSetting] = useState<{ enabled: boolean; stock_in_bins: number; warning: string | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmOff, setConfirmOff] = useState(false);
+  useEffect(() => {
+    api.getBinManagement().then((r) => {
+      setSetting(r);
+      setBinManagementCache(r.enabled);
+    }).catch(() => setSetting(null));
+  }, []);
+  const save = async (value: boolean) => {
+    setBusy(true);
+    try {
+      const r = await api.setBinManagement(value);
+      setSetting(r);
+      setBinManagementCache(r.enabled);
+      toast.success(value ? '已开启库位管理：入库、出库、调拨、盘点可以选库位，可在「仓库与库位」中建库位、打印库位码' : '已关闭库位管理：库存只按仓库管理');
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setBusy(false);
+      setConfirmOff(false);
+    }
+  };
+  const toggle = (value: boolean) => {
+    if (!value && setting && setting.stock_in_bins > 0) return setConfirmOff(true);
+    void save(value);
+  };
+  return (
+    <div className="ew-card space-y-2">
+      <h3 className="ew-section-title">库位管理</h3>
+      {setting === null ? (
+        <div className="text-sm" style={{ color: 'var(--ew-text-muted)' }}>加载中…</div>
+      ) : (
+        <label className="flex items-start gap-3 text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
+          <input type="checkbox" className="mt-1" checked={setting.enabled} disabled={!canManage || busy} onChange={(e) => toggle(e.target.checked)} />
+          <span>
+            <span className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>按库位管理库存</span>
+            ：默认不启用，库存只记到仓库（只需要知道设备在哪个仓库）。开启后可在「仓库与库位」中建库位、打印库位码，入库、出库、调拨、领用、报废、盘点可以选库位，同一仓库内可以“移库”。
+            关闭后已有库存照常可用（数量物料按仓库合计），记在库位上的库存按所在仓库管理，库位不再显示、不参与出入库和盘点；以后再开启，原来的库位还在。
+            {setting.enabled && setting.stock_in_bins > 0 && <span className="ml-1">当前有 {setting.stock_in_bins} 件库存记在库位上。</span>}
+            {!canManage && <span className="ml-1" style={{ color: 'var(--ew-text-muted)' }}>（需仓库管理权限才能修改）</span>}
+          </span>
+        </label>
+      )}
+      <ConfirmDialog
+        isOpen={confirmOff}
+        onClose={() => setConfirmOff(false)}
+        onConfirm={() => save(false)}
+        title="关闭库位管理"
+        message={setting?.warning ?? `还有 ${setting?.stock_in_bins ?? 0} 件库存记在库位上；关闭后按所在仓库管理，库位不再显示。`}
+        confirmText="关闭"
+        isDestructive
+      />
+    </div>
+  );
+};
+
 export const WarehouseSettingsPage: React.FC = () => {
   const canEdit = useCan('flow.config.manage');
   const [bizType, setBizType] = useState<ConfirmBizType>('SCRAP');
@@ -146,9 +208,10 @@ export const WarehouseSettingsPage: React.FC = () => {
       <PageHeader
         kicker="warehouse settings"
         title="仓储设置"
-        subtitle="到货验收开关与确认环节。确认环节和合同流程一样简单：每个环节只配谁确认、多久、超时怎么办。"
+        subtitle="库位管理与到货验收开关、确认环节。确认环节和合同流程一样简单：每个环节只配谁确认、多久、超时怎么办。"
       />
 
+      <BinManagementCard />
       <ArrivalInspectionCard />
 
       <div className="ew-card space-y-4">

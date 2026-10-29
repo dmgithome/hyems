@@ -4,6 +4,7 @@ import { ListChecks, PackageMinus, Plus, Search, Trash2, Undo2 } from 'lucide-re
 import { api } from '../../services/api';
 import { useFocusTarget } from '../../store/navFocus';
 import { useCan, useStore } from '../../store/useStore';
+import { useBinManagement } from '../../hooks/useBinManagement';
 import { Modal } from '../Modal';
 import { StockReversalModal } from '../finance/StockReversalModal';
 import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from '../SerialInput';
@@ -157,6 +158,8 @@ const newLine = (mode: LineRow['mode'], serial = ''): LineRow => ({ key: Date.no
 /** 维修工单 → 领用；也可从其他页面传入工单（preset） */
 export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: MaterialIssue) => void; presetTicketId?: number | null }> = ({ onClose, onCreated, presetTicketId }) => {
   const { warehouses } = useWarehouses(false);
+  // 未启用库位管理（默认）：数量物料只填数量
+  const binsOn = useBinManagement();
   const products = useProducts();
   const [purpose, setPurpose] = useState<'REPAIR' | 'OTHER'>('REPAIR');
   const [tickets, setTickets] = useState<RepairTicket[]>([]);
@@ -201,7 +204,7 @@ export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: Ma
       const old = purpose === 'REPAIR' ? { old_part_sn: l.old_part_sn.trim() || undefined, old_part_disposal: l.old_part_disposal } : {};
       payload.push(l.mode === 'SERIAL'
         ? { serial_number: l.serial_number.trim(), ...old }
-        : { product_id: l.product_id!, quantity: Number(l.quantity), bin_id: l.bin_id, ...old });
+        : { product_id: l.product_id!, quantity: Number(l.quantity), bin_id: binsOn ? l.bin_id : null, ...old });
     }
     setBusy(true);
     try {
@@ -275,7 +278,7 @@ export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: Ma
             <thead>
               <tr>
                 <th className="text-left">物料 / 序列号</th>
-                <th className="text-left">库位 / 数量</th>
+                <th className="text-left">{binsOn ? '库位 / 数量' : '数量'}</th>
                 {purpose === 'REPAIR' && <th className="text-left">换下旧件序列号</th>}
                 {purpose === 'REPAIR' && <th className="text-left">旧件去向</th>}
                 <th />
@@ -303,7 +306,7 @@ export const IssueCreateModal: React.FC<{ onClose: () => void; onCreated: (i: Ma
                       <td><ProductSelect products={products as ProductModel[]} trackMode="QUANTITY" value={l.product_id} onChange={(id) => update(l.key, { product_id: id })} /></td>
                       <td>
                         <div className="flex gap-2">
-                          <BinSelect warehouseId={warehouseId} value={l.bin_id} onChange={(id) => update(l.key, { bin_id: id })} className="ew-input w-32" />
+                          {binsOn && <BinSelect warehouseId={warehouseId} value={l.bin_id} onChange={(id) => update(l.key, { bin_id: id })} className="ew-input w-32" />}
                           <input type="number" min={0} step="any" className="ew-input w-24 text-right" value={l.quantity} onChange={(e) => update(l.key, { quantity: e.target.value })} placeholder="数量" />
                         </div>
                       </td>

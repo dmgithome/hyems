@@ -217,7 +217,8 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
     const daysLeft = warrantyEnd ? Math.round((Date.parse(`${String(warrantyEnd).slice(0, 10)}T00:00:00Z`) - Date.parse(`${today()}T00:00:00Z`)) / 86_400_000) : null;
     const repairs = db.prepare('SELECT * FROM repair_tickets WHERE device_sn = ? ORDER BY id DESC').all(device.serial_number) as any[];
     const activeLoan = (db.prepare(`SELECT * FROM loan_orders WHERE status = 'ACTIVE' AND device_sn_list LIKE ? ORDER BY id DESC LIMIT 1`).get(`%"${device.serial_number}"%`) as any) ?? null;
-    const pendingReturn = (db.prepare(`SELECT * FROM return_orders WHERE device_sn = ? AND status != 'COMPLETED' ORDER BY id DESC LIMIT 1`).get(device.serial_number) as any) ?? null;
+    // 未结束的退货单（待收货、已收货待检）：手机端先收货，再按检验结果处理
+    const pendingReturn = (db.prepare(`SELECT * FROM return_orders WHERE device_sn = ? AND status IN ('PENDING', 'RECEIVED') ORDER BY id DESC LIMIT 1`).get(device.serial_number) as any) ?? null;
     const open = repairs.filter((r) => r.status_id !== 'COMPLETED');
     const actions: string[] = [];
     if (can('repair.edit') && device.status_id !== 'REVERSED') actions.push('REPAIR');
@@ -248,7 +249,7 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
       open_repairs: open.map((r) => ({ id: r.id, ticket_no: r.ticket_no, status_id: r.status_id, status_name: r.status_name, issue: r.issue_description, created_at: r.reported_at ?? r.created_at, technician: r.technician })),
       recent_repairs: repairs.filter((r) => r.status_id === 'COMPLETED').slice(0, 5).map((r) => ({ id: r.id, ticket_no: r.ticket_no, issue: r.issue_description, result: r.result_notes, completed_at: r.completed_at ?? null })),
       active_loan: activeLoan ? { id: activeLoan.id, loan_no: activeLoan.loan_no, borrower_name: activeLoan.borrower_name, due_date: activeLoan.due_date } : null,
-      pending_return: pendingReturn ? { id: pendingReturn.id, rma_no: pendingReturn.rma_no, type: pendingReturn.type, status: pendingReturn.status, reason: pendingReturn.reason } : null,
+      pending_return: pendingReturn ? { id: pendingReturn.id, rma_no: pendingReturn.rma_no, type: pendingReturn.type, status: pendingReturn.status, reason: pendingReturn.reason, receive_doc_no: pendingReturn.receive_doc_no ?? null, sales_contract_id: pendingReturn.sales_contract_id ?? null } : null,
       timeline: deps.deviceHistory(device.serial_number),
       attachments: listAttachments(db, 'DEVICE', device.id),
       actions,
@@ -274,7 +275,7 @@ export function registerMobileRoutes(app: Express, db: Database.Database, deps: 
   app.post('/api/repairs/:id/accept', (req, res) => handle(res, () => deps.repairs.accept(Number(req.params.id), req.body?.technician)));
   app.post('/api/repairs/:id/progress', (req, res) => handle(res, () => deps.repairs.progress(Number(req.params.id), req.body || {})));
   app.post('/api/repairs/:id/complete', (req, res) => handle(res, () => deps.repairs.complete(Number(req.params.id), req.body || {})));
-  app.post('/api/repairs/:id/reopen', (req, res) => handle(res, () => deps.repairs.reopen(Number(req.params.id), req.body?.reason)));
+  app.post('/api/repairs/:id/reopen', (req, res) => handle(res, () => deps.repairs.reopen(Number(req.params.id), req.body?.reason, { back_to_factory: req.body?.back_to_factory })));
 
   // ---------------- 出入库待办 ----------------
   app.get('/api/mobile/stock-tasks', (req, res) => handle(res, () => {

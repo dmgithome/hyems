@@ -532,6 +532,11 @@ describe('仓储作业（S5）', () => {
   });
 
   it('移库：同一仓库内换库位一步完成（序列号与数量），经库存账可冲红；发出人是目标仓库负责人时调拨发出即签收', async () => {
+    // 库位管理默认不启用：移库不可用；开启后才能移库
+    const off = await U.W.client.call('/stock/bin-moves', { method: 'POST', body: { warehouse_id: hq, to_bin_id: null, serial_numbers: ['X'] } });
+    expect(off.status).toBe(409);
+    expect(off.data.error).toContain('未启用库位管理');
+    await U.W.client.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: true } });
     const wh = await U.W.client.ok<any>(`/warehouses/${hq}/bins`, { method: 'POST', body: { code: 'MV-01' } });
     const mvBin = wh.bins.find((b: any) => b.code === 'MV-01').id;
     const serials = await stockSerials(2);
@@ -578,6 +583,80 @@ describe('仓储作业（S5）', () => {
     // 发出人不是目标仓库负责人：照常在途、等签收
     const t2 = await U.W.client.ok<any>('/transfers', { method: 'POST', body: { from_warehouse_id: hq, to_warehouse_id: site, reason: '补货', lines: [{ serial_number: serials[1] }], send: true } });
     expect(t2).toMatchObject({ status: 'IN_TRANSIT', auto_received: false });
+    await U.W.client.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: false } });
+  });
+
+  it('库位管理默认不启用：入库带库位按不分库位记；库位上的已有库存照常可用（数量按仓库合计）；移库不可用；不显示库位；开启后恢复', async () => {
+    expect(await U.E.client.ok<any>('/system-settings/bin-management')).toMatchObject({ enabled: false });
+    expect((await U.E.client.call('/system-settings/bin-management', { method: 'PUT', body: { enabled: true } })).status).toBe(403);
+    const qty = (await admin.ok<{ id: number }>('/products', { method: 'POST', body: { model_code: `S5-OFF-${randomUUID().slice(0, 4)}`, model_name: '扎带', material_attribute: 'PART', track_mode: 'QUANTITY', unit: '包', bom: [], standard_price: 1 } })).id;
+    const binQty = (bin: number) => Number((rawDb.prepare('SELECT COALESCE(SUM(quantity), 0) AS q FROM stock_balances WHERE product_id = ? AND warehouse_id = ? AND bin_id = ?').get(qty, hq, bin) as any).q);
+    const hqName = (rawDb.prepare('SELECT name FROM warehouses WHERE id = ?').get(hq) as any).name;
+
+    // 启用期间放进库位的库存：2 台设备、6 包
+    expect((await U.W.client.ok<any>('/system-settings/bin-management', { method: 'PUT', body: { enabled: true } })).enabled).toBe(true);
+    const binId = (await U.W.client.ok<any>(`/warehouses/${hq}/bins`, { method: 'POST', body: { code: 'OFF-01' } })).bins.find((b: any) => b.code === 'OFF-01').id;
+    const inBin = [sn(), sn()];
+    await inbound(await purchase(serialProduct, 2), { serial_numbers: inBin, bin_id: binId });
+    await inbound(await purchase(qty, 6, 1), { quantity: 6, bin_id: binId });
+    expect(device(inBin[0]).bin_id).toBe(binId);
+    expect(binQty(binId)).toBe(6);
+
+    // 关闭：库位上还有库存时给提示，照样关闭
+    const off = await U.W.client.ok<any>('/system-settings/bin-management', { method: 'PUT', body: { enabled: false } });
+    expect(off).toMatchObject({ enabled: false });
+    expect(off.stock_in_bins).toBeGreaterThanOrEqual(8);
+    expect(off.warning).toContain('关闭后按所在仓库管理');
+
+    // 关闭后入库带库位（甚至是别的仓库的库位）：按不分库位记
+    const fresh = sn();
+    await inbound(await purchase(serialProduct, 1), { serial_numbers: [fresh], bin_id: binId });
+    expect(device(fresh)).toMatchObject({ warehouse_id: hq, bin_id: 0, location: hqName });
+    await inbound(await purchase(qty, 3, 1), { quantity: 3, bin_id: 999999 });
+    expect(binQty(0)).toBe(3);
+    expect(binQty(binId)).toBe(6);
+
+    // 不显示库位：库存明细、序列号查询、设备列表
+    const serialRow = (await U.W.client.ok<any[]>(`/stock/serials?product_id=${serialProduct}&warehouse_id=${hq}`)).find((r) => r.serial_number === inBin[1]);
+    expect(serialRow).toMatchObject({ bin_id: binId, bin_code: null });
+    const look = await U.W.client.ok<any>('/devices/lookup', { method: 'POST', body: { serial_numbers: [inBin[1]], context: { mode: 'out' } } });
+    expect(look.results[0]).toMatchObject({ bin_code: null, usable: true });
+    const listed = await U.W.client.ok<any>(`/devices?q=${inBin[1]}&bin_id=${binId}`);
+    expect(listed.data.map((d: any) => [d.serial_number, d.bin_code])).toEqual([[inBin[1], null]]);
+
+    // 出库：库位上的设备照常出；数量物料按仓库合计（先出不分库位的 3 包，再出库位上的）
+    const s = await sales(qty, 20, 2);
+    await U.W.client.ok(`/sales-contracts/${s}/outbound`, { method: 'POST', body: { contract_line_id: lines('sales', s)[0].id, quantity: 5, warehouse_id: hq, bin_id: binId } });
+    expect(binQty(0)).toBe(0);
+    expect(binQty(binId)).toBe(4);
+    const over = await U.W.client.call(`/sales-contracts/${s}/outbound`, { method: 'POST', body: { contract_line_id: lines('sales', s)[0].id, quantity: 5, warehouse_id: hq } });
+    expect(over.status).toBe(409);
+    expect(over.data.error).toContain('可用只有 4');
+    const ss = await sales(serialProduct, 1);
+    await U.W.client.ok(`/sales-contracts/${ss}/outbound`, { method: 'POST', body: { contract_line_id: lines('sales', ss)[0].id, serial_numbers: [inBin[0]] } });
+    expect(device(inBin[0]).status_id).toBe('SOLD');
+
+    // 调拨、领用：源库位忽略，按仓库余额扣
+    const t = await U.W.client.ok<any>('/transfers', { method: 'POST', body: { from_warehouse_id: hq, to_warehouse_id: site, reason: '补货', lines: [{ product_id: qty, quantity: 1, from_bin_id: binId }], send: true } });
+    expect(t.lines[0]).toMatchObject({ from_bin_id: 0, from_bin_code: null });
+    expect(binQty(binId)).toBe(3);
+    await U.W.client.ok('/material-issues', { method: 'POST', body: { warehouse_id: hq, purpose: 'OTHER', purpose_text: '现场用', lines: [{ product_id: qty, quantity: 2, bin_id: 999999 }] } });
+    expect(binQty(binId)).toBe(1);
+
+    // 移库不可用
+    const mv = await U.W.client.call('/stock/bin-moves', { method: 'POST', body: { warehouse_id: hq, to_bin_id: binId, serial_numbers: [fresh] } });
+    expect(mv.status).toBe(409);
+    expect(mv.data.error).toContain('未启用库位管理');
+
+    // 开启：恢复按库位管理（库位重新显示，库位上的余额按库位扣）
+    expect((await U.W.client.ok<any>('/system-settings/bin-management')).enabled).toBe(false);
+    await U.W.client.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: true } });
+    expect((await U.W.client.ok<any[]>(`/stock/serials?product_id=${serialProduct}&warehouse_id=${hq}`)).find((r) => r.serial_number === inBin[1]).bin_code).toBe('OFF-01');
+    const s2 = await sales(qty, 1, 2);
+    expect((await U.W.client.call(`/sales-contracts/${s2}/outbound`, { method: 'POST', body: { contract_line_id: lines('sales', s2)[0].id, quantity: 1, warehouse_id: hq } })).data.error).toContain('只剩 0');
+    await U.W.client.ok(`/sales-contracts/${s2}/outbound`, { method: 'POST', body: { contract_line_id: lines('sales', s2)[0].id, quantity: 1, warehouse_id: hq, bin_id: binId } });
+    expect(binQty(binId)).toBe(0);
+    await U.W.client.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: false } });
   });
 
   it('提醒：低于安全库存、待检超时、调拨超期、旧件未交回（每日 8:00，同一天只发一次）', async () => {

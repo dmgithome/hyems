@@ -54,6 +54,8 @@ export interface SerialFacts {
   inbound_at: string | null;
   reserved_for: number | null;
   reserved_contract_no: string | null;
+  /** 进行中的退货单号（待处理 / 已收货待检）；查询没带时视为没有 */
+  open_return_no?: string | null;
   purchase_contract_id: number | null;
   sales_contract_id: number | null;
   sales_contract_no: string | null;
@@ -199,6 +201,7 @@ export function serialVerdict(d: SerialFacts | null | undefined, ctx: SerialLook
     case 'returned': {
       if (!found) return bad('系统中没有这个序列号');
       if (d!.status_id === 'RMA') return bad('已有退货单在处理');
+      if (d!.open_return_no) return bad(`已有退货单 ${d!.open_return_no} 在处理`);
       if (d!.status_id !== 'SOLD') return bad(`当前为“${serialStatusLabel(d!)}”，只有已售出的设备可以退货`);
       const wrong = productMismatch(d!, ctx);
       if (wrong) return bad(wrong);

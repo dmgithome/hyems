@@ -1,5 +1,6 @@
-// 巡查养护（S6 需求 6、7）：我的计划（按医院分组、按截止日排序，逾期标红）→ 扫设备码开始（记录到场时间与定位）→
-// 逐项执行（默认正常，只点异常；数值超范围自动判异常；异常须说明、照片、现场处置；关键项异常选去向）→ 提交 → 院方确认。
+// 巡查养护（S6 需求 6、7）：我的计划（派给我的和我驻场医院的，按医院分组、按截止日排序，逾期标红）→ 扫设备码开始（记录到场时间与定位）→
+// 逐项执行（默认正常，只点异常；数值超范围自动判异常；异常须说明、照片、现场处置；关键项异常选去向）→ 提交即完成
+// （默认不需要院方确认；管理员设为需要院方确认时，提交后按医院一次签名或一条短信确认）。
 // 现场找不到设备：说明 + 照片，生成在用设备核对任务。执行中的内容存本机，断网不丢。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCheck, MapPinOff, PenLine, Printer } from 'lucide-react';
@@ -112,7 +113,9 @@ export function PlansPage() {
       const r = await http<any>('/inspection-records/batch-complete', { method: 'POST', requestId, body: { plan_ids: chosen.map((p) => p.id) } });
       reset();
       setSelected(new Set());
-      setResult(r);
+      // 不需要院方确认且全部完成：留在计划列表，提示一下即可；有跳过的或需要院方确认时显示结果
+      if (r.confirm_mode === 'NONE' && r.skipped.length === 0) toast(`已完成 ${r.completed.length} 项`);
+      else setResult(r);
       await load();
     } catch (e: any) {
       if (shouldRenewRequestId(e)) reset();
@@ -197,7 +200,7 @@ function BatchResultSheet({ result, waiting, onClose }: { result: any; waiting: 
     <Sheet open title="批量完成结果" onClose={onClose}>
       <div className={`m-banner ${result.completed.length ? 'ok' : 'bad'}`}>
         完成 {result.completed.length} 项{result.skipped.length ? `，跳过 ${result.skipped.length} 项` : ''}
-        {result.completed.length ? (result.confirm_mode === 'NONE' ? '；按设置无需院方确认，已直接完成' : '；请院方一次签名确认') : ''}
+        {result.completed.length ? (result.confirm_mode === 'NONE' ? '，已直接完成' : '；请院方一次签名确认') : ''}
       </div>
       {result.confirm_mode !== 'NONE' && [...groups.entries()].map(([hospital, ids]) => (
         <button key={hospital} className="m-btn primary block" onClick={() => go(`#/confirm-batch?ids=${ids.join(',')}`)}>
@@ -512,9 +515,9 @@ export function InspectPage({ id }: { id: number }) {
     try {
       const done = await http<any>(`/inspection-records/${id}/submit`, { method: 'POST', requestId, body: body() });
       removeJson(backupKey);
-      // 按设置无需院方确认：提交即完成
+      // 不需要院方确认（默认）：提交即完成，回到计划列表
       if (done?.status === 'CONFIRMED') {
-        toast(`已提交${ngCount ? `，${ngCount} 项异常已按去向转出` : ''}（按设置无需院方确认）`);
+        toast(`已提交，计划已完成${ngCount ? `；${ngCount} 项异常已按去向转出` : ''}`);
         go('#/plans');
         return;
       }
@@ -684,7 +687,7 @@ function RecordView({ rec }: { rec: any }) {
           <PhotoThumbs ids={rec.photo_ids ?? []} />
         </Card>
       )}
-      {confirmations.length > 0 && (
+      {confirmations.length > 0 && last.mode !== 'NONE' && (
         <Card title="院方确认">
           <div className="m-row between">
             <span>{last.mode === 'SIGNATURE' ? '现场签名' : last.mode === 'NONE' ? '按设置无需院方确认' : '短信确认'}{last.signer_name ? ` · ${last.signer_name}` : ''}{last.batch_size > 1 ? ` · 同批 ${last.batch_size} 条` : ''}</span>

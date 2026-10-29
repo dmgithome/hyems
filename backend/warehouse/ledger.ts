@@ -2,9 +2,21 @@
 // 库存账（S5）：写库存的统一入口 postStockDocument
 // 在调用方的短事务内：写单据与明细、增减数量余额或改设备仓库 / 库位 / 状态、写库存流水、校验不变量。
 // 规则判断在 shared/domain/inventory.ts；这里只负责读写。
+// 库位管理开关（system_settings.bin_management，默认不启用）：不启用时新单据的库位一律按 0，
+// 数量物料按仓库合计扣减（各库位的余额都能用），已有库位数据保留但不显示。
 // --------------------------------------------
 import type Database from 'better-sqlite3';
-import { assertDeviceUsable, DEVICE_STATUS_LABELS, locationText, movementTypeLabel, type TrackMode, type WarehouseType } from '../../shared/domain/inventory';
+import {
+  assertDeviceUsable,
+  BIN_MANAGEMENT_SETTING,
+  binManagementEnabled,
+  DEVICE_STATUS_LABELS,
+  locationText,
+  movementTypeLabel,
+  planWarehouseDeduction,
+  type TrackMode,
+  type WarehouseType,
+} from '../../shared/domain/inventory';
 import { localDate } from '../../shared/domain/workCalendar';
 import { actorId, actorName } from '../auth';
 import { FlowError } from '../flow/common';
@@ -68,6 +80,15 @@ export interface PostedDoc {
   doc_no: string;
 }
 
+/** 是否启用库位管理（不设或读不到时为不启用） */
+export function binManagementOn(db: Database.Database): boolean {
+  try {
+    return binManagementEnabled((db.prepare('SELECT value FROM system_settings WHERE key = ?').get(BIN_MANAGEMENT_SETTING) as any)?.value);
+  } catch {
+    return false;
+  }
+}
+
 export class Ledger {
   constructor(public db: Database.Database, private docNo: (prefix: string) => string) {}
 
@@ -115,13 +136,20 @@ export class Ledger {
     return (this.db.prepare(`SELECT m.user_id FROM warehouse_managers m JOIN users u ON u.id = m.user_id WHERE m.warehouse_id = ? AND u.status = 'ACTIVE' ORDER BY m.user_id`).all(warehouseId) as any[]).map((r) => r.user_id);
   }
 
+  /** 是否启用库位管理（默认不启用） */
+  binsEnabled(): boolean {
+    return binManagementOn(this.db);
+  }
+
+  /** 库位编码；未启用库位管理时不显示库位（返回 null） */
   binCode(binId: number | null | undefined): string | null {
-    if (!binId) return null;
+    if (!binId || !this.binsEnabled()) return null;
     return ((this.db.prepare('SELECT code FROM warehouse_bins WHERE id = ?').get(binId) as any)?.code as string) ?? null;
   }
 
+  /** 入参中的库位：须属于该仓库；未启用库位管理时忽略，一律 0（不分库位） */
   requireBin(warehouseId: number, binId: number | null | undefined): number {
-    if (!binId) return 0;
+    if (!binId || !this.binsEnabled()) return 0;
     const bin = this.db.prepare('SELECT * FROM warehouse_bins WHERE id = ?').get(binId) as any;
     if (!bin || bin.warehouse_id !== warehouseId) throw new FlowError(400, '库位不属于该仓库');
     return bin.id;
@@ -134,7 +162,13 @@ export class Ledger {
     return { ...p, track_mode: (p.track_mode || 'SERIAL') as TrackMode };
   }
 
+  /** 某位置的数量余额；未启用库位管理时为该仓库全部库位合计 */
   balance(productId: number, warehouseId: number, binId = 0): number {
+    if (!this.binsEnabled()) return this.balanceInWarehouse(productId, warehouseId);
+    return this.binBalance(productId, warehouseId, binId);
+  }
+
+  private binBalance(productId: number, warehouseId: number, binId: number): number {
     return Number((this.db.prepare('SELECT quantity FROM stock_balances WHERE product_id = ? AND warehouse_id = ? AND bin_id = ?').get(productId, warehouseId, binId) as any)?.quantity ?? 0);
   }
 
@@ -202,16 +236,24 @@ export class Ledger {
     );
   }
 
-  /** 数量余额增减（不足时抛 409） */
-  private addBalance(productId: number, productName: string, place: Place, delta: number, docNo: string) {
+  /**
+   * 数量余额增减（不足时抛 409）。
+   * byWarehouse（未启用库位管理）：扣减按仓库合计，先扣不分库位的余额，再扣各库位的（planWarehouseDeduction）。
+   */
+  private addBalance(productId: number, productName: string, place: Place, delta: number, docNo: string, byWarehouse = false) {
     const bin = place.bin_id ?? 0;
-    if (delta < 0) {
-      const have = this.balance(productId, place.warehouse_id, bin);
-      if (have + delta < -1e-9) throw new FlowError(409, `${productName}在${this.placeName(place)}只剩 ${have}`);
+    const dec = this.db.prepare('UPDATE stock_balances SET quantity = ROUND(quantity + ?, 6), last_doc_no = ? WHERE product_id = ? AND warehouse_id = ? AND bin_id = ?');
+    if (delta < 0 && byWarehouse) {
+      const rows = this.db.prepare('SELECT bin_id, quantity FROM stock_balances WHERE product_id = ? AND warehouse_id = ?').all(productId, place.warehouse_id) as Array<{ bin_id: number; quantity: number }>;
+      const plan = planWarehouseDeduction(rows, -delta);
+      if (!plan) throw new FlowError(409, `${productName}在${this.placeName({ warehouse_id: place.warehouse_id })}只剩 ${this.balanceInWarehouse(productId, place.warehouse_id)}`);
+      for (const p of plan) dec.run(-p.take, docNo, productId, place.warehouse_id, p.bin_id);
+      return;
     }
     if (delta < 0) {
-      this.db.prepare('UPDATE stock_balances SET quantity = ROUND(quantity + ?, 6), last_doc_no = ? WHERE product_id = ? AND warehouse_id = ? AND bin_id = ?')
-        .run(delta, docNo, productId, place.warehouse_id, bin);
+      const have = this.binBalance(productId, place.warehouse_id, bin);
+      if (have + delta < -1e-9) throw new FlowError(409, `${productName}在${this.placeName(place)}只剩 ${have}`);
+      dec.run(delta, docNo, productId, place.warehouse_id, bin);
       return;
     }
     this.db.prepare(`
@@ -226,9 +268,14 @@ export class Ledger {
    */
   postStockDocument(doc: LedgerDoc): PostedDoc {
     const docNo = this.docNo(doc.prefix);
-    const firstFrom = doc.lines.find((l) => l.from)?.from ?? null;
-    const firstTo = doc.lines.find((l) => l.to)?.to ?? null;
-    const total = doc.lines.reduce((s, l) => s + (l.serial_numbers?.length || Number(l.quantity || 0)), 0);
+    // 未启用库位管理：库位一律 0，同一仓库内不再区分位置
+    const binsOn = this.binsEnabled();
+    const at0 = (p: Place | null | undefined) => (p ? { ...p, bin_id: 0 } : p);
+    const docLines = binsOn ? doc.lines : doc.lines.map((l) => ({ ...l, from: at0(l.from), to: at0(l.to), out_place: at0(l.out_place) }));
+    const samePlace = (a: Place, b: { warehouse_id: number | null; bin_id?: number | null }) => a.warehouse_id === b.warehouse_id && (!binsOn || (a.bin_id ?? 0) === (b.bin_id ?? 0));
+    const firstFrom = docLines.find((l) => l.from)?.from ?? null;
+    const firstTo = docLines.find((l) => l.to)?.to ?? null;
+    const total = docLines.reduce((s, l) => s + (l.serial_numbers?.length || Number(l.quantity || 0)), 0);
     const mainPlace = doc.direction === 'IN' ? firstTo : firstFrom ?? firstTo;
     const docId = Number(this.db.prepare(`
       INSERT INTO stock_documents (doc_no, contract_id, contract_type, company_id, company_name, terminal_customer_id, terminal_customer_name,
@@ -245,7 +292,7 @@ export class Ledger {
     ).lastInsertRowid);
 
     const today = localDate(Date.now());
-    for (const line of doc.lines) {
+    for (const line of docLines) {
       const product = this.product(line.product_id);
       const serials = line.serial_numbers ?? [];
       const qty = serials.length > 0 ? serials.length : Number(line.quantity || 0);
@@ -269,7 +316,7 @@ export class Ledger {
             if (!d) throw new FlowError(404, `未找到序列号 ${sn}`);
             if (d.status_id !== 'STOCK') throw new FlowError(409, `${sn} 当前为“${d.status_name || d.status_id}”，不在库`);
             if (Number(d.warehouse_id) !== line.from.warehouse_id) throw new FlowError(409, `${sn} 不在${this.warehouse(line.from.warehouse_id)?.name ?? '该仓库'}`);
-            if (line.to && line.to.warehouse_id === d.warehouse_id && (line.to.bin_id ?? 0) === (d.bin_id ?? 0)) {
+            if (line.to && samePlace(line.to, d)) {
               throw new FlowError(400, `${sn} 已在${this.placeName(line.to)}，不需要移动`);
             }
           }
@@ -314,10 +361,10 @@ export class Ledger {
           insItem.run(lineId, sn);
         }
       } else {
-        if (line.from && line.to && line.from.warehouse_id === line.to.warehouse_id && (line.from.bin_id ?? 0) === (line.to.bin_id ?? 0)) {
+        if (line.from && line.to && samePlace(line.from, line.to)) {
           throw new FlowError(400, `${product.model_name}：移出与移入位置相同`);
         }
-        if (line.from) this.addBalance(product.id, product.model_name, line.from, -qty, docNo);
+        if (line.from) this.addBalance(product.id, product.model_name, line.from, -qty, docNo, !binsOn);
         if (line.to) this.addBalance(product.id, product.model_name, line.to, qty, docNo);
       }
       if (line.from) this.movement(doc, docNo, line, product.model_name, line.from, -qty);

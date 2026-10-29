@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { Download, ListChecks, Plus, Search, Send, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan, useStore } from '../../store/useStore';
+import { useBinManagement } from '../../hooks/useBinManagement';
 import { Modal } from '../Modal';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from '../SerialInput';
@@ -145,6 +146,8 @@ interface QtyRow {
 
 const ScrapEditModal: React.FC<{ scrap: ScrapOrder | null; onClose: () => void; onSaved: (s: ScrapOrder) => void }> = ({ scrap, onClose, onSaved }) => {
   const { warehouses } = useWarehouses(false);
+  // 未启用库位管理（默认）：数量物料只选所在仓库
+  const binsOn = useBinManagement();
   const products = useProducts();
   const [reason, setReason] = useState<ScrapReason>(scrap?.reason_code ?? 'DAMAGED');
   const [opinion, setOpinion] = useState(scrap?.opinion ?? '');
@@ -169,7 +172,7 @@ const ScrapEditModal: React.FC<{ scrap: ScrapOrder | null; onClose: () => void; 
     if (block) return toast.error(block);
     const lines: ScrapInput['lines'] = [
       ...serials.map((sn) => ({ serial_number: sn })),
-      ...qtyLines.map((r) => ({ product_id: r.product_id!, warehouse_id: r.warehouse_id!, bin_id: r.bin_id, quantity: Number(r.quantity) })),
+      ...qtyLines.map((r) => ({ product_id: r.product_id!, warehouse_id: r.warehouse_id!, bin_id: binsOn ? r.bin_id : null, quantity: Number(r.quantity) })),
     ];
     if (lines.length === 0) return toast.error('请添加报废物料');
     const data: ScrapInput = { reason_code: reason, opinion: opinion.trim(), data_cleared: dataCleared, lines };
@@ -252,14 +255,14 @@ const ScrapEditModal: React.FC<{ scrap: ScrapOrder | null; onClose: () => void; 
           {qtyRows.length > 0 && (
             <table className="ew-table w-full text-sm">
               <thead>
-                <tr><th className="text-left">物料</th><th className="text-left">所在仓库</th><th className="text-left">库位</th><th className="text-right">数量</th><th /></tr>
+                <tr><th className="text-left">物料</th><th className="text-left">所在仓库</th>{binsOn && <th className="text-left">库位</th>}<th className="text-right">数量</th><th /></tr>
               </thead>
               <tbody>
                 {qtyRows.map((r) => (
                   <tr key={r.key}>
                     <td><ProductSelect products={products} trackMode="QUANTITY" value={r.product_id} onChange={(id) => updateRow(r.key, { product_id: id })} /></td>
                     <td><WarehouseSelect scope="all" warehouses={warehouses} value={r.warehouse_id} onChange={(id) => updateRow(r.key, { warehouse_id: id, bin_id: null })} /></td>
-                    <td><BinSelect warehouseId={r.warehouse_id} value={r.bin_id} onChange={(id) => updateRow(r.key, { bin_id: id })} /></td>
+                    {binsOn && <td><BinSelect warehouseId={r.warehouse_id} value={r.bin_id} onChange={(id) => updateRow(r.key, { bin_id: id })} /></td>}
                     <td className="text-right"><input type="number" min={0} step="any" className="ew-input w-24 text-right" value={r.quantity} onChange={(e) => updateRow(r.key, { quantity: e.target.value })} /></td>
                     <td className="text-right"><button type="button" className="ew-btn-icon-sm" onClick={() => setQtyRows((prev) => prev.filter((x) => x.key !== r.key))} aria-label="删除"><Trash2 size={14} /></button></td>
                   </tr>

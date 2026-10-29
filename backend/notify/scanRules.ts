@@ -109,11 +109,11 @@ export function runDailyScan(db: Database.Database, service: NotifyService, now 
       }
     }
 
-    // 退货单超过 N 天未处理：每单一次
+    // 退货单超过 N 天未处理（待收货、已收货待检）：每单一次
     const ret = rules.get('RETURN_PENDING_TOO_LONG');
     if (ret) {
       const days = num(ret, 'days', 3);
-      for (const r of db.prepare(`SELECT * FROM return_orders WHERE status = 'PENDING'`).all() as any[]) {
+      for (const r of db.prepare(`SELECT * FROM return_orders WHERE status IN ('PENDING', 'RECEIVED')`).all() as any[]) {
         const created = startOf(r.created_at);
         if (!created) continue;
         const age = Math.floor((now.getTime() - Date.parse(created)) / 86_400_000);

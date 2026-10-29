@@ -1,4 +1,4 @@
-// 借出（选生效中的出借合同、扫设备、填天数）与退货收货（检验结果、换货设备），调用现有接口
+// 借出（选生效中的出借合同、扫设备、填天数）与退货收货（先收货进待检区，再按检验结果处理、换货设备），调用现有接口
 import React, { useEffect, useState } from 'react';
 import { ScanLine, Trash2 } from 'lucide-react';
 import { parseScanText } from '../../shared/domain/deviceCode';
@@ -93,31 +93,50 @@ export function ReturnReceivePage({ id, sn }: { id: number; sn: string | null })
   const [replacement, setReplacement] = useState('');
   const [deduction, setDeduction] = useState('');
   const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
-  const { requestId } = useRequestId();
+  const { requestId, reset } = useRequestId();
 
+  const load = () => (sn ? http<any>(`/devices/by-sn/${encodeURIComponent(sn)}/card`).then(setCard).catch((e) => toast(e.message)) : Promise.resolve());
   useEffect(() => {
-    if (sn) http<any>(`/devices/by-sn/${encodeURIComponent(sn)}/card`).then(setCard).catch((e) => toast(e.message));
+    void load();
   }, [sn]);
   const order = card?.pending_return;
   if (!card) return <Page title="退货收货"><Empty>加载中…</Empty></Page>;
   if (!order || order.id !== id) return <Page title="退货收货"><div className="m-banner bad">该设备没有待处理的退货单</div></Page>;
 
+  // 第一步：收货（经库存账进待检区，检验合格后放入设备原仓库）
+  const receive = async () => {
+    setBusy(true);
+    try {
+      const r = await http<any>(`/returns/${id}/receive`, { method: 'POST', requestId, body: {} });
+      toast(`已收货${r?.receive_doc_no ? ` ${r.receive_doc_no}` : ''}，设备在待检区`);
+      reset();
+      await load();
+    } catch (e: any) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 第二步：按检验结果处理（合格入库 / 损坏生成报废单），换货发出，退款抵扣
   const submit = async () => {
     if (order.type === 'REPLACEMENT' && !replacement.trim()) return toast('换货需扫描或输入换货设备序列号');
     setBusy(true);
     try {
       const parsed = parseScanText(replacement);
-      await http(`/returns/${id}/process`, {
+      const r = await http<any>(`/returns/${id}/process`, {
         method: 'PUT', requestId,
         body: {
           result,
           replacementDeviceSn: replacement.trim() ? (parsed.kind === 'DEVICE_CODE' ? parsed.sn : parsed.value) : undefined,
           actual_deduction: deduction === '' ? undefined : Number(deduction),
           deduction_reason: reason || undefined,
+          inspection_note: note.trim() || undefined,
         },
       });
-      toast('退货已收货处理');
+      toast(r?.scrap ? `已处理，报废单 ${r.scrap.scrap_no}` : '退货已检验处理');
       go(`#/d/${encodeURIComponent(card.serial_number)}`);
     } catch (e: any) {
       toast(e.message);
@@ -126,20 +145,37 @@ export function ReturnReceivePage({ id, sn }: { id: number; sn: string | null })
     }
   };
 
+  const head = (
+    <Card>
+      <div className="m-mono m-strong">{card.serial_number}</div>
+      <div className="m-muted">{card.model_name} · {order.type === 'REFUND' ? '退款' : '换货'} · {order.reason}</div>
+    </Card>
+  );
+
+  if (order.status === 'PENDING') {
+    return (
+      <Page title={`退货收货 · ${order.rma_no}`} actions={<button className="m-btn primary block" disabled={busy} onClick={() => void receive()}>{busy ? '提交中…' : '确认收货'}</button>}>
+        {head}
+        <div className="m-banner">收货后设备进待检区（检验前不可用），现场运维撤出；检验后再入库或报废。</div>
+      </Page>
+    );
+  }
+
   return (
-    <Page title={`退货收货 · ${order.rma_no}`} actions={<button className="m-btn primary block" disabled={busy} onClick={() => void submit()}>{busy ? '提交中…' : '确认收货'}</button>}>
-      <Card>
-        <div className="m-mono m-strong">{card.serial_number}</div>
-        <div className="m-muted">{card.model_name} · {order.type === 'REFUND' ? '退款' : '换货'} · {order.reason}</div>
-      </Card>
+    <Page title={`退货检验 · ${order.rma_no}`} actions={<button className="m-btn primary block" disabled={busy} onClick={() => void submit()}>{busy ? '提交中…' : '确认处理'}</button>}>
+      {head}
+      {order.receive_doc_no && <div className="m-banner">已收货 {order.receive_doc_no}，设备在待检区</div>}
       <Card>
         <div className="m-stack">
           <Field label="检验结果">
             <div className="m-chips">
               <button type="button" className={`m-chip ${result === 'OK' ? 'on' : ''}`} onClick={() => setResult('OK')}>完好，可再入库</button>
-              <button type="button" className={`m-chip ${result === 'DAMAGED' ? 'on' : ''}`} onClick={() => setResult('DAMAGED')}>损坏</button>
+              <button type="button" className={`m-chip ${result === 'DAMAGED' ? 'on' : ''}`} onClick={() => setResult('DAMAGED')}>损坏，报废</button>
             </div>
           </Field>
+          {result === 'DAMAGED' && (
+            <Field label="检验说明（写入报废单，可选）"><input className="m-input" value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+          )}
           {order.type === 'REPLACEMENT' && (
             <Field label="换货设备序列号">
               <div className="m-row">
@@ -148,7 +184,7 @@ export function ReturnReceivePage({ id, sn }: { id: number; sn: string | null })
               </div>
             </Field>
           )}
-          {order.type === 'REFUND' && (
+          {order.type === 'REFUND' && order.sales_contract_id && (
             <>
               <Field label="实际抵扣金额（可选）"><input className="m-input" inputMode="decimal" value={deduction} onChange={(e) => setDeduction(e.target.value)} /></Field>
               <Field label="抵扣说明（可选）"><input className="m-input" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>

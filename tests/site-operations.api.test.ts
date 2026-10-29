@@ -117,6 +117,8 @@ describe('现场运维（S6）', () => {
     await createUser('L', ['ENGINEER'], 'H');
     await createUser('S', ['SITE_STAFF'], 'H');
     await admin.ok('/notify-settings', { method: 'PUT', body: { ops_lead_user_id: U.L.id } });
+    // 默认不需要院方确认；本文件覆盖巡查记录的院方确认（短信、异议、未确认关闭），改为需要
+    await admin.ok('/system-settings/inspection-confirm-mode', { method: 'PUT', body: { value: 'BATCH' } });
     await admin.ok('/contract-flows/config/PURCHASE', { method: 'PUT', body: { steps: [step({ name: '审批', kind: 'APPROVE' }), step({ name: '全部入库', kind: 'AUTO', auto_condition: 'INBOUND_ALL' })], settings: { change_step_seqs: 'ALL' } } });
     await admin.ok('/contract-flows/config/SALES', {
       method: 'PUT',
@@ -254,7 +256,8 @@ describe('现场运维（S6）', () => {
     await backend.runSiteJobs(gen);
     const plans = rawDb.prepare(`SELECT * FROM maintenance_plans WHERE kind = 'MONTHLY' AND period = ?`).all(nextMonth) as any[];
     expect(plans.map((p) => p.device_id).sort()).toEqual([device(A).id, device(B).id].sort());
-    expect(plans[0]).toMatchObject({ engineer_id: U.E.id, plan_date: `${nextMonth}-01` });
+    // 执行人驻场优先：档案有驻场 S，计划派给 S
+    expect(plans[0]).toMatchObject({ engineer_id: U.S.id, plan_date: `${nextMonth}-01` });
     expect(backend.siteServices.maintenance.generatePlans(gen).created).toBe(0);
 
     // 停用：取消计划；未满 30 天可直接恢复
@@ -263,8 +266,13 @@ describe('现场运维（S6）', () => {
     expect((rawDb.prepare(`SELECT status FROM maintenance_plans WHERE device_id = ? AND kind = 'MONTHLY' AND period = ?`).get(device(B).id, nextMonth) as any).status).toBe('CANCELLED');
     await U.E.client.ok(`/devices/${device(B).id}/resume`, { method: 'POST', body: {} });
 
-    const mine = await U.E.client.ok<any[]>('/maintenance-plans?mine=1&status=PENDING');
-    planA = mine.find((p) => p.device_id === device(A).id).id;
+    const staffMine = await U.S.client.ok<any[]>('/maintenance-plans?mine=1&status=PENDING');
+    planA = staffMine.find((p) => p.device_id === device(A).id).id;
+    // 默认工程师不是执行人、也不是驻场：不在“我的计划”，不能执行；驻场改派给工程师
+    expect((await U.E.client.ok<any[]>('/maintenance-plans?mine=1&status=PENDING')).some((p) => p.id === planA)).toBe(false);
+    expect((await U.E.client.call('/inspection-records/start', { method: 'POST', body: { plan_id: planA, device_code: A } })).status).toBe(403);
+    await U.S.client.ok(`/maintenance-plans/${planA}/reassign`, { method: 'POST', body: { to_user_id: U.E.id, reason: '工程师到场处理' } });
+    expect((await U.E.client.ok<any[]>('/maintenance-plans?mine=1&status=PENDING')).map((p) => p.id)).toContain(planA);
     const wrong = await U.E.client.call('/inspection-records/start', { method: 'POST', body: { plan_id: planA, device_code: B } });
     expect(wrong.status).toBe(400);
     expect(wrong.data.error).toContain(`扫到的是 ${B}`);

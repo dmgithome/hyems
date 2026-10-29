@@ -17,8 +17,8 @@ import {
 
 // --------------------------------------------
 // 巡查养护（S6 需求 6、7、8、13）：计划总览（改派、调整日期，原因必填；专项检查）；
-// 记录（明细、打印、院方确认、追加更正、运维负责人作废后重做）；设备运维（停用、恢复、搬迁、撤出）。
-// 执行在手机端扫码完成。
+// 记录（明细、打印、追加更正、运维负责人作废后重做；设置为需要院方确认时按批院方确认）；设备运维（停用、恢复、搬迁、撤出）。
+// 执行在手机端扫码完成。巡查养护由驻场完成，默认不需要院方确认，院方确认的操作只在有记录待院方确认时出现。
 // --------------------------------------------
 
 type Tab = 'PLANS' | 'RECORDS' | 'DEVICES';
@@ -41,7 +41,7 @@ export const MaintenancePage: React.FC = () => {
       <PageHeader
         kicker="inspection & maintenance"
         title="巡查养护"
-        subtitle="计划按设备类别自动生成（每天 0:30），执行人为运维档案的默认工程师。可勾选一批计划“全部正常完成”（数值项、传感器比对需逐台执行）；有异常的在手机端扫码逐项填写。同一医院的一批记录一次签名或一条短信确认。"
+        subtitle="计划按设备类别自动生成（每天 0:30），执行人优先为运维档案的驻场人员，没有驻场时为默认运维工程师；本院驻场都可以执行。可勾选一批计划“全部正常完成”（数值项、传感器比对需逐台执行）；有异常的在手机端扫码逐项填写。默认提交即完成，不需要院方确认。"
       />
       <div className="ew-card p-4">
         <FilterChips value={tab} onChange={(v) => { setPreset(null); setTab(v); }} options={[{ value: 'PLANS', label: '计划' }, { value: 'RECORDS', label: '记录' }, { value: 'DEVICES', label: '设备运维' }]} />
@@ -137,7 +137,8 @@ const PlansPanel: React.FC<{ onOpenRecord: (id: number) => void; preset?: PanelP
   const onCompleted = (r: BatchCompleteResult) => {
     setBatch(null);
     setSelected(new Set());
-    setResult(r);
+    // 不需要院方确认且全部完成：提示即可；有跳过的或需要院方确认时显示结果
+    if (r.confirm_mode === 'BATCH' || r.skipped.length > 0) setResult(r);
   };
 
   return (
@@ -303,7 +304,7 @@ const BatchResultDialog: React.FC<{
       <div className="space-y-4">
         <div className="text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
           完成 {result.completed.length} 项，跳过 {result.skipped.length} 项。
-          {result.confirm_mode === 'NONE' ? '按系统设置无需院方确认，记录已直接完成。' : '记录待院方确认：同一医院的一批记录一次签名或一条短信即可。'}
+          {result.confirm_mode === 'NONE' ? '记录已直接完成。' : '记录待院方确认：同一医院的一批记录一次签名或一条短信即可。'}
         </div>
         {groups.map((g) => (
           <Section
@@ -587,6 +588,8 @@ const RecordsPanel: React.FC<{ onOpenRecord: (id: number) => void; preset?: Pane
     return next;
   });
   const multiHospital = new Set(pendingRows.map((r) => r.terminal_customer_id ?? 0)).size > 1;
+  // 院方确认的勾选列只在有记录待院方确认时出现（默认不需要院方确认）
+  const confirmable = canInspect && pendingRows.length > 0;
 
   return (
     <>
@@ -606,7 +609,7 @@ const RecordsPanel: React.FC<{ onOpenRecord: (id: number) => void; preset?: Pane
           <input className="ew-input pl-9" value={q} onChange={(e) => setQ(e.target.value)} placeholder="记录号、序列号" />
         </div>
         <label className="inline-flex items-center gap-1.5 text-sm"><input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} />只看我的</label>
-        {canInspect && pendingRows.length > 0 && (
+        {confirmable && (
           <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-6">
             <span className="text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
               {chosen.length ? `已选 ${chosen.length} 条（${chosen[0].terminal_customer_name ?? '未关联医院'}）` : `勾选同一医院待院方确认的记录，一次签名或一条短信确认${multiHospital ? '；全选只选第一家医院的，可先按医院筛选' : ''}`}
@@ -624,7 +627,7 @@ const RecordsPanel: React.FC<{ onOpenRecord: (id: number) => void; preset?: Pane
         <table className="ew-table w-full text-sm">
           <thead>
             <tr>
-              {canInspect && <th className="w-8"><input type="checkbox" checked={allChecked} disabled={candidates.length === 0} onChange={() => setSelected(allChecked ? new Set() : new Set(candidates.map((r) => r.id)))} title="全选同一医院待院方确认的记录" /></th>}
+              {confirmable && <th className="w-8"><input type="checkbox" checked={allChecked} disabled={candidates.length === 0} onChange={() => setSelected(allChecked ? new Set() : new Set(candidates.map((r) => r.id)))} title="全选同一医院待院方确认的记录" /></th>}
               <th className="text-left">记录号</th>
               <th className="text-left">检查类别</th>
               <th className="text-left">医院</th>
@@ -632,16 +635,16 @@ const RecordsPanel: React.FC<{ onOpenRecord: (id: number) => void; preset?: Pane
               <th className="text-left">执行人</th>
               <th className="text-left">提交时间</th>
               <th className="text-left">结果</th>
-              <th className="text-left">院方确认</th>
+              <th className="text-left">状态</th>
             </tr>
           </thead>
           <tbody>
             {loading || filtered.length === 0 ? (
-              <EmptyRow colSpan={canInspect ? 9 : 8} loading={loading} text="没有记录" />
+              <EmptyRow colSpan={confirmable ? 9 : 8} loading={loading} text="没有记录" />
             ) : (
               filtered.map((r) => (
                 <tr key={r.id} className="cursor-pointer" onClick={() => onOpenRecord(r.id)}>
-                  {canInspect && (
+                  {confirmable && (
                     <td onClick={(e) => e.stopPropagation()}>
                       {r.status === 'PENDING_CONFIRM' && <input type="checkbox" checked={selected.has(r.id)} disabled={!canPick(r) && !selected.has(r.id)} onChange={() => toggle(r.id)} title={canPick(r) ? '' : '一次确认的记录须属于同一家医院'} />}
                     </td>
@@ -657,7 +660,7 @@ const RecordsPanel: React.FC<{ onOpenRecord: (id: number) => void; preset?: Pane
                   <td>{r.engineer_name ?? '—'}</td>
                   <td className="text-xs">{fmtTime(r.submitted_at ?? r.started_at)}</td>
                   <td>{r.outcome ? <StatusPill status={r.outcome} labels={RECORD_OUTCOME_LABELS} /> : '—'}</td>
-                  <td><StatusPill status={r.status} labels={RECORD_STATUS_LABELS} /></td>
+                  <td>{r.status === 'CONFIRMED' && r.confirm_mode === 'NONE' ? <StatusPill status="CONFIRMED" text="已完成" /> : <StatusPill status={r.status} labels={RECORD_STATUS_LABELS} />}</td>
                 </tr>
               ))
             )}
@@ -700,6 +703,8 @@ const RecordDetailModal: React.FC<{ id: number; onClose: () => void; onOpen: (id
   }
 
   const submitted = ['PENDING_CONFIRM', 'CONFIRMED', 'UNCONFIRMED_CLOSED'].includes(r.status);
+  // 按设置不需要院方确认：提交即完成，不显示院方确认
+  const noConfirm = r.status === 'CONFIRMED' && r.confirmations.some((c) => c.mode === 'NONE' && c.status === 'CONFIRMED');
   const print = () => {
     api.printInspectionRecord(r.id).catch((e) => toast.error(errMsg(e, '打开打印版失败')));
   };
@@ -719,7 +724,7 @@ const RecordDetailModal: React.FC<{ id: number; onClose: () => void; onOpen: (id
           <InfoGrid
             cols={3}
             items={[
-              ['状态', <StatusPill status={r.status} labels={RECORD_STATUS_LABELS} />],
+              ['状态', noConfirm ? <StatusPill status="CONFIRMED" text="已完成（不需要院方确认）" /> : <StatusPill status={r.status} labels={RECORD_STATUS_LABELS} />],
               ['结果', r.outcome ? RECORD_OUTCOME_LABELS[r.outcome] ?? r.outcome : '—'],
               ['医院', r.terminal_customer_name ?? '—'],
               ['设备', `${r.model_name ?? ''} ${r.device_sn}`],
@@ -769,7 +774,7 @@ const RecordDetailModal: React.FC<{ id: number; onClose: () => void; onOpen: (id
             </Section>
           )}
 
-          {r.status !== 'DRAFT' && r.status !== 'CORRECTION' && r.status !== 'CLOSED' && (
+          {r.status !== 'DRAFT' && r.status !== 'CORRECTION' && r.status !== 'CLOSED' && !noConfirm && (
             <ConfirmationList
               bizType="INSPECTION"
               bizId={r.id}

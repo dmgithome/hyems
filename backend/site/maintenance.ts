@@ -6,14 +6,17 @@ import {
   atFactoryNow,
   awayForRepairOn,
   batchSkipReason,
+  canExecutePlan,
   CHECK_KIND_LABELS,
   defaultIssueDue,
   DEPOT_EXEMPT_REASON,
   depotWindowOf,
   ENTRY_MODE_LABELS,
   INSPECTION_CONFIRM_MODE_LABELS,
+  isMyPlan,
   NO_CONFIRM_NOTE,
   normalizeBatchIds,
+  NOT_EXECUTOR_MESSAGE,
   OPERATION_STATUS_LABELS,
   overduePlanStatus,
   parseInspectionConfirmMode,
@@ -32,6 +35,7 @@ import {
   type DepotWindow,
   type InspectionConfirmMode,
   type OperationStatus,
+  type PlanActor,
   type Severity,
 } from '../../shared/domain/siteOps';
 import { parseScanText } from '../../shared/domain/deviceCode';
@@ -139,7 +143,8 @@ export class MaintenanceService extends SiteCore {
   // ==========================================================
   /**
    * 生成计划：对每条启用的规则，若今天落在本周期“生成日 ～ 截止日”之间，为该周期生成日之前已进入试运行 / 在用的设备
-   * 按 (设备, 类别, 周期) 唯一插入；停机后再启动会补生成。执行人为运维档案默认工程师，没有时为运维负责人。
+   * 按 (设备, 类别, 周期) 唯一插入；停机后再启动会补生成。执行人驻场优先：运维档案的驻场人员（第一位在职的）→
+   * 默认运维工程师 → 运维负责人（该院既没有驻场也没有默认工程师时提醒运维负责人补档案）。
    * 返厂维修中的设备（WP5）不派计划：本周期记一条“返厂免检”计划留痕，送回后下一周期照常生成。
    */
   generatePlans(now = new Date()) {
@@ -150,7 +155,7 @@ export class MaintenanceService extends SiteCore {
     const away = this.depotWindowMap(devices.map((d) => d.serial_number));
     let created = 0;
     let exempted = 0;
-    const missingEngineer = new Set<number>();
+    const missingExecutor = new Set<number>();
     this.tx(() => {
       for (const d of devices) {
         const status = planEligibility(d.operation_status, atFactoryNow(d.status_id, away.get(d.serial_number) ?? [], today));
@@ -171,8 +176,8 @@ export class MaintenanceService extends SiteCore {
           if (!since || since >= gen) continue;
           const period = periodKey(rule.frequency, gen);
           if (this.db.prepare('SELECT 1 FROM maintenance_plans WHERE device_id = ? AND kind = ? AND period = ?').get(d.id, kind, period)) continue;
-          const engineer = this.engineerOf(terminal);
-          if (status === 'PENDING' && !this.profile(terminal)?.engineer_id && terminal) missingEngineer.add(terminal);
+          const { executor: engineer, source } = this.planExecutorOf(terminal);
+          if (status === 'PENDING' && source === 'OPS_LEAD' && terminal) missingExecutor.add(terminal);
           const no = this.planNo(gen);
           this.db.prepare(`INSERT INTO maintenance_plans (plan_no, device_id, terminal_customer_id, kind, period, plan_date, due_date, engineer_id, status, cancel_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .run(no, d.id, terminal, kind, period, gen, due, engineer, status, status === 'EXEMPT' ? DEPOT_EXEMPT_REASON : null, now.toISOString());
@@ -180,8 +185,8 @@ export class MaintenanceService extends SiteCore {
           else created++;
         }
       }
-      for (const t of missingEngineer) {
-        this.emit('SITE_PROFILE_INCOMPLETE', { bizType: 'SITE_PROFILE', bizId: t, receivers: [this.deps.opsLeadId() ?? 0], payload: { terminal_customer_id: t, terminal_customer_name: this.terminalName(t), gaps: ['默认运维工程师'], dedupe_key: `SITE_PROFILE_INCOMPLETE:${t}:${today}` } });
+      for (const t of missingExecutor) {
+        this.emit('SITE_PROFILE_INCOMPLETE', { bizType: 'SITE_PROFILE', bizId: t, receivers: [this.deps.opsLeadId() ?? 0], payload: { terminal_customer_id: t, terminal_customer_name: this.terminalName(t), gaps: ['驻场人员或默认运维工程师'], dedupe_key: `SITE_PROFILE_INCOMPLETE:${t}:${today}` } });
       }
     });
     return { created, exempted };
@@ -193,13 +198,19 @@ export class MaintenanceService extends SiteCore {
     return `${head}${String(last ? Number(String(last.plan_no).slice(head.length)) + 1 : 1).padStart(4, '0')}`;
   }
 
+  /**
+   * 计划列表。mine：我的计划 = 派给我的，加上我驻场医院的（isMyPlan；手机“我的计划”、我的待办同一口径）
+   */
   listPlans(filter: { engineer_id?: number | null; status?: string | null; terminal_customer_id?: number | null; kind?: string | null; mine?: boolean }) {
     const where: string[] = [];
     const params: unknown[] = [];
-    const engineer = filter.mine ? this.me().id : filter.engineer_id;
-    if (engineer) {
+    const actor = filter.mine ? this.planActor() : null;
+    if (actor) {
+      where.push(`(p.engineer_id = ?${actor.staffTerminalIds.length ? ` OR p.terminal_customer_id IN (${actor.staffTerminalIds.map(() => '?').join(',')})` : ''})`);
+      params.push(actor.id, ...actor.staffTerminalIds);
+    } else if (filter.engineer_id) {
       where.push('p.engineer_id = ?');
-      params.push(engineer);
+      params.push(filter.engineer_id);
     }
     if (filter.status === 'OPEN') where.push(`p.status IN ('PENDING', 'OVERDUE')`);
     else if (filter.status) {
@@ -218,7 +229,9 @@ export class MaintenanceService extends SiteCore {
       SELECT p.*, d.serial_number AS device_sn, d.model_name, d.site_location_id, d.status_id AS device_status_id, c.name AS terminal_customer_name
       FROM maintenance_plans p JOIN devices d ON d.id = p.device_id LEFT JOIN companies c ON c.id = p.terminal_customer_id AND c.type_code = 'TERMINAL_CUSTOMER'
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.due_date, p.id LIMIT 1000
-    `).all(...params) as any[]).map((p) => ({ ...p, location: this.locationText(p.site_location_id), kind_label: CHECK_KIND_LABELS[p.kind as CheckKind], engineer_name: this.userName(p.engineer_id) }));
+    `).all(...params) as any[])
+      .filter((p) => !actor || isMyPlan(p, actor))
+      .map((p) => ({ ...p, location: this.locationText(p.site_location_id), kind_label: CHECK_KIND_LABELS[p.kind as CheckKind], engineer_name: this.userName(p.engineer_id) }));
   }
 
   private plan(id: number) {
@@ -227,13 +240,14 @@ export class MaintenanceService extends SiteCore {
     return p;
   }
 
-  private assertPlanEditor(p: any) {
-    if (!this.isOpsLead() && this.me().id !== p.engineer_id) throw new FlowError(403, '只有执行人或运维负责人可以调整计划');
+  /** 改派、调整日期：与执行同一规则（执行人、本院驻场、运维负责人） */
+  private assertPlanEditor(p: any, actor: PlanActor = this.planActor()) {
+    if (!canExecutePlan(p, actor)) throw new FlowError(403, '只有执行人、本院驻场或运维负责人可以调整计划');
   }
 
-  reassignPlan(id: number, toUserId: number, reason: string, opts: { silent?: boolean } = {}) {
+  reassignPlan(id: number, toUserId: number, reason: string, opts: { silent?: boolean; actor?: PlanActor } = {}) {
     const p = this.plan(id);
-    this.assertPlanEditor(p);
+    this.assertPlanEditor(p, opts.actor);
     if (!['PENDING', 'OVERDUE'].includes(p.status)) throw new FlowError(409, '计划已完成或已取消');
     if (!reason || !String(reason).trim()) throw new FlowError(400, '请填写改派原因');
     if (!this.db.prepare(`SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'`).get(Number(toUserId))) throw new FlowError(400, '执行人需为在职用户');
@@ -242,9 +256,9 @@ export class MaintenanceService extends SiteCore {
     return this.plan(id);
   }
 
-  adjustPlan(id: number, input: { plan_date?: string; due_date?: string; reason?: string }) {
+  adjustPlan(id: number, input: { plan_date?: string; due_date?: string; reason?: string }, actor?: PlanActor) {
     const p = this.plan(id);
-    this.assertPlanEditor(p);
+    this.assertPlanEditor(p, actor);
     if (!['PENDING', 'OVERDUE'].includes(p.status)) throw new FlowError(409, '计划已完成或已取消');
     if (!input.reason || !String(input.reason).trim()) throw new FlowError(400, '请填写调整原因');
     const planDate = input.plan_date || p.plan_date;
@@ -279,10 +293,11 @@ export class MaintenanceService extends SiteCore {
     if (!to || !this.db.prepare(`SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'`).get(to)) throw new FlowError(400, '执行人需为在职用户');
     const updated: number[] = [];
     const skipped: Array<ReturnType<MaintenanceService['planBrief']> & { reason: string }> = [];
+    const actor = this.planActor();
     this.tx(() => {
       for (const id of ids) {
         try {
-          this.reassignPlan(id, to, reason, { silent: true });
+          this.reassignPlan(id, to, reason, { silent: true, actor });
           updated.push(id);
         } catch (e) {
           if (!(e instanceof FlowError)) throw e;
@@ -310,11 +325,12 @@ export class MaintenanceService extends SiteCore {
     if (!reason) throw new FlowError(400, '请填写调整原因');
     const updated: number[] = [];
     const skipped: Array<ReturnType<MaintenanceService['planBrief']> & { reason: string }> = [];
+    const actor = this.planActor();
     this.tx(() => {
       for (const id of ids) {
         try {
           const p = this.plan(id);
-          this.adjustPlan(id, { due_date: due, plan_date: p.plan_date > due ? due : undefined, reason });
+          this.adjustPlan(id, { due_date: due, plan_date: p.plan_date > due ? due : undefined, reason }, actor);
           updated.push(id);
         } catch (e) {
           if (!(e instanceof FlowError)) throw e;
@@ -331,7 +347,7 @@ export class MaintenanceService extends SiteCore {
     const today = this.today();
     const period = `${today}-${Date.now()}`;
     const id = Number(this.db.prepare(`INSERT INTO maintenance_plans (plan_no, device_id, terminal_customer_id, kind, period, plan_date, due_date, engineer_id, status, adjust_reason, created_at) VALUES (?, ?, ?, 'SPECIAL', ?, ?, ?, ?, 'PENDING', ?, ?)`)
-      .run(this.planNo(today), deviceId, terminal, period, today, input.due_date || addDays(today, 7), this.engineerOf(terminal), `专项：${String(input.reason).trim()}`, this.now()).lastInsertRowid);
+      .run(this.planNo(today), deviceId, terminal, period, today, input.due_date || addDays(today, 7), this.planExecutorOf(terminal).executor, `专项：${String(input.reason).trim()}`, this.now()).lastInsertRowid);
     return this.plan(id);
   }
 
@@ -360,9 +376,13 @@ export class MaintenanceService extends SiteCore {
     return d;
   }
 
-  /** 开始执行：扫码记录开始时间与定位，更新“当年已见” */
+  /**
+   * 开始执行：扫码记录开始时间与定位，更新“当年已见”。指定计划时须能执行该计划（执行人、本院驻场、运维负责人）；
+   * 临时巡查只自动挂到自己能执行的未完成计划上
+   */
   startRecord(input: { device_code?: string; device_id?: number; kind?: string; plan_id?: number; geo?: string }) {
     const me = this.me();
+    const actor = this.planActor();
     let plan = input.plan_id ? this.plan(Number(input.plan_id)) : null;
     const kind = (plan?.kind ?? input.kind) as CheckKind;
     if (!CHECK_KIND_LABELS[kind]) throw new FlowError(400, '请选择检查类别');
@@ -373,7 +393,11 @@ export class MaintenanceService extends SiteCore {
     const allowed = kind === 'SPECIAL' ? [...PLANNABLE_STATUSES, 'SUSPENDED'] : PLANNABLE_STATUSES;
     if (!allowed.includes(d.operation_status)) throw new FlowError(409, `${d.serial_number} 运行状态为“${d.operation_status ?? '未投用'}”，不能${CHECK_KIND_LABELS[kind]}`);
     if (plan && !['PENDING', 'OVERDUE'].includes(plan.status)) throw new FlowError(409, '计划已完成或已取消');
-    if (!plan) plan = this.db.prepare(`SELECT * FROM maintenance_plans WHERE device_id = ? AND kind = ? AND status IN ('PENDING', 'OVERDUE') ORDER BY due_date LIMIT 1`).get(d.id, kind) as any ?? null;
+    if (plan && !canExecutePlan(plan, actor)) throw new FlowError(403, `${NOT_EXECUTOR_MESSAGE}该计划`);
+    if (!plan) {
+      const open = this.db.prepare(`SELECT * FROM maintenance_plans WHERE device_id = ? AND kind = ? AND status IN ('PENDING', 'OVERDUE') ORDER BY due_date, id`).all(d.id, kind) as any[];
+      plan = open.find((p) => canExecutePlan(p, actor)) ?? null;
+    }
     const draft = this.db.prepare(`SELECT id FROM inspection_records WHERE device_id = ? AND kind = ? AND engineer_id = ? AND status = 'DRAFT' ORDER BY id DESC LIMIT 1`).get(d.id, kind, me.id) as any;
     this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(this.now(), d.id);
     if (draft) return this.recordView(draft.id);
@@ -427,7 +451,7 @@ export class MaintenanceService extends SiteCore {
 
   /**
    * 一键批量完成（WP2）：选一批计划（可跨设备、跨检查类别），检查项全部按“正常”生成记录并提交。
-   * 每条与开始一条记录的规则相同（执行人或运维负责人、计划未完成、设备试运行 / 在用、检查项已配置）；
+   * 每条与开始一条记录的规则相同（执行人、本院驻场或运维负责人，计划未完成、设备试运行 / 在用、检查项已配置）；
    * 有数值项、传感器比对（参考仪器与证书）、已有执行中记录的计划跳过并说明原因，需逐台执行。
    * 记录标记为批量完成（entry_mode = BATCH），执行人是操作人；全部写入在一个短事务内。
    */
@@ -435,7 +459,7 @@ export class MaintenanceService extends SiteCore {
     const { ids, error } = normalizeBatchIds(input.plan_ids);
     if (error) throw new FlowError(400, error);
     const me = this.me();
-    const lead = this.isOpsLead();
+    const actor = this.planActor();
     const note = String(input.note ?? '').trim().slice(0, 500) || null;
     const skipped: Array<ReturnType<MaintenanceService['planBrief']> & { reason: string }> = [];
     const ready: Array<{ p: any; d: any; items: any[]; brief: ReturnType<MaintenanceService['planBrief']> }> = [];
@@ -447,7 +471,7 @@ export class MaintenanceService extends SiteCore {
       const p = this.db.prepare('SELECT * FROM maintenance_plans WHERE id = ?').get(planId) as any;
       if (!p) { skip('计划不存在'); continue; }
       if (!['PENDING', 'OVERDUE'].includes(p.status)) { skip('计划已完成或已取消'); continue; }
-      if (!lead && me.id !== p.engineer_id) { skip('只有执行人或运维负责人可以执行'); continue; }
+      if (!canExecutePlan(p, actor)) { skip(NOT_EXECUTOR_MESSAGE); continue; }
       const d = this.db.prepare('SELECT * FROM devices WHERE id = ?').get(p.device_id) as any;
       if (!d) { skip('设备不存在'); continue; }
       const kind = p.kind as CheckKind;
@@ -514,7 +538,7 @@ export class MaintenanceService extends SiteCore {
   saveRecord(id: number, input: { results?: CheckResultInput[]; ref_tool_name?: string; ref_tool_no?: string; ref_tool_cert_no?: string; ref_tool_cert_expire?: string; note?: string; photo_ids?: number[] }) {
     const r = this.record(id);
     if (r.status !== 'DRAFT') throw new FlowError(409, '记录已提交，不能修改；如有录错请追加更正');
-    if (r.engineer_id !== this.me().id && this.me().id !== 0) throw new FlowError(403, '只有执行人可以填写');
+    if (!canExecutePlan(r, this.planActor())) throw new FlowError(403, '只有执行人、本院驻场或运维负责人可以填写');
     const items = parseJson<any[]>(r.items_snapshot_json, []);
     const ids = new Set(items.map((i) => i.id));
     this.tx(() => {
@@ -537,12 +561,12 @@ export class MaintenanceService extends SiteCore {
     return this.recordView(id);
   }
 
-  /** 提交：校验异常与关键项去向；传感器比对证书有效；转异常跟踪 / 维修工单；计划完成；待院方确认 */
+  /** 提交：校验异常与关键项去向；传感器比对证书有效；转异常跟踪 / 维修工单；计划完成；按设置直接完成或待院方确认 */
   submitRecord(id: number, input: { results?: CheckResultInput[] } & Record<string, any> = {}) {
     if (input.results || input.ref_tool_cert_expire || input.note) this.saveRecord(id, input);
     const r = this.record(id);
     if (r.status !== 'DRAFT') throw new FlowError(409, '记录已提交');
-    if (r.engineer_id !== this.me().id && this.me().id !== 0) throw new FlowError(403, '只有执行人可以提交');
+    if (!canExecutePlan(r, this.planActor())) throw new FlowError(403, '只有执行人、本院驻场或运维负责人可以提交');
     const items = parseJson<any[]>(r.items_snapshot_json, []);
     const results = (this.db.prepare('SELECT * FROM inspection_results WHERE record_id = ?').all(id) as any[]).map((x) => ({ ...x, photo_ids: parseJson<number[]>(x.photo_ids, []) }));
     const v = validateCheckResults(items, results);
@@ -582,6 +606,7 @@ export class MaintenanceService extends SiteCore {
     if (!input.description || !String(input.description).trim()) throw new FlowError(400, '请说明现场情况');
     const me = this.me();
     const plan = input.plan_id ? this.plan(Number(input.plan_id)) : null;
+    if (plan && !canExecutePlan(plan, this.planActor())) throw new FlowError(403, `${NOT_EXECUTOR_MESSAGE}该计划`);
     const d = plan ? this.device(plan.device_id) : this.resolveDevice(input);
     const kind = (plan?.kind ?? 'MONTHLY') as CheckKind;
     const terminal = this.terminalOfDevice(d);
@@ -658,7 +683,8 @@ export class MaintenanceService extends SiteCore {
     if (filter.month) { where.push("substr(COALESCE(r.submitted_at, r.started_at), 1, 7) = ?"); params.push(filter.month); }
     return (this.db.prepare(`
       SELECT r.id, r.record_no, r.kind, r.device_id, r.terminal_customer_id, r.engineer_id, r.started_at, r.submitted_at, r.outcome, r.status, r.corrects_record_id, r.entry_mode,
-        d.serial_number AS device_sn, d.model_name, c.name AS terminal_customer_name
+        d.serial_number AS device_sn, d.model_name, c.name AS terminal_customer_name,
+        (SELECT sc.mode FROM site_confirmations sc WHERE sc.biz_type = 'INSPECTION' AND sc.biz_id = r.id AND sc.status = 'CONFIRMED' ORDER BY sc.id DESC LIMIT 1) AS confirm_mode
       FROM inspection_records r JOIN devices d ON d.id = r.device_id LEFT JOIN companies c ON c.id = r.terminal_customer_id AND c.type_code = 'TERMINAL_CUSTOMER'
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY r.id DESC LIMIT 500
     `).all(...params) as any[]).map((r) => ({ ...r, kind_label: CHECK_KIND_LABELS[r.kind as CheckKind], engineer_name: this.userName(r.engineer_id) }));

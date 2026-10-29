@@ -198,9 +198,22 @@ describe('维修与联动（WP5）', () => {
     expect(done).toMatchObject({ status_id: 'COMPLETED', depot_destination: 'BACK_TO_SITE' });
     expect(device(sn).status_id).toBe('SOLD');
 
-    // 重新打开后仍是返厂维修：直接完成照样拒绝
-    await admin.ok(`/repairs/${r.id}/reopen`, { method: 'POST', body: { reason: '问题复现' } });
+    // 重新打开返厂工单须说明是否再次返厂
+    const ask = await admin.call(`/repairs/${r.id}/reopen`, { method: 'POST', body: { reason: '问题复现' } });
+    expect(ask.status).toBe(400);
+    expect(ask.data.error).toContain('是否再次返厂');
+    // 再次返厂：从今天起算返厂期间（去向清空、设备进维修区），直接完成照样拒绝，仍经“返厂完成”关闭
+    await admin.ok(`/repairs/${r.id}/reopen`, { method: 'POST', body: { reason: '问题复现', back_to_factory: true } });
+    expect(ticket(r.id)).toMatchObject({ status_id: 'PROCESSING', repair_mode: 'DEPOT', depot_destination: null, depot_pickup_at: today, depot_prev_status: 'SOLD' });
+    expect(device(sn).status_id).toBe('REPAIR');
+    expect(depotWindowOf({ ...ticket(r.id), reported_day: today })).toEqual({ from: today, to: null });
     expect((await admin.call(`/repairs/${r.id}/complete`, { method: 'POST', body: { result_notes: '再修' } })).status).toBe(409);
+    await admin.ok(`/repairs/${r.id}/depot-complete`, { method: 'POST', body: { destination: 'BACK_TO_SITE', result_notes: '二次返修后送回' } });
+    expect(device(sn).status_id).toBe('SOLD');
+    // 未再返厂：改为现场维修，设备留在医院
+    await admin.ok(`/repairs/${r.id}/reopen`, { method: 'POST', body: { reason: '偶发报警', back_to_factory: false } });
+    expect(ticket(r.id)).toMatchObject({ status_id: 'PROCESSING', repair_mode: 'ONSITE' });
+    expect(device(sn).status_id).toBe('SOLD');
 
     // 现场维修：直接完成照常可用（手机端“直接完成”）
     const onsite = await createRepair({ deviceSn: makeDevice(false), repair_mode: 'ONSITE' });

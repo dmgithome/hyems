@@ -155,6 +155,10 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
   });
   const [isSaving, setIsSaving] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  // 重新打开：原因；返厂工单还要选设备是否再次返厂（null = 未选）
+  const [reopenOpen, setReopenOpen] = useState(false);
+  const [reopenReason, setReopenReason] = useState('');
+  const [reopenAgain, setReopenAgain] = useState<boolean | null>(null);
 
   // Keep a local ticket snapshot so status updates reflect immediately
   useEffect(() => {
@@ -443,31 +447,52 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         )}
 
         {activeTicket.status_name === '已完成' && (
-          <div className="flex items-center justify-between gap-3 rounded-lg p-3" style={{ background: 'var(--ew-surface-low)' }}>
-            <span className="text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
-              问题复现时可重新打开，回到维修中{(activeTicket as any).reopen_count ? `（已重新打开 ${(activeTicket as any).reopen_count} 次）` : ''}
-            </span>
-            <button
-              type="button"
-              className="ew-btn-outline ew-btn-sm"
-              disabled={isUpdatingStatus}
-              onClick={async () => {
-                const reason = window.prompt('请填写重新打开的原因')?.trim();
-                if (!reason) return;
-                setIsUpdatingStatus(true);
-                try {
-                  setCurrentTicket(await api.reopenRepair(activeTicket.id, reason));
-                  onUpdate();
-                  toast.success('已重新打开');
-                } catch (e: any) {
-                  toast.error(e?.message || '重新打开失败');
-                } finally {
-                  setIsUpdatingStatus(false);
-                }
-              }}
-            >
-              重新打开
-            </button>
+          <div className="rounded-lg p-3 space-y-3" style={{ background: 'var(--ew-surface-low)' }}>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
+                问题复现时可重新打开，回到维修中{(activeTicket as any).reopen_count ? `（已重新打开 ${(activeTicket as any).reopen_count} 次）` : ''}
+              </span>
+              {!reopenOpen && (
+                <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => { setReopenOpen(true); setReopenReason(''); setReopenAgain(null); }}>
+                  重新打开
+                </button>
+              )}
+            </div>
+            {reopenOpen && (
+              <div className="space-y-2">
+                <textarea className="ew-input w-full" rows={2} placeholder="重新打开的原因（必填）" value={reopenReason} onChange={(e) => setReopenReason(e.target.value)} />
+                {activeTicket.repair_mode !== 'ONSITE' && (
+                  <div className="flex flex-wrap items-center gap-4 text-sm">
+                    <span style={{ color: 'var(--ew-text-secondary)' }}>设备是否再次返厂？</span>
+                    <label className="flex items-center gap-1"><input type="radio" checked={reopenAgain === true} onChange={() => setReopenAgain(true)} />是，再次返厂（期间巡查免检）</label>
+                    <label className="flex items-center gap-1"><input type="radio" checked={reopenAgain === false} onChange={() => setReopenAgain(false)} />否，改为现场维修</label>
+                  </div>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button type="button" className="ew-btn-outline ew-btn-sm" disabled={isUpdatingStatus} onClick={() => setReopenOpen(false)}>取消</button>
+                  <button
+                    type="button"
+                    className="ew-btn-primary ew-btn-sm"
+                    disabled={isUpdatingStatus || !reopenReason.trim() || (activeTicket.repair_mode !== 'ONSITE' && reopenAgain === null)}
+                    onClick={async () => {
+                      setIsUpdatingStatus(true);
+                      try {
+                        setCurrentTicket(await api.reopenRepair(activeTicket.id, reopenReason.trim(), activeTicket.repair_mode !== 'ONSITE' ? Boolean(reopenAgain) : undefined));
+                        setReopenOpen(false);
+                        onUpdate();
+                        toast.success('已重新打开');
+                      } catch (e: any) {
+                        toast.error(e?.message || '重新打开失败');
+                      } finally {
+                        setIsUpdatingStatus(false);
+                      }
+                    }}
+                  >
+                    确认重新打开
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

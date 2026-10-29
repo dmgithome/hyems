@@ -34,6 +34,9 @@ export function registerImportRoutes(app: Express, svc: ImportService) {
 
   app.get('/api/import/kinds', handle(() => svc.kinds()));
   app.get('/api/import/batches', handle((req) => svc.batches(typeof req.query.kind === 'string' ? req.query.kind : null)));
+  // 撤销本批导入：先检查（列出会做什么、为什么不能撤销），再撤销（原因必填；有依赖时 409）
+  app.get('/api/import/batches/:id/undo-check', handle((req) => svc.undoCheck(Number(req.params.id))));
+  app.post('/api/import/batches/:id/undo', handle((req) => svc.undo(Number(req.params.id), req.body)));
   app.get('/api/import/:kind/template', async (req, res) => {
     try {
       const t = await svc.template(String(req.params.kind));

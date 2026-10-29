@@ -5,6 +5,8 @@
 import type Database from 'better-sqlite3';
 import {
   ARRIVAL_CHECK_ITEMS,
+  BIN_MANAGEMENT_SETTING,
+  binManagementOffWarning,
   issueStatusOf,
   pickReservationSerials,
   SCRAP_EDITABLE,
@@ -77,6 +79,29 @@ export class WarehouseService {
     this.db.prepare(`INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES ('arrival_inspection', ?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`).run(on ? '1' : '0', actorId(), nowIso());
     return { enabled: on };
+  }
+
+  /** 记在库位上的库存件数（在库设备 + 数量余额，库位 ≠ 0） */
+  private stockInBins(): number {
+    return Number((this.db.prepare(`
+      SELECT (SELECT COUNT(*) FROM devices WHERE status_id = 'STOCK' AND COALESCE(bin_id, 0) > 0)
+        + (SELECT COALESCE(SUM(quantity), 0) FROM stock_balances WHERE bin_id > 0) AS c
+    `).get() as any).c);
+  }
+
+  /** 库位管理开关（默认不启用）；stock_in_bins：已记在库位上的库存件数（关闭时提示用） */
+  binManagementSetting() {
+    const enabled = this.ledger.binsEnabled();
+    const stockInBins = this.stockInBins();
+    return { enabled, stock_in_bins: stockInBins, warning: enabled ? binManagementOffWarning(stockInBins) : null };
+  }
+
+  /** 开关库位管理：关闭时库位上的库存照常可用（按仓库合计），只是不再显示库位；返回提示 */
+  setBinManagement(on: boolean) {
+    const stockInBins = this.stockInBins();
+    this.db.prepare(`INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`).run(BIN_MANAGEMENT_SETTING, on ? '1' : '0', actorId(), nowIso());
+    return { enabled: on, stock_in_bins: stockInBins, warning: on ? null : binManagementOffWarning(stockInBins) };
   }
 
   /** 有某权限的在职用户 */
@@ -305,6 +330,7 @@ export class WarehouseService {
       params.push(filter.warehouse_id);
     }
     const today = localDate(Date.now());
+    const binsOn = this.ledger.binsEnabled();
     return (this.db.prepare(`
       SELECT d.id, d.serial_number, d.product_model_id, d.model_name, d.warehouse_id, w.name AS warehouse_name, w.type AS warehouse_type, d.bin_id, b.code AS bin_code,
         d.inbound_at, d.source, r.contract_id AS reserved_contract_id, c.contract_no AS reserved_contract_no, r.id AS reservation_id
@@ -315,7 +341,7 @@ export class WarehouseService {
       LEFT JOIN sales_contracts c ON c.id = r.contract_id
       WHERE ${where.join(' AND ')}
       ORDER BY d.inbound_at, d.serial_number
-    `).all(...params) as any[]).map((d) => ({ ...d, age_days: stockAgeDays(d.inbound_at, today) }));
+    `).all(...params) as any[]).map((d) => ({ ...d, bin_code: binsOn ? d.bin_code : null, age_days: stockAgeDays(d.inbound_at, today) }));
   }
 
   /** 产品库存设置：管理方式、单位、安全 / 最高库存 */
@@ -699,7 +725,9 @@ export class WarehouseService {
 
   transferView(id: number) {
     const t = this.transfer(id);
-    const lines = this.db.prepare(`SELECT l.*, p.model_name, p.model_code, p.track_mode, b.code AS from_bin_code FROM transfer_lines l JOIN products p ON p.id = l.product_id LEFT JOIN warehouse_bins b ON b.id = l.from_bin_id WHERE l.transfer_id = ? ORDER BY l.id`).all(id) as any[];
+    const binsOn = this.ledger.binsEnabled();
+    const lines = (this.db.prepare(`SELECT l.*, p.model_name, p.model_code, p.track_mode, b.code AS from_bin_code FROM transfer_lines l JOIN products p ON p.id = l.product_id LEFT JOIN warehouse_bins b ON b.id = l.from_bin_id WHERE l.transfer_id = ? ORDER BY l.id`).all(id) as any[])
+      .map((l) => (binsOn ? l : { ...l, from_bin_code: null }));
     const me = currentUser();
     const receivers = this.receiverIds(t);
     const sentDays = t.sent_at ? (Date.now() - Date.parse(t.sent_at)) / 86_400_000 : 0;
@@ -900,6 +928,7 @@ export class WarehouseService {
   // 移库：同一仓库内换库位，一步完成（不经在途、不需要签收），经库存账留痕、可冲红
   // ==========================================================
   moveBins(input: { warehouse_id?: unknown; to_bin_id?: unknown; serial_numbers?: unknown; lines?: unknown; remarks?: unknown }) {
+    if (!this.ledger.binsEnabled()) throw new FlowError(409, '未启用库位管理，不能移库；可在仓储设置中开启');
     const v = validateBinMoveInput(input);
     if (v.length) throw new FlowError(400, v[0].message, v);
     const w = this.ledger.requireWarehouse(Number(input.warehouse_id));

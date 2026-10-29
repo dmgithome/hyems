@@ -6,6 +6,8 @@ import { Device, DeviceTimelineEvent, EnumItem, SortState, EntityType } from '..
 import { Search, MapPin, Tag, Activity, Clock, Box, Wrench, Truck, Briefcase, RefreshCcw, Edit, Loader2, ShieldCheck, ShieldAlert, Filter, Undo2, QrCode } from 'lucide-react';
 import { AttachmentPanel } from './AttachmentPanel';
 import { useCan } from '../store/useStore';
+import { useBinManagement } from '../hooks/useBinManagement';
+import { devicePlaceText } from '../shared/domain/inventory';
 import { openLabelWindow } from './deviceLabels';
 import { Modal } from './Modal';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
@@ -65,6 +67,8 @@ export const DeviceList: React.FC = () => {
   const [devices, setDevices] = useState<Device[]>([]);
   // 设备二维码标签（S4）：扫码查看档案、医院人员扫码报修
   const canPrintLabels = useCan(['device.edit', 'stock.inbound']);
+  // 未启用库位管理（默认）：在库设备的位置只显示仓库
+  const binsOn = useBinManagement();
   const printLabels = async (ids: number[]) => {
     try {
       const r = await api.printDeviceLabels({ device_ids: ids });
@@ -421,10 +425,10 @@ export const DeviceList: React.FC = () => {
                                 <span>{device.current_company_name}</span>
                              </div>
                         ) : null}
-                        {device.location ? (
+                        {devicePlaceText(device, binsOn) ? (
                             <div className="flex items-center gap-1.5 text-[var(--ew-text-muted)] text-xs">
                                 <MapPin size={12} />
-                                <span>{device.location}</span>
+                                <span>{devicePlaceText(device, binsOn)}</span>
                             </div>
                         ) : (
                             <span className="text-[var(--ew-text-muted)] text-xs italic">位置未登记</span>
@@ -513,7 +517,7 @@ export const DeviceList: React.FC = () => {
                                 </div>
                                 <div>
                                     <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">当前位置</span>
-                                    <span className="text-[var(--ew-text-secondary)] font-medium">{selectedDevice.location || 'N/A'}</span>
+                                    <span className="text-[var(--ew-text-secondary)] font-medium">{devicePlaceText(selectedDevice, binsOn) || 'N/A'}</span>
                                 </div>
                                 <div>
                                     <span className="text-[var(--ew-text-muted)] block text-xs uppercase tracking-wide">安装日期</span>

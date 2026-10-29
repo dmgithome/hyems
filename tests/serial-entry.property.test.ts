@@ -108,9 +108,12 @@ describe('按场景判断 serialVerdict', () => {
     }));
   });
 
-  it('退货：只有已售出的设备；没有的 SN 不能用', () => {
+  it('退货：只有已售出的设备；没有的 SN 不能用；已有进行中的退货单不能再退', () => {
     fc.assert(fc.property(factsArb, (d) => {
       expect(serialVerdict(d, { mode: 'returned' }).ok).toBe(d.status_id === 'SOLD');
+      const again = serialVerdict({ ...d, open_return_no: 'TH-001' }, { mode: 'returned' });
+      expect(again.ok).toBe(false);
+      if (d.status_id === 'SOLD') expect(again.reason).toContain('TH-001');
     }));
     expect(serialVerdict(null, { mode: 'returned' }).ok).toBe(false);
   });

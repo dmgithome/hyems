@@ -186,6 +186,8 @@ describe('WP4 序列号录入与整单出入库', () => {
   });
 
   it('入库 SN 重复：说明已被哪个物料、什么状态、在哪占用（E4）', async () => {
+    // 启用库位管理时说明到库位；未启用（默认）只说仓库
+    await admin.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: true } });
     const a = sn();
     const pc = await purchase([[cabinet, 1]]);
     const binId = (rawDb.prepare(`SELECT id FROM warehouse_bins WHERE warehouse_id = ? AND code = 'A-01'`).get(hq) as any).id;
@@ -195,6 +197,9 @@ describe('WP4 序列号录入与整单出入库', () => {
     expect(res.status).toBe(409);
     expect(res.data.error).toBe(`以下 SN 已存在，无法重复入库：${a}（高值智能柜，在库，主仓 / A-01）`);
     expect(lines('purchase', c)[0].delivered_quantity).toBe(0);
+    await admin.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: false } });
+    const again = await U.W.client.call(`/purchase-contracts/${c}/inbound`, { method: 'POST', body: { contract_line_id: lines('purchase', c)[0].id, warehouse_id: hq, serial_numbers: [a] } });
+    expect(again.data.error).toBe(`以下 SN 已存在，无法重复入库：${a}（高值智能柜，在库，主仓）`);
   });
 
   it('整单入库：多行一张单据；空行跳过；任一行不通过整单不写；超量、跨行重复 SN；全部入库自动环节', async () => {

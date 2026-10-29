@@ -4,6 +4,7 @@ import { ArrowLeftRight, ClipboardCheck, ClipboardList, Inbox, ListChecks, Packa
 import { BadgeCheck, BarChart3, Building2, CalendarCheck, FileSearch, GraduationCap, LayoutGrid, Send, SlidersHorizontal, TriangleAlert } from 'lucide-react';
 import { api } from '../services/api';
 import { useStore } from '../store/useStore';
+import { useBinManagement } from '../hooks/useBinManagement';
 import { ProfileModal } from './ProfileModal';
 import { cn } from '../lib/utils';
 import { Avatar, AvatarFallback } from './ui/avatar';
@@ -223,21 +224,25 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, onTabChange
     return () => { cancelled = true; };
   }, [currentUser?.id, warehouseVersion]);
 
+  // 未启用库位管理（默认）时“仓库与库位”只叫“仓库”
+  const binsOn = useBinManagement();
+  const labelOf = (item: NavItem) => (item.id === 'warehouses' && !binsOn ? '仓库' : item.label);
+
   const sidebarSections = useMemo(
     () => NAV_SECTIONS
-      .map((section) => ({ ...section, items: section.items.filter((item) => navAllowed(item, permissions) && (!item.setting || settings[item.setting])) }))
+      .map((section) => ({ ...section, items: section.items.filter((item) => navAllowed(item, permissions) && (!item.setting || settings[item.setting])).map((item) => ({ ...item, label: labelOf(item) })) }))
       .filter((section) => section.items.length > 0),
-    [permissions, settings]
+    [permissions, settings, binsOn]
   );
 
   const current = useMemo(() => {
     for (const section of NAV_SECTIONS) {
       const item = section.items.find((i) => i.id === activeTab);
-      if (item) return { section: section.title, label: item.label };
+      if (item) return { section: section.title, label: labelOf(item) };
     }
     const hidden = HIDDEN_ITEMS.find((i) => i.id === activeTab);
     return hidden ? { section: hidden.section, label: hidden.label } : null;
-  }, [activeTab]);
+  }, [activeTab, binsOn]);
 
   const logout = async () => {
     await api.logout().catch(() => undefined);

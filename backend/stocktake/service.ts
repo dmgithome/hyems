@@ -2,12 +2,15 @@
 // 盘点（S5）：盘点单、快照、扫码（离线去重）、进度、提交、差异计算与处理、退回重盘、确认、调整单、报告；
 // 周期生成；年度在用设备资产核对。
 // 差异规则在 shared/domain/stocktake.ts；账面变动来自 stock_serial_moves / stock_qty_moves。
+// 未启用库位管理（默认）时盘点只分仓库：范围、分工不限库位，扫码库位记 0，账面按仓库合计，位置不符只比仓库。
 // --------------------------------------------
 import type Database from 'better-sqlite3';
 import {
   allowedDiffActions,
+  bookRowsWithoutBins,
   classifySerialScan,
   computeDiffs,
+  computeInputWithoutBins,
   defaultReviewerId,
   DIFF_ACTION_LABELS,
   DIFF_REASON_LABELS,
@@ -18,8 +21,10 @@ import {
   needsSuggestion,
   newScansOnly,
   RESTORABLE_STATUSES,
+  scansWithoutBins,
   scheduleDue,
   SCAN_FEEDBACK_TEXT,
+  scopeWithoutBins,
   stocktakeNo,
   suggestDiffHandling,
   uncountedItems,
@@ -93,6 +98,16 @@ export class StocktakeService {
     return parseJson<StocktakeScope>(s.scope_json, { warehouse_ids: [] });
   }
 
+  private binsOn() {
+    return this.ledger.binsEnabled();
+  }
+
+  /** 比较用的范围：未启用库位管理时不限库位 */
+  private effectiveScope(s: StocktakeRow): StocktakeScope {
+    const scope = this.scopeOf(s);
+    return this.binsOn() ? scope : scopeWithoutBins(scope);
+  }
+
   private assignments(id: number) {
     return (this.db.prepare('SELECT * FROM stocktake_assignments WHERE stocktake_id = ? ORDER BY user_id').all(id) as any[]).map((a) => ({
       ...a, bin_ids: parseJson<number[]>(a.bin_ids, []), user_name: userName(this.db, a.user_id), submitted_by_name: a.submitted_by ? userName(this.db, a.submitted_by) : null,
@@ -163,14 +178,15 @@ export class StocktakeService {
     const whs = (input.scope.warehouse_ids as unknown[]).map(Number);
     whs.forEach((w) => this.ledger.requireWarehouse(w));
     const active = new Set((this.db.prepare(`SELECT id FROM users WHERE status = 'ACTIVE'`).all() as any[]).map((u) => u.id));
-    const counters = (input.assignments as any[]).map((a) => ({ user_id: Number(a.user_id), bin_ids: Array.isArray(a.bin_ids) ? a.bin_ids.map(Number) : [] }));
+    const binsOn = this.binsOn();
+    const counters = (input.assignments as any[]).map((a) => ({ user_id: Number(a.user_id), bin_ids: binsOn && Array.isArray(a.bin_ids) ? a.bin_ids.map(Number) : [] }));
     if (new Set(counters.map((c) => c.user_id)).size !== counters.length) throw new FlowError(400, '盘点人重复');
     // 复核人可不填：由创建人复核（计划生成时为第一位盘点人）；复核人也可以是盘点人（一人盘点）
     const reviewerId = defaultReviewerId({ reviewer_id: input.reviewer_id, creator_id: currentUser()?.id ?? null, counter_ids: counters.map((c) => c.user_id) })!;
     if ([...counters.map((c) => c.user_id), reviewerId].some((id) => !active.has(id))) throw new FlowError(400, '盘点人、复核人需为在职用户');
     const scope: StocktakeScope = {
       warehouse_ids: whs,
-      bin_ids: Array.isArray(input.scope.bin_ids) && input.scope.bin_ids.length ? input.scope.bin_ids.map(Number) : null,
+      bin_ids: binsOn && Array.isArray(input.scope.bin_ids) && input.scope.bin_ids.length ? input.scope.bin_ids.map(Number) : null,
       product_ids: Array.isArray(input.scope.product_ids) && input.scope.product_ids.length ? input.scope.product_ids.map(Number) : null,
     };
     const ym = String(input.planned_date).slice(0, 7).replace('-', '');
@@ -202,7 +218,7 @@ export class StocktakeService {
     const me = this.me();
     if (!this.isManager() && !this.isCounter(id, me.id)) throw new FlowError(403, '只有盘点人或盘点管理员可以开始盘点');
     if (s.status !== 'DRAFT') throw new FlowError(409, '盘点已开始');
-    const scope = this.scopeOf(s);
+    const scope = this.effectiveScope(s);
     this.tx(() => {
       const at = nowIso();
       const ins = this.db.prepare('INSERT INTO stocktake_snapshot (stocktake_id, product_id, warehouse_id, bin_id, serial_number, book_quantity) VALUES (?, ?, ?, ?, ?, ?)');
@@ -234,7 +250,8 @@ export class StocktakeService {
     if (!this.isCounter(id, me.id) && !this.isManager()) throw new FlowError(403, '只有盘点人可以上传扫码');
     if (s.status !== 'COUNTING') throw new FlowError(409, s.status === 'DRAFT' ? '盘点还没开始' : '盘点已提交，不能再上传');
     if (!Array.isArray(batch)) throw new FlowError(400, '扫码记录格式不正确');
-    const scope = this.scopeOf(s);
+    const binsOn = this.binsOn();
+    const scope = this.effectiveScope(s);
     const existing = new Set((this.db.prepare(`SELECT client_scan_id FROM stocktake_scans WHERE client_scan_id IN (${batch.map(() => '?').join(',') || "''"})`).all(...batch.map((b) => String(b?.client_scan_id ?? ''))) as any[]).map((r) => r.client_scan_id));
     const fresh = newScansOnly(existing, batch.filter((b) => b && b.client_scan_id).map((b) => ({ ...b, client_scan_id: String(b.client_scan_id) })));
     const results: Array<{ client_scan_id: string; accepted: boolean; feedback: string; message: string; serial_number?: string | null; scan_id?: number }> = [];
@@ -246,12 +263,12 @@ export class StocktakeService {
     this.tx(() => {
       for (const b of fresh) {
         const warehouseId = Number(b.warehouse_id);
-        const binId = Number(b.bin_id || 0);
+        const binId = binsOn ? Number(b.bin_id || 0) : 0;
         let scannedAt = typeof b.scanned_at === 'string' && !Number.isNaN(Date.parse(b.scanned_at)) ? new Date(b.scanned_at).toISOString() : now;
         if (s.snapshot_at && scannedAt < s.snapshot_at) scannedAt = s.snapshot_at;
         if (scannedAt > now) scannedAt = now;
         if (!scope.warehouse_ids.includes(warehouseId) || (scope.bin_ids?.length && !scope.bin_ids.includes(binId))) {
-          results.push({ client_scan_id: b.client_scan_id, accepted: false, feedback: 'OUT_OF_SCOPE', message: '当前库位不在本次盘点范围内' });
+          results.push({ client_scan_id: b.client_scan_id, accepted: false, feedback: 'OUT_OF_SCOPE', message: binsOn ? '当前库位不在本次盘点范围内' : '当前仓库不在本次盘点范围内' });
           continue;
         }
         const raw = String(b.raw_text ?? b.serial_number ?? '').trim();
@@ -300,7 +317,7 @@ export class StocktakeService {
           if (d) sn = d.serial_number;
         }
         const already = Boolean(this.db.prepare('SELECT 1 FROM stocktake_scans WHERE stocktake_id = ? AND serial_number = ? AND superseded = 0').get(id, sn));
-        const book: BookPosition | null = d ? { product_id: d.product_model_id, warehouse_id: d.warehouse_id ?? null, bin_id: d.bin_id ?? 0, status_id: d.status_id } : null;
+        const book: BookPosition | null = d ? { product_id: d.product_model_id, warehouse_id: d.warehouse_id ?? null, bin_id: binsOn ? d.bin_id ?? 0 : 0, status_id: d.status_id } : null;
         const feedback = classifySerialScan({ warehouse_id: warehouseId, bin_id: binId }, book, already, scope);
         if (feedback === 'OUT_OF_SCOPE') {
           results.push({ client_scan_id: b.client_scan_id, accepted: false, feedback, message: SCAN_FEEDBACK_TEXT[feedback], serial_number: sn });
@@ -334,12 +351,14 @@ export class StocktakeService {
   /** 进度：已盘、未盘清单（本人负责的库位）、当前差异数 */
   progress(id: number, userId?: number | null) {
     const s = this.get(id);
-    const scope = this.scopeOf(s);
-    const scans = this.scans(id);
+    const binsOn = this.binsOn();
+    const scope = this.effectiveScope(s);
+    const scans = binsOn ? this.scans(id) : scansWithoutBins(this.scans(id));
     const eff = effectiveScans(scans);
     const assignment = userId ? (this.db.prepare('SELECT * FROM stocktake_assignments WHERE stocktake_id = ? AND user_id = ?').get(id, userId) as any) : null;
-    const binIds = assignment ? parseJson<number[]>(assignment.bin_ids, []) : [];
-    const uncounted = s.status === 'DRAFT' ? [] : uncountedItems({ scope, bookNow: this.bookNow(scope), scans, binIds });
+    const binIds = assignment && binsOn ? parseJson<number[]>(assignment.bin_ids, []) : [];
+    const book = s.status === 'DRAFT' ? [] : binsOn ? this.bookNow(scope) : bookRowsWithoutBins(this.bookNow(scope));
+    const uncounted = s.status === 'DRAFT' ? [] : uncountedItems({ scope, bookNow: book, scans, binIds });
     const diffs = s.snapshot_at && ['COUNTING', 'REVIEWING'].includes(s.status) ? this.compute(s, nowIso()).filter((d) => !d.auto_resolved) : [];
     const productNames = new Map((this.db.prepare('SELECT id, model_name FROM products').all() as any[]).map((p) => [p.id, p.model_name]));
     return {
@@ -367,6 +386,7 @@ export class StocktakeService {
   // ==========================================================
   private compute(s: StocktakeRow, asOf: string): DiffRow[] {
     const scope = this.scopeOf(s);
+    const binsOn = this.binsOn();
     const snapshot = this.db.prepare('SELECT * FROM stocktake_snapshot WHERE stocktake_id = ?').all(s.id) as SnapshotRow[];
     const scans = this.scans(s.id);
     const sns = new Set<string>([...snapshot.filter((r) => r.serial_number).map((r) => r.serial_number!), ...scans.filter((x) => x.serial_number).map((x) => x.serial_number!)]);
@@ -391,7 +411,8 @@ export class StocktakeService {
       const d = this.db.prepare('SELECT * FROM devices WHERE serial_number = ?').get(sn) as any;
       if (d) devicesNow.set(sn, { product_id: d.product_model_id, warehouse_id: d.warehouse_id ?? null, bin_id: d.bin_id ?? 0, status_id: d.status_id });
     }
-    return computeDiffs({ scope, snapshotAt: s.snapshot_at!, asOf, snapshot, scans, serialMoves, qtyMoves, devicesNow });
+    const input = { scope, snapshotAt: s.snapshot_at!, asOf, snapshot, scans, serialMoves, qtyMoves, devicesNow };
+    return computeDiffs(binsOn ? input : computeInputWithoutBins(input));
   }
 
   private diffKey(d: { diff_type: string; serial_number?: string | null; product_id?: number | null; book_warehouse_id?: number | null; book_bin_id?: number | null }) {
@@ -434,6 +455,7 @@ export class StocktakeService {
     const s = this.get(id);
     const user = currentUser();
     const showAmount = user ? canViewAmounts(user) : false;
+    const binsOn = this.binsOn();
     const rows = this.db.prepare(`
       SELECT d.*, p.model_name, p.model_code, bw.name AS book_warehouse_name, fw.name AS found_warehouse_name, bb.code AS book_bin_code, fb.code AS found_bin_code
       FROM stocktake_diffs d LEFT JOIN products p ON p.id = d.product_id
@@ -446,6 +468,8 @@ export class StocktakeService {
       amount_visible: showAmount,
       diffs: rows.map((d) => ({
         ...d,
+        book_bin_code: binsOn ? d.book_bin_code : null,
+        found_bin_code: binsOn ? d.found_bin_code : null,
         auto_resolved: Boolean(d.auto_resolved),
         recount_requested: Boolean(d.recount_requested),
         amount: showAmount ? d.amount : null,
@@ -541,7 +565,7 @@ export class StocktakeService {
     const s = this.get(id);
     this.assertReviewer(s);
     if (s.status !== 'REVIEWING') throw new FlowError(409, '只有待复核的盘点单可以退回重盘');
-    const bins = (input.bin_ids ?? []).map(Number);
+    const bins = this.binsOn() ? (input.bin_ids ?? []).map(Number) : [];
     const products = (input.product_ids ?? []).map(Number);
     this.tx(() => {
       const where: string[] = ['stocktake_id = ?'];
@@ -610,6 +634,7 @@ export class StocktakeService {
     const s = this.get(id);
     const diffs = this.db.prepare('SELECT * FROM stocktake_diffs WHERE stocktake_id = ? AND auto_resolved = 0').all(id) as any[];
     const base = { ref_type: 'STOCKTAKE', ref_id: id } as const;
+    const binsOn = this.binsOn();
     for (const d of diffs) {
       const note = `盘点 ${s.stocktake_no}`;
       const bookPlace = d.book_warehouse_id ? { warehouse_id: d.book_warehouse_id, bin_id: d.book_bin_id ?? 0 } : null;
@@ -631,7 +656,7 @@ export class StocktakeService {
         if (d.diff_type === 'LOCATION') {
           // 已不在库，或已被其他单据移到实盘位置：无需更正
           if (!dev || dev.status_id !== 'STOCK') continue;
-          if (foundPlace && dev.warehouse_id === foundPlace.warehouse_id && (dev.bin_id ?? 0) === foundPlace.bin_id) continue;
+          if (foundPlace && dev.warehouse_id === foundPlace.warehouse_id && (!binsOn || (dev.bin_id ?? 0) === foundPlace.bin_id)) continue;
           docId = this.ledger.postStockDocument({ ...base, prefix: 'WZ', business_type: 'LOCATION_ADJUST', direction: 'MOVE', remarks: `${note} 位置更正`, lines: [{ product_id: dev.product_model_id, serial_numbers: [d.serial_number], from: { warehouse_id: dev.warehouse_id, bin_id: dev.bin_id ?? 0 }, to: foundPlace }] }).id;
         } else if (dev && RESTORABLE_STATUS.includes(dev.status_id)) {
           docId = this.ledger.postStockDocument({ ...base, prefix: 'WZ', business_type: 'LOCATION_ADJUST', direction: 'IN', remarks: `${note} 状态更正为在库`, lines: [{ product_id: dev.product_model_id, serial_numbers: [d.serial_number], from: null, to: foundPlace }] }).id;

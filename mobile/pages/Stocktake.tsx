@@ -1,11 +1,12 @@
 // 扫码盘点：我的盘点任务；扫库位码切换当前库位、扫设备码 / 序列号记一台、扫物料码录数量、手动输入。
+// 未启用库位管理（默认）时只选仓库：不显示库位，扫到库位码只切换到它所在的仓库。
 // 扫码先进本机队列（键：用户 + 盘点单，断网不丢），联网后每 20 条一批上传，服务端按 client_scan_id 去重；
 // 服务端对这一条有结果（含“已上传过”“已盘过”）就移出队列。未知序列号补选型号、拍照；提交前提示本人范围内未盘的数量。
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Cloud, CloudOff, MapPin, RefreshCw } from 'lucide-react';
 import { parseScanText } from '../../shared/domain/deviceCode';
 import { DIFF_TYPE_LABELS, STOCKTAKE_KIND_LABELS, STOCKTAKE_STATUS_LABELS, type StocktakeDiffType } from '../../shared/domain/stocktake';
-import { getCached, http, loadJson, loadProducts, newId, productByCode, removeJson, saveJson, shortTime, uploadAttachment, type ProductLite } from '../lib';
+import { getCached, http, loadJson, loadProducts, newId, productByCode, removeJson, saveJson, shortTime, uploadAttachment, useBinManagement, type ProductLite } from '../lib';
 import { Card, Empty, Field, Item, Page, PhotoPicker, ProductSelect, Sheet, useApp } from '../ui';
 import { ScanInput } from './Scan';
 
@@ -107,6 +108,7 @@ export function StocktakePage({ id }: { id: number }) {
   const [showUncounted, setShowUncounted] = useState(false);
   const [needConfirm, setNeedConfirm] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const binsOn = useBinManagement();
 
   const setQueue = (next: QueuedScan[]) => {
     queueRef.current = next;
@@ -203,27 +205,32 @@ export function StocktakePage({ id }: { id: number }) {
     };
   }, [flush]);
 
-  // 当前位置：默认第一个盘点仓库、不分库位；切换后记在本机
+  // 当前位置：默认第一个盘点仓库、不分库位；切换后记在本机。未启用库位管理时库位一律 0（范围里的库位也不看）
   const scope = view?.scope ?? { warehouse_ids: [] };
   const scopeWarehouses: number[] = scope.warehouse_ids ?? [];
-  const defaultBin = (w: number) => (scope.bin_ids?.length ? binsOf(w)[0]?.id ?? scope.bin_ids[0] : 0);
+  const scopeBinIds: number[] = binsOn ? scope.bin_ids ?? [] : [];
+  const defaultBin = (w: number) => (scopeBinIds.length ? binsOf(w)[0]?.id ?? scopeBinIds[0] : 0);
   useEffect(() => {
-    if (!view) return;
-    const valid = loc && scopeWarehouses.includes(loc.warehouse_id) && (!scope.bin_ids?.length || scope.bin_ids.includes(loc.bin_id));
-    if (!valid) setLocation(scopeWarehouses[0] ?? 0, defaultBin(scopeWarehouses[0] ?? 0), false);
-  }, [view, whs]);
+    if (!view || binsOn === null) return;
+    const valid = loc && scopeWarehouses.includes(loc.warehouse_id) && (binsOn ? !scopeBinIds.length || scopeBinIds.includes(loc.bin_id) : loc.bin_id === 0);
+    if (!valid) {
+      const w = loc && scopeWarehouses.includes(loc.warehouse_id) ? loc.warehouse_id : scopeWarehouses[0] ?? 0;
+      setLocation(w, defaultBin(w), false);
+    }
+  }, [view, whs, binsOn]);
 
   const whName = (w: number) => whs.get(w)?.name ?? view?.warehouse_names?.[scopeWarehouses.indexOf(w)] ?? `仓库#${w}`;
   const binCode = (w: number, b: number) => (b ? whs.get(w)?.bins.find((x) => x.id === b)?.code ?? `库位#${b}` : '不分库位');
-  const placeText = loc ? `${whName(loc.warehouse_id)} / ${binCode(loc.warehouse_id, loc.bin_id)}` : '';
-  const binsOf = (w: number) => (whs.get(w)?.bins ?? []).filter((b) => b.status !== 'DISABLED' && (!scope.bin_ids?.length || scope.bin_ids.includes(b.id)));
+  const placeOf = (w: number, b: number) => (binsOn ? `${whName(w)} / ${binCode(w, b)}` : whName(w));
+  const placeText = loc ? placeOf(loc.warehouse_id, loc.bin_id) : '';
+  const binsOf = (w: number) => (binsOn ? (whs.get(w)?.bins ?? []).filter((b) => b.status !== 'DISABLED' && (!scopeBinIds.length || scopeBinIds.includes(b.id))) : []);
 
   function setLocation(warehouseId: number, binId: number, announce = true) {
-    const next = { warehouse_id: warehouseId, bin_id: binId };
+    const next = { warehouse_id: warehouseId, bin_id: binsOn ? binId : 0 };
     setLocState(next);
     saveJson(`stocktake-loc:${id}`, next);
     if (announce) {
-      setHint({ tone: 'ok', text: `当前位置：${whName(warehouseId)} / ${binCode(warehouseId, binId)}` });
+      setHint({ tone: 'ok', text: `当前位置：${placeOf(next.warehouse_id, next.bin_id)}` });
       navigator.vibrate?.(40);
     }
   }
@@ -246,22 +253,27 @@ export function StocktakePage({ id }: { id: number }) {
     void flush();
   };
 
-  /** 库位码：先用本机的库位清单解析，没有再问服务端 */
+  /** 库位码：先用本机的库位清单解析，没有再问服务端；未启用库位管理时只切换仓库 */
   const switchBin = async (raw: string) => {
     const m = /^EMS-BIN:([^:]+):(.+)$/i.exec(raw.trim());
+    if (!binsOn) {
+      const w = m ? [...whs.values()].find((x) => x.code === m[1]) : null;
+      if (!w || !scopeWarehouses.includes(w.id)) return setHint({ tone: 'bad', text: '未启用库位管理，库位码只用来切换仓库；这个仓库不在本次盘点范围' });
+      return setLocation(w.id, 0);
+    }
     if (m) {
       for (const w of whs.values()) {
         if (w.code !== m[1]) continue;
         const bin = w.bins.find((b) => b.code === m[2]);
         if (!bin) return setHint({ tone: 'bad', text: `${w.name} 没有库位 ${m[2]}` });
-        if (scope.bin_ids?.length && !scope.bin_ids.includes(bin.id)) return setHint({ tone: 'bad', text: `库位 ${bin.code} 不在本次盘点范围` });
+        if (scopeBinIds.length && !scopeBinIds.includes(bin.id)) return setHint({ tone: 'bad', text: `库位 ${bin.code} 不在本次盘点范围` });
         return setLocation(w.id, bin.id);
       }
     }
     try {
       const r = await http<{ warehouse_id: number; warehouse_name: string; bin_id: number; bin_code: string }>(`/bin-code/resolve?text=${encodeURIComponent(raw.trim())}`);
       if (!scopeWarehouses.includes(r.warehouse_id)) return setHint({ tone: 'bad', text: `${r.warehouse_name} 不在本次盘点范围` });
-      if (scope.bin_ids?.length && !scope.bin_ids.includes(r.bin_id)) return setHint({ tone: 'bad', text: `库位 ${r.bin_code} 不在本次盘点范围` });
+      if (scopeBinIds.length && !scopeBinIds.includes(r.bin_id)) return setHint({ tone: 'bad', text: `库位 ${r.bin_code} 不在本次盘点范围` });
       setLocation(r.warehouse_id, r.bin_id);
     } catch (e: any) {
       setHint({ tone: 'bad', text: e.status === 0 ? '网络不通，无法识别这个库位码，请在上方手动选择库位' : e.message });
@@ -363,7 +375,7 @@ export function StocktakePage({ id }: { id: number }) {
         <div className="m-muted m-small">
           盘点人 {(view.assignments ?? []).map((a: any) => `${a.user_name}${a.submitted_at ? '（已提交）' : ''}`).join('、')} · 复核人 {view.reviewer_name}
         </div>
-        {myAssignment?.bin_ids?.length > 0 && (
+        {binsOn && myAssignment?.bin_ids?.length > 0 && (
           <div className="m-muted m-small">你负责的库位：{myAssignment.bin_ids.map((b: number) => scopeWarehouses.map((w) => whs.get(w)?.bins.find((x) => x.id === b)?.code).find(Boolean) ?? `#${b}`).join('、')}</div>
         )}
       </Card>
@@ -402,26 +414,28 @@ export function StocktakePage({ id }: { id: number }) {
       {canScan && loc && (
         <Card>
           <div className="m-place"><MapPin size={18} />{placeText}</div>
-          <div className="m-grid2" style={{ marginTop: 8 }}>
+          <div className={binsOn ? 'm-grid2' : undefined} style={{ marginTop: 8 }}>
             <Field label="仓库">
               <select className="m-input" value={loc.warehouse_id} onChange={(e) => setLocation(Number(e.target.value), defaultBin(Number(e.target.value)))}>
                 {scopeWarehouses.map((w) => <option key={w} value={w}>{whName(w)}</option>)}
               </select>
             </Field>
-            <Field label="库位">
-              <select className="m-input" value={loc.bin_id} onChange={(e) => setLocation(loc.warehouse_id, Number(e.target.value))}>
-                {!scope.bin_ids?.length && <option value={0}>不分库位</option>}
-                {binsOf(loc.warehouse_id).map((b) => <option key={b.id} value={b.id}>{b.code}</option>)}
-              </select>
-            </Field>
+            {binsOn && (
+              <Field label="库位">
+                <select className="m-input" value={loc.bin_id} onChange={(e) => setLocation(loc.warehouse_id, Number(e.target.value))}>
+                  {!scopeBinIds.length && <option value={0}>不分库位</option>}
+                  {binsOf(loc.warehouse_id).map((b) => <option key={b.id} value={b.id}>{b.code}</option>)}
+                </select>
+              </Field>
+            )}
           </div>
-          <div className="m-muted m-small" style={{ marginTop: 4 }}>扫库位码可直接切换库位</div>
+          {binsOn && <div className="m-muted m-small" style={{ marginTop: 4 }}>扫库位码可直接切换库位</div>}
         </Card>
       )}
 
       {canScan && (
         <>
-          <ScanInput onCode={onCode} label="扫码盘点" placeholder="序列号、物料编码或库位码" continuous />
+          <ScanInput onCode={onCode} label="扫码盘点" placeholder={binsOn ? '序列号、物料编码或库位码' : '序列号或物料编码'} continuous />
           <button className="m-btn block" onClick={() => setQtySheet({ product: null, quantity: '' })}>录入数量（配件、辅材）</button>
         </>
       )}
@@ -435,7 +449,7 @@ export function StocktakePage({ id }: { id: number }) {
             <div className={`m-stat ${progress?.diffs ? 'bad' : ''}`}><b>{progress?.diffs ?? '—'}</b>差异</div>
           </div>
           {breakdown && <div className="m-muted m-small" style={{ marginTop: 6 }}>差异：{breakdown}</div>}
-          {myAssignment?.bin_ids?.length > 0 && <div className="m-muted m-small">未盘只统计你负责的库位</div>}
+          {binsOn && myAssignment?.bin_ids?.length > 0 && <div className="m-muted m-small">未盘只统计你负责的库位</div>}
         </Card>
       )}
 
@@ -489,7 +503,7 @@ export function StocktakePage({ id }: { id: number }) {
             <Field label={`实盘数量${qtySheet.product?.unit ? `（${qtySheet.product.unit}）` : ''}`}>
               <input className="m-input" inputMode="decimal" value={qtySheet.quantity} onChange={(e) => setQtySheet({ ...qtySheet, quantity: e.target.value })} placeholder="数一数，填实际数量" autoFocus />
             </Field>
-            <div className="m-muted m-small">同一库位同一物料重复录入，以最后一次为准。</div>
+            <div className="m-muted m-small">同一{binsOn ? '库位' : '仓库'}同一物料重复录入，以最后一次为准。</div>
             <button className="m-btn primary block" onClick={saveQuantity}>记录</button>
           </>
         )}

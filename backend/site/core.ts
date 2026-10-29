@@ -2,6 +2,7 @@
 // 现场运维公共部分（S6）：依赖注入、编号、档案与终端客户查询、事件、日志
 // --------------------------------------------
 import type Database from 'better-sqlite3';
+import { planExecutor, staffTerminalIds, type PlanActor } from '../../shared/domain/siteOps';
 import type { WorkCalendar } from '../../shared/domain/workCalendar';
 import { localDate } from '../../shared/domain/workCalendar';
 import { actorCan, actorId, actorName, currentUser } from '../auth';
@@ -77,8 +78,28 @@ export class SiteCore {
   /** 默认运维工程师；档案未填时为运维负责人 */
   engineerOf(terminalId: number | null | undefined): number | null {
     const p = this.profile(terminalId);
-    if (p?.engineer_id && this.db.prepare(`SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'`).get(p.engineer_id)) return p.engineer_id;
+    if (p?.engineer_id && this.activeUser(p.engineer_id)) return p.engineer_id;
     return this.deps.opsLeadId();
+  }
+
+  activeUser(id: number | null | undefined) {
+    return Boolean(id && this.db.prepare(`SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'`).get(id));
+  }
+
+  /** 巡查养护计划派给谁：驻场优先 → 默认运维工程师 → 运维负责人（规则见 shared/domain/siteOps.ts planExecutor） */
+  planExecutorOf(terminalId: number | null | undefined) {
+    return planExecutor(this.profile(terminalId), (id) => this.activeUser(id), this.deps.opsLeadId());
+  }
+
+  /** 用户驻场的医院 */
+  staffTerminalsOf(userId: number): number[] {
+    return staffTerminalIds(userId, this.db.prepare(`SELECT terminal_customer_id, site_staff_ids FROM site_profiles WHERE site_staff_ids IS NOT NULL AND site_staff_ids <> '[]'`).all() as any[]);
+  }
+
+  /** 当前操作人（判断能否执行巡查养护计划，规则见 canExecutePlan） */
+  planActor(): PlanActor {
+    const me = this.me();
+    return { id: me.id, opsLead: this.isOpsLead(), staffTerminalIds: this.staffTerminalsOf(me.id) };
   }
 
   device(idOrSn: number | string) {

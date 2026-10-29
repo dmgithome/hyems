@@ -96,7 +96,7 @@ describe('我的待办（WP6）', () => {
     productId = (await admin.ok<{ id: number }>('/products', { method: 'POST', body: { model_code: `WP6-${randomUUID().slice(0, 6)}`, model_name: '智能耗材柜', bom: [], standard_price: 100 } })).id;
 
     await createUser('A', ['APPROVER']);
-    // E：运维工程师，只能看一院；E2：运维工程师（默认部门范围）；S：驻场（没有巡查权限）
+    // E：运维工程师，只能看一院；E2：运维工程师（默认部门范围）；S：一院驻场（有巡查权限）
     await createUser('E', ['ENGINEER'], { data_scopes: [{ scope_type: 'TERMINAL_CUSTOMER', ref_id: t1 }] });
     await createUser('E2', ['ENGINEER']);
     await createUser('S', ['SITE_STAFF']);
@@ -113,7 +113,7 @@ describe('我的待办（WP6）', () => {
     purchaseId = c.id;
     await admin.ok(`/contracts/purchase/${c.id}/flow/submit`, { method: 'POST', body: {} });
 
-    // 巡查计划：E 在一院 2 项（1 项已逾期）、二院 1 项；未到执行期、已完成的不算；派给 S 的计划（S 没有巡查权限）不显示
+    // 巡查计划：E 在一院 2 项（1 项已逾期）、二院 1 项；未到执行期、已完成的不算；派给 S 的一院计划 E 看不到（E 不是一院驻场）
     plan(U.E.id, t1, addDays(today, -20), yesterday, 'OVERDUE');
     plan(U.E.id, t1, addDays(today, -2), addDays(today, 10));
     plan(U.E.id, t2, today, addDays(today, 3));
@@ -217,13 +217,18 @@ describe('我的待办（WP6）', () => {
     expect((await U.E.client.ok<any>('/my-todos')).items.some((t: any) => t.type === 'SITE_ISSUE')).toBe(false);
   });
 
-  it('驻场：只有本院 SPD 核查；没有巡查权限时不显示派给自己的计划', async () => {
+  it('驻场：本院 SPD 核查；本院的巡查计划（不论派给谁）按医院汇总，别的医院的看不到', async () => {
     const r = await U.S.client.ok<any>('/my-todos');
     const spd = r.items.filter((t: any) => t.type === 'SPD_CHECK');
     expect(spd).toHaveLength(1);
     expect(spd[0]).toMatchObject({ title: 'SPD 核查 · 2026-09', subtitle: '待办一院', target: { tab: 'spd-checks' } });
     expect(spd[0].mobile_path).toBe(`#/spd-check/${spd[0].id}`);
-    expect(r.items.some((t: any) => t.type === 'PLAN')).toBe(false);
+    // 一院：派给 E 的 2 项（1 项逾期）+ 派给 S 的 1 项；二院不是 S 驻场的医院
+    const plans = r.items.filter((t: any) => t.type === 'PLAN');
+    expect(plans).toHaveLength(1);
+    expect(plans[0]).toMatchObject({ id: t1, count: 3, overdue: true, subtitle: '待办一院', mobile_path: '#/plans' });
+    // 默认不需要院方确认：没有待院方确认的待办
+    expect(r.items.some((t: any) => t.type === 'SITE_CONFIRM')).toBe(false);
     // 其他工程师不是驻场，看不到
     expect((await U.E2.client.ok<any>('/my-todos')).items.some((t: any) => t.type === 'SPD_CHECK')).toBe(false);
   });
