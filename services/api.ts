@@ -57,7 +57,7 @@ import type {
     StocktakeSchedule, StocktakeScheduleInput, AssetCheck, BinMoveInput, StocktakeScanInput, StocktakeScanResult,
     // 现场运维（S6）
     SiteProfileRow, SiteProfile, SiteProfileInput, SiteOpenWork, SiteLocation, SiteLocationInput, DeviceSiteView,
-    CheckItem, CheckItemInput, PlanRule, RepairLevelRule, EmergencyPlanSetting, AnnualPlanView,
+    CheckItem, CheckItemInput, PlanRule, RepairLevelRule, EmergencyPlanSetting, AnnualPlanView, SopGuide, QuizQuestion,
     SiteConfirmation, SiteConfirmRequest, Acceptance, AcceptanceCandidate, AcceptanceContract, AcceptanceCreateInput, AcceptanceConfirmInput,
     MaintenancePlan, InspectionRecordRow, InspectionRecord, SiteIssue, SiteIssueInput, RepairSiteView, RepairOut,
     Training, TrainingInput, AttendeeInput, NewStaff, SpdCheck, SpdCheckInput, AssessmentBoard,
@@ -87,6 +87,13 @@ export interface ContractStockTask {
 export interface BinManagementSetting {
     enabled: boolean;
     stock_in_bins: number;
+    warning: string | null;
+}
+
+/** 功能区管理开关；stock_in_zones：系统功能区（待检/不合格/维修/在途）上的在库件数 */
+export interface ZoneManagementSetting {
+    enabled: boolean;
+    stock_in_zones: number;
     warning: string | null;
 }
 
@@ -613,7 +620,7 @@ export const api = {
     enableUser: (id: number) => mutate<UserDetail>(`/users/${id}/enable`, json('POST'), ['users']),
     getRoles: () => request('/roles') as Promise<Role[]>,
     getPermissions: () => request('/permissions') as Promise<PermissionDef[]>,
-    createRole: (data: { code: string; name: string; description?: string; permissions: string[] }) =>
+    createRole: (data: { code?: string; name: string; description?: string; permissions: string[] }) =>
         mutate<Role>('/roles', json('POST', data), ['users']),
     updateRole: (code: string, data: { name: string; description?: string; permissions: string[] }) =>
         mutate<Role>(`/roles/${code}`, json('PUT', data), ['users']),
@@ -630,6 +637,8 @@ export const api = {
     getWorkCalendar: () => request('/work-calendar') as Promise<WorkCalendarView>,
     saveWorkCalendar: (data: { segments: Array<[string, string]>; workdays: number[]; days?: Array<{ date: string; is_workday: boolean | null; remark?: string | null }> }) =>
         mutate<WorkCalendarView>('/work-calendar', json('PUT', data), ['contracts']),
+    importWorkCalendar: (days: Array<{ date: string; is_workday: boolean | null; remark?: string | null }>) =>
+        mutate<WorkCalendarView>('/work-calendar/import', json('POST', { days }), ['contracts']),
     getContractFlow: (type: FlowContractType, id: number) => request(`/contracts/${type}/${id}/flow`) as Promise<FlowAxis>,
     previewContractFlow: (type: FlowContractType, id: number) => request(`/contracts/${type}/${id}/flow/preview`, json('POST', {})) as Promise<FlowPreview>,
     submitContractFlow: (type: FlowContractType, id: number, urgent: boolean) =>
@@ -1139,7 +1148,7 @@ export const api = {
     getWarehouse: (id: number) => request(`/warehouses/${id}`) as Promise<WarehouseDetail>,
     createWarehouse: (data: WarehouseInput) => mutate<WarehouseDetail>('/warehouses', json('POST', data), ['warehouse', 'inventory']),
     updateWarehouse: (id: number, data: WarehouseInput) => mutate<WarehouseDetail>(`/warehouses/${id}`, json('PUT', data), ['warehouse', 'inventory']),
-    addWarehouseBin: (id: number, data: { code: string; remark?: string }) => mutate<WarehouseDetail>(`/warehouses/${id}/bins`, json('POST', data), ['warehouse']),
+    addWarehouseBin: (id: number, data: { code?: string; remark?: string }) => mutate<WarehouseDetail>(`/warehouses/${id}/bins`, json('POST', data), ['warehouse']),
     updateWarehouseBin: (id: number, binId: number, data: { remark?: string; status?: 'ACTIVE' | 'DISABLED' }) =>
         mutate<WarehouseDetail>(`/warehouses/${id}/bins/${binId}`, json('PUT', data), ['warehouse']),
     getBinLabels: (id: number) => request(`/warehouses/${id}/bin-labels`) as Promise<BinLabels>,
@@ -1158,6 +1167,9 @@ export const api = {
     /** 库位管理开关（默认不启用：库存只分仓库）；界面请用 hooks/useBinManagement 读取（只请求一次） */
     getBinManagement: () => request('/system-settings/bin-management') as Promise<BinManagementSetting>,
     setBinManagement: (enabled: boolean) => mutate<BinManagementSetting>('/system-settings/bin-management', json('PUT', { enabled }), ['warehouse', 'inventory', 'stocktake']),
+    /** 功能区管理开关（默认不启用：只展示常规仓与现场备件仓）；界面请用 hooks/useZoneManagement 读取 */
+    getZoneManagement: () => request('/system-settings/zone-management') as Promise<ZoneManagementSetting>,
+    setZoneManagement: (enabled: boolean) => mutate<ZoneManagementSetting>('/system-settings/zone-management', json('PUT', { enabled }), ['warehouse', 'inventory', 'stocktake']),
     getArrivalInspectionSetting: () => request('/system-settings/arrival-inspection') as Promise<{ enabled: boolean; check_items: Array<{ code: string; label: string }> }>,
     setArrivalInspection: (enabled: boolean) => mutate<{ enabled: boolean }>('/system-settings/arrival-inspection', json('PUT', { enabled }), ['warehouse']),
     getInspections: (status: 'PENDING' | 'FAIL' | 'ALL' = 'PENDING') => request(`/inspections?status=${status}`) as Promise<InspectionLine[]>,
@@ -1293,23 +1305,32 @@ export const api = {
     saveInspectionConfirmMode: (value: 'BATCH' | 'NONE') =>
         mutate<InspectionConfirmModeSetting>('/system-settings/inspection-confirm-mode', json('PUT', { value }), ['site']),
 
-    // 检查项、计划规则、年度运维计划
+    // 检查项、SOP 作业指导卡、计划规则、年度运维计划
     getCheckItems: (params: { device_category?: string; kind?: string; all?: boolean } = {}) =>
         request(`/check-items${toQuery({ device_category: params.device_category, kind: params.kind, all: params.all ? 1 : undefined })}`) as Promise<CheckItem[]>,
     createCheckItem: (data: CheckItemInput) => mutate<CheckItem>('/check-items', json('POST', data), ['site']),
     updateCheckItem: (id: number, data: CheckItemInput) => mutate<CheckItem>(`/check-items/${id}`, json('PUT', data), ['site']),
+    resetCheckItemsPreset: (device_category: string, kind: string) =>
+        mutate<{ items: CheckItem[]; sop: SopGuide | null }>('/check-items/reset-preset', json('POST', { device_category, kind }), ['site']),
+    getSopGuide: (category: string, kind: string) =>
+        request(`/sop-guides/${encodeURIComponent(category)}/${encodeURIComponent(kind)}`) as Promise<SopGuide | null>,
+    saveSopGuide: (data: Partial<SopGuide> & { device_category: string; kind: string }) =>
+        mutate<SopGuide>('/sop-guides', json('PUT', data), ['site']),
     getPlanRules: () => request('/plan-rules') as Promise<PlanRule[]>,
     savePlanRules: (rules: PlanRule[]) => mutate<PlanRule[]>('/plan-rules', json('PUT', { rules }), ['site']),
     getAnnualPlan: (year: number) => request(`/annual-plan?year=${year}`) as Promise<AnnualPlanView>,
     downloadAnnualPlan: (year: number) => downloadFile(`/annual-plan/export?year=${year}`, `年度运维计划-${year}.csv`),
 
-    // 维修时限、分级规则、考核评分项
+    // 维修时限、分级规则、考核评分项与随堂考题
     getRepairSla: () => request('/system-settings/repair-sla') as Promise<SlaConfig>,
     saveRepairSla: (data: Partial<SlaConfig>) => mutate<SlaConfig>('/system-settings/repair-sla', json('PUT', data), ['site']),
     getRepairLevelRules: () => request('/repair-level-rules') as Promise<RepairLevelRule[]>,
     saveRepairLevelRules: (rules: RepairLevelRule[]) => mutate<RepairLevelRule[]>('/repair-level-rules', json('PUT', { rules }), ['site']),
     getExamItems: () => request('/exam-items') as Promise<ExamItem[]>,
     saveExamItems: (items: ExamItem[]) => mutate<ExamItem[]>('/exam-items', json('PUT', { items }), ['site']),
+    getQuizQuestions: () => request('/quiz-questions') as Promise<QuizQuestion[]>,
+    saveQuizQuestions: (questions: Array<Partial<QuizQuestion>>) =>
+        mutate<QuizQuestion[]>('/quiz-questions', json('PUT', { questions }), ['site']),
 
     // 安装验收
     getAcceptances: (params: { status?: string; sales_contract_id?: number | null; terminal_customer_id?: number | null; mine?: boolean } = {}) =>
@@ -1360,12 +1381,14 @@ export const api = {
         mutate<BatchPlanUpdateResult>('/maintenance-plans/batch-reassign', json('POST', { plan_ids, to_user_id, reason }), ['site']),
     batchAdjustPlans: (plan_ids: number[], due_date: string, reason: string) =>
         mutate<BatchPlanUpdateResult>('/maintenance-plans/batch-adjust', json('POST', { plan_ids, due_date, reason }), ['site']),
-    /** 一键批量完成：检查项全部按正常生成记录并提交；需现场填写的计划跳过并说明原因 */
-    batchCompleteInspections: (plan_ids: number[], note?: string) =>
-        mutate<BatchCompleteResult>('/inspection-records/batch-complete', json('POST', { plan_ids, note }), ['site']),
+    /** 一键批量完成：检查项全部按正常生成记录并提交（可选附带共用现场照片或附件）；需现场填写的计划跳过并说明原因 */
+    batchCompleteInspections: (plan_ids: number[], note?: string, photo_ids?: number[]) =>
+        mutate<BatchCompleteResult>('/inspection-records/batch-complete', json('POST', { plan_ids, note, photo_ids }), ['site']),
     getInspectionRecords: (params: { device_id?: number | null; terminal_customer_id?: number | null; kind?: string; status?: string; month?: string; mine?: boolean } = {}) =>
         request(`/inspection-records${toQuery({ device_id: params.device_id, terminal_customer_id: params.terminal_customer_id, kind: params.kind, status: params.status, month: params.month, mine: params.mine ? 1 : undefined })}`) as Promise<InspectionRecordRow[]>,
     getInspectionRecord: (id: number) => request(`/inspection-records/${id}`) as Promise<InspectionRecord>,
+    addInspectionRecordAttachments: (id: number, photo_ids: number[]) =>
+        mutate<InspectionRecord>(`/inspection-records/${id}/attachments`, json('POST', { photo_ids }), ['site']),
     printInspectionRecord: (id: number) => openHtml(`/inspection-records/${id}/print`, `巡查养护记录-${id}.html`),
     correctInspectionRecord: (id: number, data: { reason: string; results?: CheckResultInput[]; note?: string }) =>
         mutate<InspectionRecord>(`/inspection-records/${id}/correct`, json('POST', data), ['site']),
@@ -1405,11 +1428,19 @@ export const api = {
     getTraining: (id: number) => request(`/trainings/${id}`) as Promise<Training>,
     createTraining: (data: TrainingInput) => mutate<Training>('/trainings', json('POST', data), ['site']),
     addTrainingPhotos: (id: number, photo_ids: number[]) => mutate<Training>(`/trainings/${id}/photos`, json('POST', { photo_ids }), ['site']),
+    addTrainingAttachments: (id: number, attachment_ids: number[]) =>
+        mutate<Training>(`/trainings/${id}/attachments`, json('POST', { attachment_ids }), ['site']),
+    setTrainingQuizEnabled: (id: number, quiz_enabled: boolean) =>
+        mutate<Training>(`/trainings/${id}/quiz-setting`, json('PUT', { quiz_enabled }), ['site']),
     addTrainingAttendee: (id: number, data: AttendeeInput) => mutate<Training>(`/trainings/${id}/attendees`, json('POST', data), ['site']),
     voidTrainingAttendee: (attendeeId: number, reason: string) =>
         mutate<Training>(`/training-attendees/${attendeeId}/void`, json('POST', { reason }), ['site']),
-    scoreTrainingAttendee: (attendeeId: number, data: { scores: Record<string, number>; retest?: boolean }) =>
+    scoreTrainingAttendee: (attendeeId: number, data: { scores: Record<string, number>; retest?: boolean; exam_note?: string; exam_photo_ids?: number[] }) =>
         mutate<{ result: { total: number; passed: boolean; failed_keys: string[] }; training: Training }>(`/training-attendees/${attendeeId}/scores`, json('POST', data), ['site']),
+    batchScoreTrainingAttendees: (trainingId: number, data: { attendee_ids: number[]; scores: Record<string, number>; exam_note?: string; exam_photo_ids?: number[]; retest?: boolean }) =>
+        mutate<{ scored_count: number; skipped_count: number; result: { total: number; passed: boolean; failed_keys: string[] }; training: Training }>(`/trainings/${trainingId}/batch-score`, json('POST', data), ['site']),
+    addTrainingAttendeeEvidence: (attendeeId: number, data: { exam_note?: string; exam_photo_ids?: number[] }) =>
+        mutate<Training>(`/training-attendees/${attendeeId}/evidence`, json('POST', data), ['site']),
     correctExamScore: (scoreId: number, data: { score: number; reason: string }) =>
         mutate<Training>(`/exam-scores/${scoreId}/correct`, json('POST', data), ['site']),
     printTraining: (id: number) => openHtml(`/trainings/${id}/print`, `培训签到-${id}.html`),

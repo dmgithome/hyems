@@ -297,7 +297,7 @@ export const RepairList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="ew-kicker">repair tickets</div>
+          <div className="ew-kicker">售后维修</div>
           <h1 className="ew-page-title">售后维修</h1>
           <p className="ew-page-subtitle">管理设备报修、维修进度及服务记录。</p>
         </div>

@@ -10,6 +10,7 @@ import { UserPicker } from '../UserPicker';
 import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from '../SerialInput';
 import { DevicePickerDialog } from '../DevicePickerDialog';
 import { TRANSFER_STATUS_LABELS, type TransferStatus } from '../../shared/domain/inventory';
+import { localDate } from '../../shared/domain/workCalendar';
 import type { TransferCreateInput, TransferOrder } from '../../types';
 import {
   BinSelect, EmptyRow, errMsg, FilterChips, fmtDate, fmtQty, fmtTime, PageHeader, Pill, ProductSelect,
@@ -25,7 +26,7 @@ import {
 
 type Filter = 'ALL' | 'MINE' | TransferStatus;
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localDate(Date.now());
 const addDays = (date: string, n: number) => {
   const d = new Date(`${date.slice(0, 10)}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
@@ -77,7 +78,7 @@ export const TransferPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="stock transfer"
+        kicker="仓间调拨"
         title="调拨"
         subtitle={`发出后库存转入“在途”，目标仓库负责人签收后入库；可部分签收或拒收（拒收退回源仓库）。发出人本身是目标仓库负责人时发出即签收。${binsOn ? '同一仓库内换库位用“移库”，一步完成。' : ''}手机端可扫码签收。`}
         actions={canTransfer && (

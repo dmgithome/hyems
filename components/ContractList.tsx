@@ -19,14 +19,17 @@ import {
   ContractDraftLinesEditor,
   calculateDraftLinesAmount,
   ContractDraftLineItem,
+  createEmptyDraftLine,
   toDraftContractLine,
 } from './ContractDraftLinesEditor';
+import { CompanyComboSelect } from './CompanyComboSelect';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
 import { DynamicFilterPanel } from './DynamicFilterPanel';
 import { useDynamicColumns } from '../hooks/useDynamicColumns';
 import { getColorMap } from './colorUtils';
 import { purchaseContractCreateSchema, salesContractCreateSchema } from '../shared/schemas/contract';
+import { localDate } from '../shared/domain/workCalendar';
 import { useCan, useCanViewAmounts, useStore } from '../store/useStore';
 import { useFocusTarget } from '../store/navFocus';
 import { UserPicker } from './UserPicker';
@@ -116,6 +119,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const [initialCustomFieldsSignature, setInitialCustomFieldsSignature] = useState('{}');
 
   const [customFields, setCustomFields] = useState<Record<string, any>>({});
+  const [visibleCustomFieldCount, setVisibleCustomFieldCount] = useState(0);
   // 款项计划（S3）：草稿随“保存合同”写入；变更模式随变更单提交
   const [termDrafts, setTermDrafts] = useState<PaymentTermDraft[]>([]);
   const [initialTermsSignature, setInitialTermsSignature] = useState('[]');
@@ -186,16 +190,18 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const buildDraftLinesSignature = useCallback(
     (lines: ContractDraftLineItem[]) =>
       JSON.stringify(
-        lines.map((line) => ({
-          id: line.id || null,
-          product_model_id: Number(line.product_model_id || 0),
-          product_name: line.product_name || '',
-          quantity: Number(line.quantity || 0),
-          unit_price: Number(line.unit_price || 0),
-          amount: Number(line.amount || 0),
-          delivered_quantity: Number(line.delivered_quantity || 0),
-          shipped_quantity: Number(line.shipped_quantity || 0),
-        }))
+        lines
+          .filter((line) => Number(line.product_model_id || 0) > 0)
+          .map((line) => ({
+            id: line.id || null,
+            product_model_id: Number(line.product_model_id || 0),
+            product_name: line.product_name || '',
+            quantity: Number(line.quantity || 0),
+            unit_price: Number(line.unit_price || 0),
+            amount: Number(line.amount || 0),
+            delivered_quantity: Number(line.delivered_quantity || 0),
+            shipped_quantity: Number(line.shipped_quantity || 0),
+          }))
       ),
     []
   );
@@ -287,7 +293,12 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
 
     setTerminalCustomersLoading(true);
     api.getTerminalCustomers(watchedCustomerId)
-      .then((list) => setTerminalCustomers(list))
+      .then((list) => {
+        setTerminalCustomers(list);
+        if (list.length === 1 && (customerChanged || !Number((watchedValues as any)?.terminal_customer_id))) {
+          setValue('terminal_customer_id', list[0].id, { shouldValidate: true, shouldDirty: customerChanged });
+        }
+      })
       .catch((err: any) => {
         console.error(err);
         setTerminalCustomers([]);
@@ -297,8 +308,24 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   }, [type, isWorkbenchActive, isFormMode, watchedCustomerId, terminalCustomerCacheKey, setValue]);
 
   const goodsAmount = useMemo(() => Number(calculateDraftLinesAmount(draftLines).toFixed(2)), [draftLines]);
-  const adjustmentAmountValue = Number((watchedValues as any)?.adjustment_amount || 0);
+  const rawAdjustment = Number((watchedValues as any)?.adjustment_amount ?? 0);
+  const adjustmentAmountValue = Number.isFinite(rawAdjustment) ? rawAdjustment : 0;
   const derivedTotalAmount = useMemo(() => Number((goodsAmount + adjustmentAmountValue).toFixed(2)), [goodsAmount, adjustmentAmountValue]);
+  const effectiveDraftLines = useMemo(
+    () => draftLines.filter((line) => Number(line.product_model_id || 0) > 0 && Number(line.quantity || 0) > 0),
+    [draftLines]
+  );
+  const effectiveDraftQty = useMemo(
+    () => effectiveDraftLines.reduce((sum, line) => sum + Number(line.quantity || 0), 0),
+    [effectiveDraftLines]
+  );
+  const termSumCents = useMemo(
+    () => termDrafts.reduce((sum, t) => sum + Math.round(Number(t.amount || 0) * 100), 0),
+    [termDrafts]
+  );
+  const termsMatched = termDrafts.length === 0 || termSumCents === Math.round(derivedTotalAmount * 100);
+  const supplierOptions = useMemo(() => companies.filter((item) => item.type_code === 'SUPPLIER'), [companies]);
+  const customerOptions = useMemo(() => companies.filter((item) => item.type_code === 'CUSTOMER'), [companies]);
   const customFieldsSignature = useMemo(() => JSON.stringify(customFields || {}), [customFields]);
   const draftLinesSignature = useMemo(() => buildDraftLinesSignature(draftLines), [draftLines, buildDraftLinesSignature]);
   const termsChanged = termsSignature(termDrafts) !== initialTermsSignature;
@@ -357,6 +384,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
         total_amount: payload.total_amount,
         adjustment_amount: payload.adjustment_amount || 0,
         created_at: payload.created_at,
+        warranty_years: payload.warranty_years ?? '',
         warranty_start_date: payload.warranty_start_date || '',
         warranty_end_date: payload.warranty_end_date || '',
         notes: payload.notes || '',
@@ -371,6 +399,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
       total_amount: payload.total_amount,
       adjustment_amount: payload.adjustment_amount || 0,
       signed_date: payload.signed_date,
+      warranty_years: payload.warranty_years ?? '',
       warranty_start_date: payload.warranty_start_date || '',
       warranty_end_date: payload.warranty_end_date || '',
       delivery_deadline: payload.delivery_deadline || '',
@@ -396,11 +425,9 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
   const openCreate = useCallback(() => {
     resetWorkbenchState();
     setOwnerId(currentUser && currentUser.id > 0 ? currentUser.id : null);
+    setDraftLines([createEmptyDraftLine(type)]);
 
-    const today = new Date().toISOString().split('T')[0];
-    const oneYearLater = new Date();
-    oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
-    const defaultWarrantyEnd = oneYearLater.toISOString().split('T')[0];
+    const today = localDate(Date.now());
 
     reset({
       contract_no: generateCode(type === 'purchase' ? 'PO' : 'SO'),
@@ -408,8 +435,9 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
       adjustment_amount: 0,
       created_at: today,
       signed_date: today,
-      warranty_start_date: type === 'sales' ? today : '',
-      warranty_end_date: type === 'sales' ? defaultWarrantyEnd : '',
+      warranty_years: 1,
+      warranty_start_date: null,
+      warranty_end_date: null,
       supplier_id: 0,
       customer_id: 0,
       terminal_customer_id: 0,
@@ -421,7 +449,14 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
 
     setActiveContractId(null);
     setWorkbenchMode('create');
-  }, [resetWorkbenchState, reset, type]);
+  }, [resetWorkbenchState, reset, type, currentUser]);
+
+  const setWarrantyYearsQuick = useCallback(
+    (years: number) => {
+      setValue('warranty_years', years, { shouldValidate: true, shouldDirty: true });
+    },
+    [setValue]
+  );
 
   const openContractWorkbench = useCallback(
     (contract: any, mode: Extract<WorkbenchMode, 'view' | 'edit' | 'change'>) => {
@@ -460,8 +495,17 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
 
   const onSubmit = async (data: any) => {
     try {
-      if (draftLines.length === 0) {
-        toast.error('请至少添加一条合同明细');
+      const effectiveLines = draftLines.filter((line) => Number(line.product_model_id || 0) > 0);
+      if (effectiveLines.length === 0) {
+        toast.error(type === 'purchase' ? '请至少填写一条有效采购明细' : '请至少填写一条有效销售明细');
+        return;
+      }
+      if (effectiveLines.some((line) => !(Number(line.quantity || 0) > 0) || Number(line.unit_price || 0) < 0)) {
+        toast.error('明细数量必须大于 0 且单价不能为负');
+        return;
+      }
+      if (termDrafts.length > 0 && !termsMatched) {
+        toast.error('款项计划合计与合同总额不一致，请调整后再保存');
         return;
       }
       if (isChangeMode && !changeReason.trim()) {
@@ -469,7 +513,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
         return;
       }
 
-      const normalizedLines = draftLines.map(({ client_key, amount, delivered_quantity, shipped_quantity, ...line }) => ({
+      const normalizedLines = effectiveLines.map(({ client_key, amount, delivered_quantity, shipped_quantity, ...line }) => ({
         ...line,
         quantity: Number(line.quantity || 0),
         unit_price: Number(line.unit_price || 0),
@@ -656,7 +700,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
       <section className="ew-workbench-shell space-y-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
-            <div className="ew-kicker">contracts workspace</div>
+            <div className="ew-kicker">合同管理</div>
             <h1 className="ew-page-title">{type === 'purchase' ? '采购合同' : '销售合同'}</h1>
             <p className="ew-page-subtitle">列表、详情、编辑、变更统一切换到同一工作台，减少弹窗层级。</p>
           </div>
@@ -669,7 +713,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
 
         <div className="ew-card space-y-4">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="ew-kicker">filters</div>
+            <div className="ew-kicker">筛选条件</div>
             <label className="ew-filter-field">
               <span>{type === 'purchase' ? '入库状态' : '出库状态'}</span>
               <select value={executionFilter} onChange={(e) => setExecutionFilter(e.target.value as ExecutionFilterOption)} className="ew-input">
@@ -835,7 +879,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
             返回列表
           </button>
           <div>
-            <div className="ew-kicker">contract workbench</div>
+            <div className="ew-kicker">合同工作台</div>
             <h2 className="ew-page-title">{getWorkbenchTitle(type, workbenchMode)}</h2>
             <p className="ew-page-subtitle">
               {isViewMode
@@ -888,7 +932,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
         <div className="ew-card">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ew-outline-soft)] pb-4">
             <div>
-              <div className="ew-kicker">actions</div>
+              <div className="ew-kicker">快捷操作</div>
               <div className="text-lg font-semibold text-[var(--ew-text-primary)]">{selectedContract.contract_no}</div>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -916,246 +960,414 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
     );
   };
 
-  const renderFormWorkbench = () => (
-    <div className="space-y-6">
-      {renderWorkbenchHeader()}
-
-      <form id="contractWorkbenchForm" onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-        {isChangeMode && (
-          <div className="ew-banner ew-banner-warning">
-            当前是发起变更单：提交后按“变更单经过的审批环节”审批，通过后才写入合同；审批期间合同按原内容继续执行。
-          </div>
-        )}
-
-        <section className="ew-card space-y-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="ew-kicker">basic information</div>
-              <h3 className="ew-section-title">合同头信息</h3>
+  const renderCompactFormHeader = () => {
+    const currentContractNo = String((watchedValues as any)?.contract_no || selectedContract?.contract_no || '');
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4" style={{ borderColor: 'var(--ew-outline-soft)' }}>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={handleReturnToList} className="ew-btn-outline">
+            ← 返回列表
+          </button>
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-xl font-semibold tracking-tight" style={{ color: 'var(--ew-text-primary)' }}>
+                {getWorkbenchTitle(type, workbenchMode)}
+              </h2>
+              <span className={`ew-pill ${getAuditToneClass(selectedContract?.audit_status || workbenchAuditStatus)}`}>
+                {getAuditLabel(selectedContract?.audit_status || workbenchAuditStatus)}
+              </span>
+              {currentContractNo && (
+                <span className="font-mono text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+                  {currentContractNo}
+                </span>
+              )}
             </div>
-            <span className={`ew-pill ${getAuditToneClass(workbenchAuditStatus)}`}>{getAuditLabel(workbenchAuditStatus)}</span>
+            <p className="mt-0.5 text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+              {type === 'purchase'
+                ? '按「供应商 → 采购明细与金额 → 付款计划」顺序录入，明细变动会自动重算总额与按比例付款计划。'
+                : '按「客户与项目 → 销售明细与金额 → 收款计划」顺序录入，明细变动会自动重算总额与按比例收款计划。'}
+            </p>
           </div>
+        </div>
+      </div>
+    );
+  };
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            <label className="ew-field">
-              <span>合同编号</span>
-              <input {...register('contract_no')} readOnly className="ew-input ew-input-readonly" />
-            </label>
-            <label className="ew-field">
-              <span>签订日期</span>
-              <input type="date" {...register(type === 'purchase' ? 'created_at' : 'signed_date')} className="ew-input" />
-            </label>
-            {workbenchMode === 'create' && (
-              <label className="ew-field">
-                <span>合同负责人</span>
-                <UserPicker value={ownerId} onChange={setOwnerId} roles={CONTRACT_OWNER_ROLES} placeholder="默认本人" />
-              </label>
-            )}
-          </div>
+  const renderFormWorkbench = () => {
+    const isCreateOrDraftEdit = workbenchMode === 'create' || (workbenchMode === 'edit' && workbenchAuditStatus === 'DRAFT');
+    const yuan = (n: number) => `¥${Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-          {type === 'purchase' ? (
-            <label className="ew-field">
-              <span>供应商</span>
-              <select {...register('supplier_id')} disabled={workbenchMode !== 'create'} className="ew-input">
-                <option value={0}>选择供应商...</option>
-                {companies.filter((item) => item.type_code === 'SUPPLIER').map((item) => (
-                  <option key={item.id} value={item.id}>{item.name}</option>
-                ))}
-              </select>
-              {(errors as any).supplier_id && <span className="ew-error-text">{(errors as any).supplier_id.message as string}</span>}
-            </label>
-          ) : (
-            <div className="grid gap-4 lg:grid-cols-2">
-              <label className="ew-field">
-                <span>客户</span>
-                <select {...register('customer_id')} disabled={workbenchMode !== 'create'} className="ew-input">
-                  <option value={0}>选择客户...</option>
-                  {companies.filter((item) => item.type_code === 'CUSTOMER').map((item) => (
-                    <option key={item.id} value={item.id}>{item.name}</option>
-                  ))}
-                </select>
-                {(errors as any).customer_id && <span className="ew-error-text">{(errors as any).customer_id.message as string}</span>}
-              </label>
+    return (
+      <div className="space-y-5 pb-4">
+        {isCreateOrDraftEdit ? renderCompactFormHeader() : renderWorkbenchHeader()}
 
-              <label className="ew-field">
-                <span>终端客户</span>
-                <select
-                  {...register('terminal_customer_id')}
-                  disabled={!watchedCustomerId || terminalCustomersLoading}
-                  onChange={(e) => {
-                    const nextValue = Number(e.target.value);
-                    setValue('terminal_customer_id', nextValue, { shouldValidate: true, shouldDirty: true });
-                  }}
-                  className="ew-input"
-                >
-                  <option value={0}>{terminalCustomersLoading ? '加载中...' : watchedCustomerId ? '选择终端客户...' : '请先选择客户'}</option>
-                  {terminalCustomers.map((item) => (
-                    <option key={item.id} value={item.id}>{item.name}</option>
-                  ))}
-                </select>
-                {(errors as any).terminal_customer_id && <span className="ew-error-text">{(errors as any).terminal_customer_id.message as string}</span>}
-              </label>
+        <form id="contractWorkbenchForm" onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+          {isChangeMode && (
+            <div className="ew-banner ew-banner-warning">
+              当前是发起变更单：提交后按“变更单经过的审批环节”审批，通过后才写入合同；审批期间合同按原内容继续执行。
             </div>
           )}
 
-          {type === 'sales' ? (
-            <>
-              <label className="ew-field">
-                <span>项目名称</span>
-                <input {...register('project_name')} className="ew-input" />
-                {(errors as any).project_name && <span className="ew-error-text">{(errors as any).project_name.message as string}</span>}
-              </label>
-              <div className="grid gap-4 lg:grid-cols-2">
+          {/* 1. 基本信息：3 列紧凑布局，高频必填全在第一行 */}
+          <section className="ew-card space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="ew-section-title">1. 基本信息</h3>
+              <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+                <span style={{ color: 'var(--ew-error)' }}>*</span> 为必填项
+              </span>
+            </div>
+
+            {type === 'purchase' ? (
+              <>
+                <div className="grid gap-4 md:grid-cols-3">
+                  <div className="ew-field">
+                    <span>供应商 <span style={{ color: 'var(--ew-error)' }}>*</span></span>
+                    <input type="hidden" {...register('supplier_id')} />
+                    <CompanyComboSelect
+                      companies={supplierOptions}
+                      value={Number((watchedValues as any)?.supplier_id || 0)}
+                      disabled={workbenchMode !== 'create'}
+                      placeholder="输入供应商名称搜索选择…"
+                      onChange={(id) => setValue('supplier_id', id, { shouldValidate: true, shouldDirty: true })}
+                    />
+                    {(errors as any).supplier_id && <span className="ew-error-text">{(errors as any).supplier_id.message as string}</span>}
+                  </div>
+                  <label className="ew-field">
+                    <span>签订日期 <span style={{ color: 'var(--ew-error)' }}>*</span></span>
+                    <input type="date" {...register('created_at')} className="ew-input" />
+                  </label>
+                  <label className="ew-field">
+                    <span>合同负责人</span>
+                    {workbenchMode === 'create' ? (
+                      <UserPicker value={ownerId} onChange={setOwnerId} roles={CONTRACT_OWNER_ROLES} placeholder="默认本人" />
+                    ) : (
+                      <input type="text" readOnly disabled value={selectedContract?.owner_name || currentUser?.display_name || '-'} className="ew-input ew-input-readonly" />
+                    )}
+                  </label>
+                </div>
+
+                <div className="grid gap-4 md:grid-cols-3">
+                  <label className="ew-field">
+                    <span>合同编号</span>
+                    <input {...register('contract_no')} readOnly className="ew-input ew-input-readonly font-mono" />
+                  </label>
+                  <div className="ew-field">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[0.8125rem] font-medium" style={{ color: 'var(--foreground)' }}>维保期限（年）</span>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3].map((yr) => (
+                          <button
+                            key={yr}
+                            type="button"
+                            onClick={() => setWarrantyYearsQuick(yr)}
+                            className={`ew-btn-sm px-2 py-0.5 text-xs ${Number((watchedValues as any)?.warranty_years) === yr ? 'ew-btn-secondary' : 'ew-btn-outline'}`}
+                          >
+                            {yr}年
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      {...register('warranty_years')}
+                      placeholder="如 1、2、3"
+                      className="ew-input font-mono"
+                    />
+                    {(errors as any).warranty_years && <span className="ew-error-text">{(errors as any).warranty_years.message as string}</span>}
+                  </div>
+                  <div className="ew-field">
+                    <span>维保起止日期（验收合格自动起算）</span>
+                    <input
+                      type="text"
+                      readOnly
+                      disabled
+                      className="ew-input ew-input-readonly font-mono"
+                      value={
+                        (watchedValues as any)?.warranty_start_date && (watchedValues as any)?.warranty_end_date
+                          ? `${(watchedValues as any).warranty_start_date} ～ ${(watchedValues as any).warranty_end_date}`
+                          : ''
+                      }
+                      placeholder="待到货验收合格后自动计算"
+                    />
+                  </div>
+                </div>
+
                 <label className="ew-field">
-                  <span>维保开始日期</span>
-                  <input type="date" {...register('warranty_start_date')} className="ew-input" />
-                  {(errors as any).warranty_start_date && <span className="ew-error-text">{(errors as any).warranty_start_date.message as string}</span>}
-                </label>
-                <label className="ew-field">
-                  <span>维保结束日期</span>
-                  <input type="date" {...register('warranty_end_date')} className="ew-input" />
-                  {(errors as any).warranty_end_date && <span className="ew-error-text">{(errors as any).warranty_end_date.message as string}</span>}
-                </label>
-                <label className="ew-field lg:col-span-2">
-                  <span>交付截止日期</span>
-                  <input type="date" {...register('delivery_deadline')} className="ew-input" />
-                </label>
-                <label className="ew-field lg:col-span-2">
                   <span>备注</span>
-                  <textarea {...register('remarks')} rows={3} className="ew-input ew-textarea" />
+                  <textarea {...register('notes')} rows={2} className="ew-input ew-textarea" style={{ minHeight: '3.75rem' }} placeholder="可选：交货地点、特殊包装或质保约定…" />
                 </label>
+              </>
+            ) : (
+              <>
+                <div className="grid gap-4 md:grid-cols-3">
+                  <div className="ew-field">
+                    <span>客户 <span style={{ color: 'var(--ew-error)' }}>*</span></span>
+                    <input type="hidden" {...register('customer_id')} />
+                    <CompanyComboSelect
+                      companies={customerOptions}
+                      value={Number((watchedValues as any)?.customer_id || 0)}
+                      disabled={workbenchMode !== 'create'}
+                      placeholder="输入客户名称搜索选择…"
+                      onChange={(id) => setValue('customer_id', id, { shouldValidate: true, shouldDirty: true })}
+                    />
+                    {(errors as any).customer_id && <span className="ew-error-text">{(errors as any).customer_id.message as string}</span>}
+                  </div>
+
+                  <label className="ew-field">
+                    <span>终端客户 <span style={{ color: 'var(--ew-error)' }}>*</span></span>
+                    <select
+                      {...register('terminal_customer_id')}
+                      disabled={!watchedCustomerId || terminalCustomersLoading}
+                      onChange={(e) => {
+                        const nextValue = Number(e.target.value);
+                        setValue('terminal_customer_id', nextValue, { shouldValidate: true, shouldDirty: true });
+                      }}
+                      className="ew-input"
+                    >
+                      <option value={0}>{terminalCustomersLoading ? '加载中...' : watchedCustomerId ? '选择终端客户...' : '请先选择客户'}</option>
+                      {terminalCustomers.map((item) => (
+                        <option key={item.id} value={item.id}>{item.name}</option>
+                      ))}
+                    </select>
+                    {(errors as any).terminal_customer_id && <span className="ew-error-text">{(errors as any).terminal_customer_id.message as string}</span>}
+                  </label>
+
+                  <label className="ew-field">
+                    <span>合同负责人</span>
+                    {workbenchMode === 'create' ? (
+                      <UserPicker value={ownerId} onChange={setOwnerId} roles={CONTRACT_OWNER_ROLES} placeholder="默认本人" />
+                    ) : (
+                      <input type="text" readOnly disabled value={selectedContract?.owner_name || currentUser?.display_name || '-'} className="ew-input ew-input-readonly" />
+                    )}
+                  </label>
+                </div>
+
+                <div className="grid gap-4 md:grid-cols-3">
+                  <label className="ew-field">
+                    <span>合同编号</span>
+                    <input {...register('contract_no')} readOnly className="ew-input ew-input-readonly font-mono" />
+                  </label>
+                  <label className="ew-field">
+                    <span>签订日期 <span style={{ color: 'var(--ew-error)' }}>*</span></span>
+                    <input type="date" {...register('signed_date')} className="ew-input" />
+                  </label>
+                  <label className="ew-field">
+                    <span>交付截止日期</span>
+                    <input type="date" {...register('delivery_deadline')} className="ew-input" />
+                  </label>
+                </div>
+
+                <div className="grid gap-4 md:grid-cols-3">
+                  <label className="ew-field">
+                    <span>项目名称 <span style={{ color: 'var(--ew-error)' }}>*</span></span>
+                    <input {...register('project_name')} className="ew-input" placeholder="如：XX 医院智慧药房改造" />
+                    {(errors as any).project_name && <span className="ew-error-text">{(errors as any).project_name.message as string}</span>}
+                  </label>
+                  <div className="ew-field">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[0.8125rem] font-medium" style={{ color: 'var(--foreground)' }}>维保期限（年）</span>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3].map((yr) => (
+                          <button
+                            key={yr}
+                            type="button"
+                            onClick={() => setWarrantyYearsQuick(yr)}
+                            className={`ew-btn-sm px-2 py-0.5 text-xs ${Number((watchedValues as any)?.warranty_years) === yr ? 'ew-btn-secondary' : 'ew-btn-outline'}`}
+                          >
+                            {yr}年
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      {...register('warranty_years')}
+                      placeholder="如 1、2、3"
+                      className="ew-input font-mono"
+                    />
+                    {(errors as any).warranty_years && <span className="ew-error-text">{(errors as any).warranty_years.message as string}</span>}
+                  </div>
+                  <div className="ew-field">
+                    <span>维保起止日期（验收合格自动起算）</span>
+                    <input
+                      type="text"
+                      readOnly
+                      disabled
+                      className="ew-input ew-input-readonly font-mono"
+                      value={
+                        (watchedValues as any)?.warranty_start_date && (watchedValues as any)?.warranty_end_date
+                          ? `${(watchedValues as any).warranty_start_date} ～ ${(watchedValues as any).warranty_end_date}`
+                          : ''
+                      }
+                      placeholder="待安装验收通过后自动计算"
+                    />
+                  </div>
+                </div>
+
+                <label className="ew-field">
+                  <span>备注</span>
+                  <textarea {...register('remarks')} rows={2} className="ew-input ew-textarea" style={{ minHeight: '3.75rem' }} placeholder="可选：交付要求、安装验收约定或补充说明…" />
+                </label>
+              </>
+            )}
+          </section>
+
+          {/* 2. 明细与金额汇总（合二为一，先定合同总额再拆款项） */}
+          <section className="ew-card space-y-4">
+            <h3 className="ew-section-title">
+              2. {type === 'purchase' ? '采购明细与金额' : '销售明细与金额'} <span style={{ color: 'var(--ew-error)' }}>*</span>
+            </h3>
+            <ContractDraftLinesEditor
+              type={type}
+              lines={draftLines}
+              products={products}
+              productsLoading={productsLoading}
+              showExecutedColumn={workbenchMode !== 'create'}
+              onChange={setDraftLines}
+              summaryFooter={
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:min-w-[500px]">
+                  <div className="rounded-lg border px-3 py-2" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
+                    <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>明细货值合计</div>
+                    <div className="mt-1 font-mono text-base font-semibold" style={{ color: 'var(--ew-text-primary)' }}>
+                      {yuan(goodsAmount)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border px-3 py-2" style={{ borderColor: 'var(--ew-outline-soft)' }}>
+                    <label className="block text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+                      调整金额（运费/折扣）
+                      <input
+                        type="number"
+                        step="0.01"
+                        {...register('adjustment_amount')}
+                        placeholder="0"
+                        className="mt-1 w-full bg-transparent font-mono text-base font-semibold outline-none"
+                        style={{ color: 'var(--ew-text-primary)' }}
+                      />
+                    </label>
+                  </div>
+                  <div
+                    className="rounded-lg border px-3 py-2"
+                    style={{ borderColor: 'var(--ew-primary)', background: 'color-mix(in srgb, var(--ew-primary) 7%, transparent)' }}
+                  >
+                    <div className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>合同总额（自动计算）</div>
+                    <input type="hidden" {...register('total_amount')} />
+                    <div className="mt-1 font-mono text-base font-bold" style={{ color: 'var(--ew-primary)' }}>
+                      {yuan(derivedTotalAmount)}
+                    </div>
+                  </div>
+                </div>
+              }
+            />
+            {(!isCreateOrDraftEdit && (financialAmount > 0 || invoiceAmount > 0)) && (
+              <div className="grid gap-3 pt-1 sm:grid-cols-2">
+                <div className="ew-read-panel">{type === 'purchase' ? '已付款' : '已收款'}：{yuan(financialAmount)}</div>
+                <div className="ew-read-panel">{type === 'purchase' ? '已到票金额' : '已开票金额'}：{yuan(invoiceAmount)}</div>
               </div>
-            </>
-          ) : (
-            <div className="grid gap-4 lg:grid-cols-2">
-              <label className="ew-field">
-                <span>维保开始日期</span>
-                <input type="date" {...register('warranty_start_date')} className="ew-input" />
-              </label>
-              <label className="ew-field">
-                <span>维保结束日期</span>
-                <input type="date" {...register('warranty_end_date')} className="ew-input" />
-              </label>
-              <label className="ew-field lg:col-span-2">
-                <span>备注</span>
-                <textarea {...register('notes')} rows={3} className="ew-input ew-textarea" />
-              </label>
+            )}
+          </section>
+
+          {/* 3. 付款 / 收款计划（在总额确定之后，按比例自动跟随总额重算） */}
+          <section className="ew-card space-y-4">
+            <div>
+              <h3 className="ew-section-title">3. {type === 'purchase' ? '付款计划（可选）' : '收款计划（可选）'}</h3>
+              <p className="mt-0.5 text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+                按比例配置的款项会随明细与调整金额自动重算；不设置则按合同总额统计。
+              </p>
             </div>
+            <PaymentTermsEditor type={type} total={derivedTotalAmount} value={termDrafts} onChange={setTermDrafts} lockedIds={lockedTermIds} />
+          </section>
+
+          {isChangeMode && (
+            <section className="ew-card">
+              <label className="ew-field">
+                <span>变更原因 <span style={{ color: 'var(--ew-error)' }}>*</span></span>
+                <textarea
+                  value={changeReason}
+                  onChange={(e) => setChangeReason(e.target.value)}
+                  rows={3}
+                  className="ew-input ew-textarea"
+                  placeholder="请填写本次变更原因。"
+                />
+              </label>
+            </section>
           )}
-        </section>
 
-        <section className="ew-card space-y-4">
-          <div>
-            <div className="ew-kicker">line editor</div>
-            <h3 className="ew-section-title">合同明细</h3>
-          </div>
-          <ContractDraftLinesEditor
-            type={type}
-            lines={draftLines}
-            products={products}
-            productsLoading={productsLoading}
-            onChange={setDraftLines}
-          />
-        </section>
+          {/* 自定义字段：无配置字段时自动隐藏，不留空卡片 */}
+          <section className={`ew-card space-y-4 ${visibleCustomFieldCount === 0 ? 'hidden' : ''}`}>
+            <h3 className="ew-section-title">4. 自定义字段</h3>
+            <DynamicFieldRenderer
+              entityType={type === 'purchase' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT'}
+              values={customFields}
+              onChange={(key, value) => setCustomFields((prev) => ({ ...prev, [key]: value }))}
+              location={workbenchMode === 'create' ? 'FORM_CREATE' : 'FORM_EDIT'}
+              record={{ ...watchedValues, total_amount: derivedTotalAmount, adjustment_amount: adjustmentAmountValue }}
+              onVisibleCountChange={setVisibleCustomFieldCount}
+            />
+          </section>
 
-        <section className="ew-card space-y-4">
-          <div>
-            <div className="ew-kicker">payment terms</div>
-            <h3 className="ew-section-title">款项计划</h3>
+          {/* 吸底固定汇总与操作栏 */}
+          <div
+            className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-5 py-3 shadow-lg backdrop-blur"
+            style={{ background: 'color-mix(in srgb, var(--ew-surface) 94%, transparent)', borderColor: 'var(--ew-outline-soft)' }}
+          >
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              <span style={{ color: 'var(--ew-text-muted)' }}>
+                有效明细 <strong style={{ color: 'var(--ew-text-primary)' }}>{effectiveDraftLines.length}</strong> 项 · 合计 <strong className="font-mono" style={{ color: 'var(--ew-text-primary)' }}>{effectiveDraftQty}</strong> 件
+              </span>
+              <span style={{ color: 'var(--ew-text-muted)' }}>
+                合同总额 <strong className="ml-1 font-mono text-base font-bold" style={{ color: 'var(--ew-text-primary)' }}>{yuan(derivedTotalAmount)}</strong>
+              </span>
+              {termDrafts.length > 0 && (
+                <span className={`ew-pill ${termsMatched ? 'ew-pill-success' : 'ew-pill-danger'}`}>
+                  {termsMatched ? '款项计划已对齐' : '款项计划与总额不一致'}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button type="button" onClick={handleReturnToList} className="ew-btn-outline">取消</button>
+              <button type="submit" className="ew-btn-primary">
+                {isChangeMode ? '提交变更单' : type === 'purchase' ? '保存采购合同' : '保存销售合同'}
+              </button>
+            </div>
           </div>
-          <PaymentTermsEditor type={type} total={derivedTotalAmount} value={termDrafts} onChange={setTermDrafts} lockedIds={lockedTermIds} />
-        </section>
+        </form>
 
-        <section className="ew-card space-y-4">
-          <div>
-            <div className="ew-kicker">amount summary</div>
-            <h3 className="ew-section-title">金额汇总</h3>
-          </div>
-          <div className="grid gap-4 lg:grid-cols-3">
-            <label className="ew-field">
-              <span>明细货值合计</span>
-              <div className="ew-read-panel">¥{goodsAmount.toLocaleString()}</div>
-            </label>
-            <label className="ew-field">
-              <span>调整金额</span>
-              <input type="number" step="0.01" {...register('adjustment_amount')} className="ew-input" />
-            </label>
-            <label className="ew-field">
-              <span>合同总额</span>
-              <input type="number" step="0.01" {...register('total_amount')} readOnly className="ew-input ew-input-readonly" />
-            </label>
-          </div>
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="ew-read-panel">{type === 'purchase' ? '已付款' : '已收款'}：¥{financialAmount.toLocaleString()}</div>
-            <div className="ew-read-panel">{type === 'purchase' ? '已到票金额' : '已开票金额'}：¥{invoiceAmount.toLocaleString()}</div>
-          </div>
-          <p className="text-sm text-[var(--ew-text-muted)]">总额按“明细货值合计 + 调整金额”自动回填，财务累计继续通过详情区登记。</p>
-        </section>
+        {activeContractId && (
+          <section className="ew-card space-y-4">
+            <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <div className="ew-kicker">执行与财务</div>
+                <h3 className="ew-section-title">{type === 'purchase' ? '入库执行区' : '出库执行区'}</h3>
+              </div>
+              <span className={`ew-pill ${getAuditToneClass(workbenchAuditStatus)}`}>当前状态：{getAuditLabel(workbenchAuditStatus)}</span>
+            </div>
 
-        {isChangeMode && (
-          <section className="ew-card">
-            <label className="ew-field">
-              <span>变更原因</span>
-              <textarea
-                value={changeReason}
-                onChange={(e) => setChangeReason(e.target.value)}
-                rows={3}
-                className="ew-input ew-textarea"
-                placeholder="请填写本次变更原因。"
+            {hasUnsavedWorkbenchChanges ? (
+              <div className="ew-banner ew-banner-warning">你当前有未保存的主单或明细改动。先保存，再执行{type === 'purchase' ? '入库' : '出库'}，避免执行基于旧明细。</div>
+            ) : workbenchLinesLoading ? (
+              <div className="py-10 text-center text-[var(--ew-text-muted)]">加载明细中...</div>
+            ) : (
+              <ContractLinesTable
+                contractId={activeContractId}
+                type={type}
+                lines={draftLines as any}
+                auditStatus={workbenchAuditStatus}
+                onRefresh={() => {
+                  void refreshWorkbenchExecution();
+                }}
               />
-            </label>
+            )}
           </section>
         )}
-
-        <section className="ew-card space-y-4">
-          <div>
-            <div className="ew-kicker">custom fields</div>
-            <h3 className="ew-section-title">自定义字段</h3>
-          </div>
-          <DynamicFieldRenderer
-            entityType={type === 'purchase' ? 'PURCHASE_CONTRACT' : 'SALES_CONTRACT'}
-            values={customFields}
-            onChange={(key, value) => setCustomFields((prev) => ({ ...prev, [key]: value }))}
-            location={workbenchMode === 'create' ? 'FORM_CREATE' : 'FORM_EDIT'}
-            record={{ ...watchedValues, total_amount: derivedTotalAmount, adjustment_amount: adjustmentAmountValue }}
-          />
-        </section>
-
-        <div className="ew-toolbar justify-end">
-          <button type="button" onClick={handleReturnToList} className="ew-btn-outline">取消</button>
-          <button type="submit" className="ew-btn-primary">{isChangeMode ? '提交变更单' : '保存合同'}</button>
-        </div>
-      </form>
-
-      {activeContractId && (
-        <section className="ew-card space-y-4">
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <div className="ew-kicker">execution zone</div>
-              <h3 className="ew-section-title">{type === 'purchase' ? '入库执行区' : '出库执行区'}</h3>
-            </div>
-            <span className={`ew-pill ${getAuditToneClass(workbenchAuditStatus)}`}>当前状态：{getAuditLabel(workbenchAuditStatus)}</span>
-          </div>
-
-          {hasUnsavedWorkbenchChanges ? (
-            <div className="ew-banner ew-banner-warning">你当前有未保存的主单或明细改动。先保存，再执行{type === 'purchase' ? '入库' : '出库'}，避免执行基于旧明细。</div>
-          ) : workbenchLinesLoading ? (
-            <div className="py-10 text-center text-[var(--ew-text-muted)]">加载明细中...</div>
-          ) : (
-            <ContractLinesTable
-              contractId={activeContractId}
-              type={type}
-              lines={draftLines as any}
-              auditStatus={workbenchAuditStatus}
-              onRefresh={() => {
-                void refreshWorkbenchExecution();
-              }}
-            />
-          )}
-        </section>
-      )}
-    </div>
-  );
+      </div>
+    );
+  };
 
   const submitOwnerTransfer = async () => {
     if (!selectedContract || !ownerTransfer?.owner_id) return toast.error('请选择新的合同负责人');

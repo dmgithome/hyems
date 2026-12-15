@@ -18,6 +18,9 @@ export const ATTACHMENT_KINDS: Array<{ code: string; label: string }> = [
   { code: 'RESPONSIBILITY', label: '责任确认书' },
   { code: 'SELF_CHECK', label: '配置适配性自查表' },
   { code: 'EMERGENCY_PLAN', label: '应急制度' },
+  { code: 'SOP_DOC', label: 'SOP 作业指导书' },
+  { code: 'TRAINING_MATERIAL', label: '培训课件 / 讲义' },
+  { code: 'EXAM_EVIDENCE', label: '考核留痕附件' },
   { code: 'SCREENSHOT', label: '系统截图 / 对账单' },
   { code: 'OTHER', label: '其他' },
 ];

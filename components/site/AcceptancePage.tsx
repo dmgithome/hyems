@@ -65,7 +65,7 @@ export const AcceptancePage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="installation acceptance"
+        kicker="安装验收"
         title="安装验收"
         subtitle="设备装好测完，进入试运行；院方签字或短信确认后设备转为在用，记录投用日期、按合同计算维保截止，从下月起生成巡查计划，并完成合同流程“安装验收”环节。"
         actions={canAccept && <button type="button" className="ew-btn-primary" onClick={() => setCreating(true)}><Plus size={16} />新建验收单</button>}

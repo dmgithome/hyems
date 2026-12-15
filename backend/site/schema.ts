@@ -4,7 +4,7 @@
 // 维修分级 / 时限 / 日志 / 送修单、培训考核、SPD 核查、运维月报
 // --------------------------------------------
 import type Database from 'better-sqlite3';
-import { ACCEPTANCE_TEST_SEEDS, CHECK_ITEM_SEEDS, EXAM_ITEM_SEEDS, LEVEL_RULE_SEEDS, PLAN_RULE_SEEDS } from '../../shared/domain/siteSeeds';
+import { ACCEPTANCE_TEST_SEEDS, CHECK_ITEM_SEEDS, EXAM_ITEM_SEEDS, LEVEL_RULE_SEEDS, PLAN_RULE_SEEDS, QUIZ_QUESTION_SEEDS, SOP_GUIDE_SEEDS } from '../../shared/domain/siteSeeds';
 import { DEFAULT_INSPECTION_CONFIRM_MODE, DEVICE_CATEGORY_LABELS } from '../../shared/domain/siteOps';
 import { DEFAULT_SLA } from '../../shared/domain/repairSla';
 
@@ -74,6 +74,7 @@ export function initSiteSchema(db: Database.Database) {
       device_category TEXT NOT NULL,
       kind TEXT NOT NULL,
       seq INTEGER NOT NULL, item_group TEXT, name TEXT NOT NULL, standard TEXT,
+      abnormal_guide TEXT, evidence_hint TEXT,
       code TEXT,
       is_key INTEGER NOT NULL DEFAULT 0,
       result_type TEXT NOT NULL DEFAULT 'OK_NG',
@@ -81,6 +82,20 @@ export function initSiteSchema(db: Database.Database) {
       enabled INTEGER NOT NULL DEFAULT 1
     );
     CREATE INDEX IF NOT EXISTS idx_check_items ON check_items(device_category, kind, enabled);
+
+    CREATE TABLE IF NOT EXISTS sop_guides (
+      device_category TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      sop_code TEXT NOT NULL,
+      title TEXT NOT NULL,
+      version TEXT NOT NULL DEFAULT 'V1.0',
+      prep_notes TEXT,
+      steps_json TEXT NOT NULL DEFAULT '[]',
+      attachment_id INTEGER,
+      updated_by INTEGER,
+      updated_at TEXT,
+      PRIMARY KEY (device_category, kind)
+    );
 
     CREATE TABLE IF NOT EXISTS plan_rules (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -265,22 +280,58 @@ export function initSiteSchema(db: Database.Database) {
   addColumn(db, 'site_confirmations', 'batch_no', 'TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_site_confirm_batch ON site_confirmations(batch_no)');
 
+  // SOP 与现场留痕、培训随堂考核与附件留痕扩展
+  addColumn(db, 'check_items', 'abnormal_guide', 'TEXT');
+  addColumn(db, 'check_items', 'evidence_hint', 'TEXT');
+  addColumn(db, 'inspection_records', 'sop_snapshot_json', 'TEXT');
+  addColumn(db, 'trainings', 'attachment_ids', "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, 'trainings', 'quiz_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  addColumn(db, 'trainings', 'quiz_questions_json', 'TEXT');
+  addColumn(db, 'training_attendees', 'exam_mode', 'TEXT');
+  addColumn(db, 'training_attendees', 'exam_note', 'TEXT');
+  addColumn(db, 'training_attendees', 'exam_photo_ids', "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, 'training_attendees', 'quiz_answers_json', 'TEXT');
+
   seedSite(db);
 }
 
-/** 首次启动写入示例配置（幂等；已有数据不覆盖） */
+export function insertSeedCheckItems(db: Database.Database, filter?: { device_category: string; kind: string }) {
+  const ins = db.prepare(`
+    INSERT INTO check_items (device_category, kind, seq, item_group, name, standard, abnormal_guide, evidence_hint, code, is_key, result_type, unit, range_min, range_max, basis)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const [kind, byCat] of Object.entries(CHECK_ITEM_SEEDS)) {
+    if (filter && filter.kind !== kind) continue;
+    for (const [cat, items] of Object.entries(byCat ?? {})) {
+      if (filter && filter.device_category !== cat) continue;
+      (items ?? []).forEach((it, i) =>
+        ins.run(
+          cat, kind, i + 1, it.group, it.name, it.standard ?? null, it.abnormal_guide ?? null, it.evidence_hint ?? null,
+          it.code ?? null, it.is_key ? 1 : 0, it.result_type ?? 'OK_NG', it.unit ?? null, it.range_min ?? null, it.range_max ?? null, it.basis,
+        ),
+      );
+    }
+  }
+}
+
+/** 首次启动写入示例配置（幂等；旧版未发生过巡查且从未改过标准的 370 条冗长预置项自动升级为精简 SOP 版） */
 export function seedSite(db: Database.Database) {
   db.transaction(() => {
-    if (!(db.prepare('SELECT 1 FROM check_items LIMIT 1').get())) {
-      const ins = db.prepare(`
-        INSERT INTO check_items (device_category, kind, seq, item_group, name, code, is_key, result_type, unit, range_min, range_max, basis)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const [kind, byCat] of Object.entries(CHECK_ITEM_SEEDS)) {
-        for (const [cat, items] of Object.entries(byCat ?? {})) {
-          (items ?? []).forEach((it, i) => ins.run(cat, kind, i + 1, it.group, it.name, it.code ?? null, it.is_key ? 1 : 0, it.result_type ?? 'OK_NG', it.unit ?? null, it.range_min ?? null, it.range_max ?? null, it.basis));
-        }
-      }
+    const itemCount = Number((db.prepare('SELECT COUNT(*) AS n FROM check_items').get() as any)?.n ?? 0);
+    const hasRecords = Boolean(db.prepare('SELECT 1 FROM inspection_records LIMIT 1').get());
+    const hasCustomStandard = Boolean(db.prepare(`SELECT 1 FROM check_items WHERE standard IS NOT NULL AND TRIM(standard) <> '' LIMIT 1`).get());
+    if (itemCount === 0) {
+      insertSeedCheckItems(db);
+    } else if (!hasRecords && !hasCustomStandard && itemCount >= 300) {
+      db.prepare('DELETE FROM check_items').run();
+      insertSeedCheckItems(db);
+    }
+    const sopStmt = db.prepare(`
+      INSERT OR IGNORE INTO sop_guides (device_category, kind, sop_code, title, version, prep_notes, steps_json, attachment_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const g of SOP_GUIDE_SEEDS) {
+      sopStmt.run(g.device_category, g.kind, g.sop_code, g.title, g.version, g.prep_notes, JSON.stringify(g.steps), g.attachment_id);
     }
     const rule = db.prepare('INSERT OR IGNORE INTO plan_rules (device_category, kind, frequency, generate_rule, due_rule) VALUES (?, ?, ?, ?, ?)');
     for (const r of PLAN_RULE_SEEDS) rule.run(r.device_category, r.kind, r.frequency, r.generate_rule, r.due_rule);
@@ -290,6 +341,7 @@ export function seedSite(db: Database.Database) {
     setting.run('repair_sla', JSON.stringify(DEFAULT_SLA));
     setting.run('acceptance_tests', JSON.stringify(ACCEPTANCE_TEST_SEEDS));
     setting.run('exam_items', JSON.stringify(EXAM_ITEM_SEEDS));
+    setting.run('quiz_questions', JSON.stringify(QUIZ_QUESTION_SEEDS));
     setting.run('emergency_plan_attachment_id', '');
     setting.run('inspection_confirm_mode', DEFAULT_INSPECTION_CONFIRM_MODE);
     // 巡查养护默认改为不需要院方确认（驻场自己做）：旧版本按旧默认写入、管理员从未改过（updated_at 为空）的 BATCH 改为 NONE；

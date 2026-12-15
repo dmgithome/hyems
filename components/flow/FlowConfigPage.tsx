@@ -125,7 +125,7 @@ export const FlowConfigPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <div className="ew-kicker">contract flow</div>
+          <div className="ew-kicker">流程配置</div>
           <h1 className="ew-page-title">合同流程配置</h1>
           <p className="ew-page-subtitle">按顺序依次进行；审批环节排在前面，全部审批通过后合同变为已审核。修改只对之后提交的合同生效。</p>
         </div>

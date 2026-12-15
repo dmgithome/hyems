@@ -278,11 +278,24 @@ describe('现场运维（S6）', () => {
     expect(wrong.data.error).toContain(`扫到的是 ${B}`);
     const rec = await U.E.client.ok<any>('/inspection-records/start', { method: 'POST', body: { plan_id: planA, device_code: A } });
     expect(rec.status).toBe('DRAFT');
+    expect(rec.sop?.sop_code).toBe('HW-SOP-04-M');
+    expect(rec.items.length).toBe(6);
+    expect(rec.items[0].standard).toBeTruthy();
     expect(device(A).last_seen_at).toBeTruthy();
     const keyItem = rec.items.find((i: any) => i.is_key);
     const normal = rec.items.find((i: any) => !i.is_key && i.result_type === 'OK_NG');
+    const okTraced = rec.items.find((i: any) => i.id !== keyItem.id && i.id !== normal.id);
     const photo = await upload(U.E.client, 'SITE_RECORD', rec.id);
-    await U.E.client.ok(`/inspection-records/${rec.id}`, { method: 'PUT', body: { results: [{ check_item_id: keyItem.id, result: 'NG', description: '插座发热', action: '已断电', photo_ids: [photo.id] }] } });
+    const tracePhoto = await upload(U.E.client, 'SITE_RECORD', rec.id);
+    await U.E.client.ok(`/inspection-records/${rec.id}`, {
+      method: 'PUT',
+      body: {
+        results: [
+          { check_item_id: keyItem.id, result: 'NG', description: '插座发热', action: '已断电', photo_ids: [photo.id] },
+          { check_item_id: okTraced.id, result: 'OK', text_value: '抽测盘点无误', photo_ids: [tracePhoto.id] },
+        ],
+      },
+    });
     const keyNoDest = await U.E.client.call(`/inspection-records/${rec.id}/submit`, { method: 'POST', body: {} });
     expect(keyNoDest.status).toBe(400);
     expect(keyNoDest.data.error).toContain('请选择转异常跟踪或维修工单');
@@ -343,6 +356,20 @@ describe('现场运维（S6）', () => {
     const printed = await download(U.E.client, `/inspection-records/${rec.id}/print`);
     expect(printed.type).toContain('text/html');
     expect(printed.buf.toString('utf8')).toContain(rec.record_no);
+    expect(printed.buf.toString('utf8')).toContain('HW-SOP-04-M');
+
+    // 追加留痕附件（只增不删，不改原结果）与 SOP 作业卡配置
+    const extraPhoto = await upload(U.E.client, 'SITE_RECORD', rec.id);
+    const withExtra = await U.E.client.ok<any>(`/inspection-records/${rec.id}/attachments`, { method: 'POST', body: { photo_ids: [extraPhoto.id] } });
+    expect(withExtra.photo_ids).toContain(extraPhoto.id);
+    expect((await U.E.client.ok<any[]>('/inspection-records?mine=1')).find((x) => x.id === rec.id)).toMatchObject({ sop_code: 'HW-SOP-04-M', trace_count: 3 });
+    expect((await U.E.client.call('/sop-guides', { method: 'PUT', body: { device_category: 'GZ', kind: 'MONTHLY', sop_code: 'X', title: 'X', steps: ['1'] } })).status).toBe(403);
+    const sopDoc = await upload(U.H.client, 'SITE_SETTING', 1, 'SOP_DOC');
+    const savedSop = await U.H.client.ok<any>('/sop-guides', {
+      method: 'PUT',
+      body: { device_category: 'GZ', kind: 'MONTHLY', sop_code: 'HW-SOP-04-M', title: '高值柜月度巡查 SOP', version: 'V2.1', prep_notes: '先确认无连台手术', steps: ['查供电', '查门锁', '查盘点'], attachment_id: sopDoc.id },
+    });
+    expect(savedSop).toMatchObject({ version: 'V2.1', attachment_id: sopDoc.id });
 
     // 找不到设备：记录关闭，生成在用设备核对任务
     await U.E.client.ok('/inspection-records/not-found', { method: 'POST', body: { device_code: B, description: '科室说已搬走，现场没看到' } });
@@ -433,23 +460,39 @@ describe('现场运维（S6）', () => {
     const tr = await U.E.client.ok<any>('/trainings', { method: 'POST', body: { terminal_customer_id: terminalId, dept_name: '手术室', topic: '高值柜取用归还', start_at: new Date().toISOString(), minutes: 60, device_categories: ['GZ'], material_version: 'V1.0' } });
     expect(tr.signin_url).toContain('#/t/');
     const token = tr.signin_token;
-    expect((await anon.ok<any>(`/public/trainings/${token}`)).open).toBe(true);
+    const pubInfo = await anon.ok<any>(`/public/trainings/${token}`);
+    expect(pubInfo.open).toBe(true);
+    expect(pubInfo.quiz_enabled).toBe(true);
+    expect(pubInfo.quiz_questions.length).toBeGreaterThanOrEqual(4);
+    // 公开接口不泄露答案
+    expect(pubInfo.quiz_questions[0].answer_index).toBeUndefined();
     await anon.ok(`/public/trainings/${token}/signin`, { method: 'POST', body: { name: '李护士', dept_name: '手术室', phone: '13711110001', is_new: true } });
     expect((await anon.call(`/public/trainings/${token}/signin`, { method: 'POST', body: { name: '李护士', dept_name: '手术室', phone: '13711110001' } })).status).toBe(409);
     await anon.ok(`/public/trainings/${token}/signin`, { method: 'POST', body: { name: '赵护士', dept_name: '手术室', phone: '13711110002' } });
+    await anon.ok(`/public/trainings/${token}/signin`, { method: 'POST', body: { name: '孙护士随堂考', dept_name: '手术室', phone: '13711110008' } });
     expect((await U.E2.client.call(`/trainings/${tr.id}/attendees`, { method: 'POST', body: { name: '钱', dept_name: '手术室', phone: '13711110003' } })).status).toBe(403);
     const added = await U.E.client.ok<any>(`/trainings/${tr.id}/attendees`, { method: 'POST', body: { name: '钱医生', dept_name: '手术室', phone: '13711110003' } });
     expect(added.attendees.find((a: any) => a.phone === '13711110003').source).toBe('TRAINER_ADDED');
     const zhao = added.attendees.find((a: any) => a.phone === '13711110002');
     expect((await U.E.client.call(`/training-attendees/${zhao.id}/void`, { method: 'POST', body: {} })).status).toBe(400);
     const voided = await U.E.client.ok<any>(`/training-attendees/${zhao.id}/void`, { method: 'POST', body: { reason: '重复签到' } });
-    expect(voided.counts.signed).toBe(2);
+    expect(voided.counts.signed).toBe(3);
+
+    // 参训人扫码随堂答题：自动判分并留存答卷；合格后重复提交返回 409
+    const fullQuizAnswers = Object.fromEntries((tr.quiz_questions as any[]).map((q) => [q.code, q.answer_index]));
+    const quizRes = await anon.ok<any>(`/public/trainings/${token}/quiz`, { method: 'POST', body: { phone: '13711110008', answers: fullQuizAnswers } });
+    expect(quizRes).toMatchObject({ total_score: 100, passed: true });
+    expect((await anon.call(`/public/trainings/${token}/quiz`, { method: 'POST', body: { phone: '13711110008', answers: fullQuizAnswers } })).status).toBe(409);
+
+    // 上传培训课件附件与现场照片后，留痕状态完整
+    const matDoc = await upload(U.E.client, 'TRAINING', tr.id, 'TRAINING_MATERIAL');
+    await U.E.client.ok(`/trainings/${tr.id}/attachments`, { method: 'POST', body: { attachment_ids: [matDoc.id] } });
 
     const li = voided.attendees.find((a: any) => a.phone === '13711110001');
     const qian = voided.attendees.find((a: any) => a.phone === '13711110003');
     const full = { THEORY: 30, LOGIN: 10, TAKE_RETURN: 30, STOCK_QUERY: 10, EXCEPTION: 20 };
     expect((await U.E.client.call(`/training-attendees/${li.id}/scores`, { method: 'POST', body: { scores: { ...full, THEORY: 31 } } })).status).toBe(400);
-    const s1 = await U.E.client.ok<any>(`/training-attendees/${li.id}/scores`, { method: 'POST', body: { scores: full } });
+    const s1 = await U.E.client.ok<any>(`/training-attendees/${li.id}/scores`, { method: 'POST', body: { scores: full, exam_note: '独立取还操作规范' } });
     expect(s1.result).toMatchObject({ total: 100, passed: true });
     const again = await U.E.client.call(`/training-attendees/${li.id}/scores`, { method: 'POST', body: { scores: full } });
     expect(again.status).toBe(409);
@@ -463,13 +506,15 @@ describe('现场运维（S6）', () => {
     expect(liRow).toMatchObject({ exam_passed: 0, exam_total: 95 });
     expect(liRow.retest_due > today).toBe(true);
 
-    // 补考提醒（补考截止前 2 天）、补考通过
+    // 补考提醒（补考截止前 2 天）、补考通过；钱医生用批量实操考核录入
     backend.siteServices.training.runReminders(bj(addDays(liRow.retest_due, -1), '09:00'));
     expect(events('RETEST_DUE').at(-1)).toMatchObject({ biz_id: tr.id });
     const retest = await U.E.client.ok<any>(`/training-attendees/${li.id}/scores`, { method: 'POST', body: { scores: full, retest: true } });
     expect(retest.result.passed).toBe(true);
     expect(rawDb.prepare('SELECT exam_round, exam_passed FROM training_attendees WHERE id = ?').get(li.id)).toMatchObject({ exam_round: 2, exam_passed: 1 });
-    await U.E.client.ok(`/training-attendees/${qian.id}/scores`, { method: 'POST', body: { scores: full } });
+    const batched = await U.E.client.ok<any>(`/trainings/${tr.id}/batch-score`, { method: 'POST', body: { attendee_ids: [qian.id, li.id], scores: full, exam_note: '现场实操抽检通过' } });
+    expect(batched.scored_count).toBe(1);
+    expect(batched.training.trace.ready).toBe(true);
 
     // 新进人员：已合格的手机号直接覆盖；未培训的 7 天后提醒
     expect((await U.E2.client.call('/new-staff', { method: 'POST', body: { terminal_customer_id: terminalId, name: '李护士', phone: '13711110001' } })).status).toBe(403);
@@ -543,7 +588,7 @@ describe('现场运维（S6）', () => {
     expect(zip.type).toContain('application/zip');
     expect(zip.buf.subarray(0, 2).toString()).toBe('PK');
     const names = zip.buf.toString('utf8');
-    for (const f of ['00_看板结果.csv', '缺口说明.txt', 'HW-TZ-01 设备台账.csv', 'HW-TZ-02 故障闭环台账.csv', 'HW-TZ-03 操作考核.csv', '32_责任人明确/RESPONSIBILITY.png']) expect(names).toContain(f);
+    for (const f of ['00_看板结果.csv', '缺口说明.txt', 'HW-TZ-01 设备台账.csv', 'HW-TZ-02 故障闭环台账.csv', 'HW-TZ-03 操作考核.csv', '32_责任人明确/RESPONSIBILITY.png', '_照片与附件/SITE_PHOTO.png', '_课件与考核附件/TRAINING_MATERIAL.png', '_随堂考核答卷留痕.csv']) expect(names).toContain(f);
 
     // 月报
     // 月初调度已生成草稿（当时数据不全）；重新计算取当月全部记录
@@ -551,7 +596,7 @@ describe('现场运维（S6）', () => {
     const m = await U.H.client.ok<any>(`/monthly-reports/${thisMonth}/regenerate`, { method: 'POST', body: {} });
     expect(m.metrics).toHaveLength(13);
     expect(m.metrics[0]).toMatchObject({ no: 1, name: '月度巡查覆盖率' });
-    expect(m.metrics[8]).toMatchObject({ no: 9, numerator: 2, denominator: 2 });
+    expect(m.metrics[8]).toMatchObject({ no: 9, numerator: 3, denominator: 3 });
     expect(m.metrics[11]).toMatchObject({ no: 12, numerator: 1, denominator: 1 });
     expect(m.works.map((w: any) => w.category)).toEqual(expect.arrayContaining(['安装验收', '培训', '故障处理', '巡查养护']));
     expect((await U.S.client.call(`/monthly-reports/${thisMonth}`)).status).toBe(403);
@@ -645,7 +690,7 @@ describe('现场运维（S6）', () => {
     expect((await anon.call('/public/trainings/not-a-token')).status).toBe(404);
     expect((await U.S.client.call('/plan-rules', { method: 'PUT', body: [] })).status).toBe(403);
     expect((await U.S.client.call(`/site-profiles/${terminalId}`, { method: 'PUT', body: {} })).status).toBe(403);
-    expect((await U.S.client.ok<any[]>('/check-items?kind=MONTHLY&device_category=GZ')).length).toBeGreaterThan(10);
+    expect((await U.S.client.ok<any[]>('/check-items?kind=MONTHLY&device_category=GZ')).length).toBe(6);
     const rules = await U.S.client.ok<any[]>('/plan-rules');
     expect(rules.some((r) => r.kind === 'QUARTERLY')).toBe(true);
     expect((await U.H.client.call('/plan-rules', { method: 'PUT', body: { rules: [{ device_category: 'ALL', kind: 'MONTHLY', frequency: 'MONTHLY', generate_rule: 'X9', due_rule: 'M25' }] } })).status).toBe(400);

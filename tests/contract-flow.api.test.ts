@@ -164,6 +164,11 @@ describe('合同流程（S2）', () => {
     const calendar = await admin.ok<any>('/work-calendar');
     expect(calendar.segments).toEqual([['09:00', '12:00'], ['13:30', '18:00']]);
     expect(calendar.daily_work_hours).toBe(7.5);
+    const dayMap = new Map<string, any>(calendar.days.map((d: any) => [d.date, d]));
+    expect(dayMap.get('2026-10-01')).toEqual({ date: '2026-10-01', is_workday: false, remark: '国庆节' });
+    expect(dayMap.get('2026-10-10')).toEqual({ date: '2026-10-10', is_workday: true, remark: '国庆调休' });
+    expect(dayMap.get('2027-02-05')).toEqual({ date: '2027-02-05', is_workday: false, remark: '春节' });
+    expect(dayMap.get('2027-02-14')).toEqual({ date: '2027-02-14', is_workday: true, remark: '春节调休' });
 
     const c = await newContract(U.O.client);
     const res = await U.O.client.call(`/contracts/purchase/${c.id}/flow/submit`, { method: 'POST', body: {} });

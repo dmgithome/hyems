@@ -36,6 +36,11 @@ const contractLinesPayloadSchema = z.array(contractLineDraftSchema)
   .min(1, '至少添加一条合同明细')
   .optional();
 
+const warrantyYearsField = z.preprocess(
+  (v) => (v === '' || v === null || v === undefined ? null : v),
+  z.coerce.number().min(0, '维保期限不能为负').max(50, '维保期限不能超过 50 年').nullable().optional()
+);
+
 // --------------------------------------------
 // Purchase Contracts
 // --------------------------------------------
@@ -46,8 +51,9 @@ const purchaseContractBaseSchema = z.object({
   total_amount: z.coerce.number().min(0.01, '金额必须大于0'),
   adjustment_amount: z.coerce.number().optional(),
   created_at: z.string().min(1, '签订日期必填'),
-  warranty_start_date: z.string().optional(),
-  warranty_end_date: z.string().optional(),
+  warranty_years: warrantyYearsField,
+  warranty_start_date: z.string().nullable().optional(),
+  warranty_end_date: z.string().nullable().optional(),
   /** 交货期（S2 自动环节“全部入库”的时限可按它计算） */
   delivery_deadline: z.string().optional(),
   notes: z.string().optional(),
@@ -114,9 +120,10 @@ const salesContractBaseSchema = z.object({
   total_amount: z.coerce.number().min(0.01, '金额必须大于0'),
   adjustment_amount: z.coerce.number().optional(),
   signed_date: z.string().min(1, '签约日期必填'),
-  // R3.5 维保日期（前端已必填）
-  warranty_start_date: z.string().min(1, '维保开始日期必填'),
-  warranty_end_date: z.string().min(1, '维保结束日期必填'),
+  // 维保期限（年，自验收合格日起算；起止日期由验收通过自动回填）
+  warranty_years: warrantyYearsField,
+  warranty_start_date: z.string().nullable().optional(),
+  warranty_end_date: z.string().nullable().optional(),
   delivery_deadline: z.string().optional(),
   remarks: z.string().optional(),
   custom_fields: customFieldsSchema,

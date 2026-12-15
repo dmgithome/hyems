@@ -7,6 +7,7 @@ import { getColorMap } from './colorUtils';
 import { Search, Plus, RotateCcw, CheckSquare, ArrowRightLeft, Lock, Filter, FileText, Package, ListChecks } from 'lucide-react';
 import { toast } from 'sonner';
 import { Modal } from './Modal';
+import { CompanyComboSelect } from './CompanyComboSelect';
 import { DynamicFieldRenderer } from './DynamicFieldRenderer';
 import { DetailCustomFields } from './DetailCustomFields';
 import { DynamicColumnRenderer, DynamicColumnHeader } from './DynamicColumnRenderer';
@@ -238,7 +239,14 @@ export const ReturnList: React.FC = () => {
     }
     setTerminalCustomersLoading(true);
     api.getTerminalCustomers(createForm.customerId)
-      .then(list => setTerminalCustomers(list))
+      .then(list => {
+        setTerminalCustomers(list);
+        if (list.length === 1) {
+          setCreateForm(prev => (prev.terminalCustomerId === 0 || !list.some(t => t.id === prev.terminalCustomerId))
+            ? { ...prev, terminalCustomerId: list[0].id }
+            : prev);
+        }
+      })
       .catch(() => setTerminalCustomers([]))
       .finally(() => setTerminalCustomersLoading(false));
     
@@ -497,7 +505,7 @@ export const ReturnList: React.FC = () => {
     <div className="space-y-6">
        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="ew-kicker">return orders</div>
+          <div className="ew-kicker">退货管理</div>
           <h1 className="ew-page-title">退货管理 (RMA)</h1>
           <p className="ew-page-subtitle">登记客户退货申请；货到后收货进待检区，按检验结果入库或报废，退款抵扣或换货发出。</p>
         </div>
@@ -684,7 +692,9 @@ export const ReturnList: React.FC = () => {
                 </div>
             </div>
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">退回设备 SN</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                    退回设备 SN <span className="text-[var(--ew-error)]">*</span>
+                </label>
                 <SerialInput
                     single
                     value={createForm.deviceSn ? [createForm.deviceSn] : []}
@@ -697,18 +707,29 @@ export const ReturnList: React.FC = () => {
                 />
             </div>
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">客户</label>
-                <select 
-                    required className="ew-input"
-                    value={createForm.customerId} onChange={e => setCreateForm({...createForm, customerId: Number(e.target.value), terminalCustomerId: 0})}
-                >
-                    <option value={0}>选择客户...</option>
-                    {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                    客户 <span className="text-[var(--ew-error)]">*</span>
+                </label>
+                <CompanyComboSelect
+                    companies={customers}
+                    value={createForm.customerId}
+                    placeholder="输入客户名称搜索选择..."
+                    onChange={id => setCreateForm({
+                        ...createForm,
+                        customerId: id,
+                        terminalCustomerId: 0,
+                        sales_contract_id: 0,
+                        contract_line_id: 0,
+                        return_quantity: 1,
+                        suggested_deduction: 0,
+                    })}
+                />
             </div>
 
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                    终端客户 <span className="text-[var(--ew-error)]">*</span>
+                </label>
                 <select
                     required
                     className="ew-input"
@@ -723,9 +744,12 @@ export const ReturnList: React.FC = () => {
                 </select>
             </div>
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">申请原因</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                    申请原因 <span className="text-[var(--ew-error)]">*</span>
+                </label>
                 <textarea 
-                    required className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none bg-[var(--ew-surface)] text-[var(--ew-text-primary)]" rows={3}
+                    required className="ew-input ew-textarea" rows={3}
+                    placeholder="请描述退货或换货原因"
                     value={createForm.reason} onChange={e => setCreateForm({...createForm, reason: e.target.value})}
                 />
             </div>
@@ -809,7 +833,7 @@ export const ReturnList: React.FC = () => {
                                 <input
                                     type="text"
                                     readOnly
-                                    className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none bg-[var(--ew-surface-container)] text-[var(--ew-text-secondary)] font-mono cursor-not-allowed"
+                                    className="ew-input ew-input-readonly font-mono pr-8"
                                     value={`¥ ${createForm.suggested_deduction.toLocaleString()}`}
                                 />
                                 <Package size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>

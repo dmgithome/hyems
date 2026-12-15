@@ -85,7 +85,7 @@ export const MyTodoPage: React.FC<{ onNavigate: (target: TodoTarget) => void }> 
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="my to-dos"
+        kicker="个人工作台"
         title="我的待办"
         subtitle="需要你处理的合同审批与办理、确认、调拨签收、盘点、巡查计划、异常、维修、SPD 核查等都在这里，已超时的排在最前。点击进入对应页面处理；手机端首页显示同样的待办。"
         actions={(

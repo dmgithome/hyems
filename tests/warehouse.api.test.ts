@@ -659,6 +659,27 @@ describe('仓储作业（S5）', () => {
     await U.W.client.ok('/system-settings/bin-management', { method: 'PUT', body: { enabled: false } });
   });
 
+  it('功能区管理开关默认关闭：登录可读、无管理权 403、切换生效并在系统功能区有库存时返回提示', async () => {
+    const initial = await U.E.client.ok<any>('/system-settings/zone-management');
+    expect(initial).toMatchObject({ enabled: false });
+    expect(typeof initial.stock_in_zones).toBe('number');
+    expect((await U.E.client.call('/system-settings/zone-management', { method: 'PUT', body: { enabled: true } })).status).toBe(403);
+
+    const on = await U.W.client.ok<any>('/system-settings/zone-management', { method: 'PUT', body: { enabled: true } });
+    expect(on).toMatchObject({ enabled: true });
+    expect((await U.E.client.ok<any>('/system-settings/zone-management')).enabled).toBe(true);
+
+    // 开启状态下若系统功能区已有在途/待检库存，关闭时应给出非空提示且正常关闭
+    const off = await U.W.client.ok<any>('/system-settings/zone-management', { method: 'PUT', body: { enabled: false } });
+    expect(off).toMatchObject({ enabled: false });
+    if (off.stock_in_zones > 0) {
+      expect(off.warning).toContain('功能区');
+    } else {
+      expect(off.warning).toBeNull();
+    }
+    expect((await U.E.client.ok<any>('/system-settings/zone-management')).enabled).toBe(false);
+  });
+
   it('提醒：低于安全库存、待检超时、调拨超期、旧件未交回（每日 8:00，同一天只发一次）', async () => {
     await admin.ok(`/products/${qtyProduct}/stock-settings`, { method: 'PUT', body: { safety_qty: 100000 } });
     const morning = new Date(`${localDate(Date.now() + 86_400_000)}T00:30:00.000Z`); // 东八区 8:30

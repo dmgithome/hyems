@@ -6,6 +6,8 @@
 import type Database from 'better-sqlite3';
 import { duplicateSerialMessage, INBOUND_REUSABLE_STATUSES } from '../../shared/domain/serialEntry';
 import { FlowError } from '../flow/common';
+import { applyContractWarrantyOnAcceptance } from '../warranty';
+import { localDate } from '../../shared/domain/workCalendar';
 import type { Ledger, LedgerLine, WarehouseRow } from '../warehouse/ledger';
 import type { WarehouseService } from '../warehouse/service';
 import { readSerialFacts } from '../warehouse/lookup';
@@ -184,6 +186,10 @@ export class ContractStockExec {
         if (inspection) wh.createInspectionLines(posted.id, contractId, p.line.id, p.product.id, { serials: p.isSerial ? p.sns : undefined, quantity: p.isSerial ? undefined : p.qty, intendedWarehouseId: p.target.id });
         // 合同明细已入库数量（含待检）：从单据汇总的执行结果
         upd.run(p.qty, p.line.id);
+      }
+      // 未开启到货验收时，采购入库即验收合格，自动按合同维保期限起算维保期
+      if (!inspection) {
+        applyContractWarrantyOnAcceptance(this.db, 'PURCHASE', contractId, localDate(Date.now()));
       }
     })();
     this.deps.recheck('PURCHASE', contractId);

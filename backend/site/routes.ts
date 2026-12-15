@@ -71,10 +71,14 @@ export function registerSiteRoutes(app: Express, s: SiteServices, afterCommit: (
   app.post('/api/acceptances/:id/request-confirm', (req, res) => handle(res, () => s.acceptance.requestConfirm(id(req.params.id), req.body || {})));
   app.post('/api/acceptances/:id/revoke', (req, res) => handle(res, () => s.acceptance.revoke(id(req.params.id), req.body?.reason)));
 
-  // ---------------- 检查项、计划规则、计划 ----------------
+  // ---------------- 检查项、SOP 作业卡、计划规则、计划 ----------------
   app.get('/api/check-items', (req, res) => handle(res, () => s.maintenance.listCheckItems({ device_category: (req.query.device_category as string) || null, kind: (req.query.kind as string) || null, all: flag(req.query.all) })));
   app.post('/api/check-items', (req, res) => handle(res, () => s.maintenance.saveCheckItem(null, req.body || {})));
+  app.post('/api/check-items/reset-preset', (req, res) => handle(res, () => s.maintenance.resetCheckItemsToPreset(String(req.body?.device_category ?? ''), String(req.body?.kind ?? ''))));
   app.put('/api/check-items/:id', (req, res) => handle(res, () => s.maintenance.saveCheckItem(id(req.params.id), req.body || {})));
+  app.get('/api/sop-guides', (req, res) => handle(res, () => s.maintenance.listSopGuides({ device_category: (req.query.device_category as string) || null, kind: (req.query.kind as string) || null })));
+  app.get('/api/sop-guides/:category/:kind', (req, res) => handle(res, () => s.maintenance.getSopGuide(req.params.category, req.params.kind)));
+  app.put('/api/sop-guides', (req, res) => handle(res, () => s.maintenance.saveSopGuide(req.body || {})));
   app.get('/api/plan-rules', (_req, res) => handle(res, () => s.maintenance.listPlanRules()));
   app.put('/api/plan-rules', (req, res) => handle(res, () => s.maintenance.savePlanRules(req.body?.rules ?? req.body)));
   app.get('/api/annual-plan', (req, res) => handle(res, () => {
@@ -101,6 +105,7 @@ export function registerSiteRoutes(app: Express, s: SiteServices, afterCommit: (
   app.get('/api/inspection-records/:id', (req, res) => handle(res, () => s.maintenance.recordView(id(req.params.id))));
   app.get('/api/inspection-records/:id/print', (req, res) => html(res, `巡查养护记录-${req.params.id}`, () => s.maintenance.printRecord(id(req.params.id))));
   app.put('/api/inspection-records/:id', (req, res) => handle(res, () => s.maintenance.saveRecord(id(req.params.id), req.body || {})));
+  app.post('/api/inspection-records/:id/attachments', (req, res) => handle(res, () => s.maintenance.addRecordAttachments(id(req.params.id), req.body?.photo_ids ?? [])));
   app.post('/api/inspection-records/:id/submit', (req, res) => handle(res, () => s.maintenance.submitRecord(id(req.params.id), req.body || {})));
   app.post('/api/inspection-records/:id/correct', (req, res) => handle(res, () => s.maintenance.correctRecord(id(req.params.id), req.body || {})));
   app.post('/api/inspection-records/:id/void', (req, res) => handle(res, () => s.maintenance.voidRecord(id(req.params.id), req.body?.reason)));
@@ -157,17 +162,24 @@ export function registerSiteRoutes(app: Express, s: SiteServices, afterCommit: (
   // ---------------- 培训考核、新进人员 ----------------
   app.get('/api/exam-items', (_req, res) => handle(res, () => s.training.examItems()));
   app.put('/api/exam-items', (req, res) => handle(res, () => s.training.saveExamItems(req.body?.items ?? req.body)));
+  app.get('/api/quiz-questions', (_req, res) => handle(res, () => s.training.quizQuestions()));
+  app.put('/api/quiz-questions', (req, res) => handle(res, () => s.training.saveQuizQuestions(req.body?.questions ?? req.body)));
   app.get('/api/trainings', (req, res) => handle(res, () => s.training.list({ terminal_customer_id: num(req.query.terminal_customer_id), mine: flag(req.query.mine) })));
   app.get('/api/trainings/:id', (req, res) => handle(res, () => s.training.view(id(req.params.id))));
   app.get('/api/trainings/:id/print', (req, res) => html(res, `培训签到-${req.params.id}`, () => s.training.printSignin(id(req.params.id))));
   app.post('/api/trainings', (req, res) => handle(res, () => s.training.create(req.body || {})));
   app.post('/api/trainings/:id/photos', (req, res) => handle(res, () => s.training.addPhotos(id(req.params.id), req.body?.photo_ids ?? [])));
+  app.post('/api/trainings/:id/attachments', (req, res) => handle(res, () => s.training.addAttachments(id(req.params.id), req.body?.attachment_ids ?? [])));
+  app.put('/api/trainings/:id/quiz-setting', (req, res) => handle(res, () => s.training.setQuizEnabled(id(req.params.id), Boolean(req.body?.quiz_enabled))));
   app.post('/api/trainings/:id/attendees', (req, res) => handle(res, () => s.training.addAttendee(id(req.params.id), req.body || {})));
+  app.post('/api/trainings/:id/batch-score', (req, res) => handle(res, () => s.training.batchScore(id(req.params.id), req.body || {})));
   app.post('/api/training-attendees/:id/void', (req, res) => handle(res, () => s.training.voidAttendee(id(req.params.id), req.body?.reason)));
   app.post('/api/training-attendees/:id/scores', (req, res) => handle(res, () => s.training.score(id(req.params.id), req.body || {})));
+  app.post('/api/training-attendees/:id/evidence', (req, res) => handle(res, () => s.training.addAttendeeEvidence(id(req.params.id), req.body || {})));
   app.post('/api/exam-scores/:id/correct', (req, res) => handle(res, () => s.training.correctScore(id(req.params.id), req.body || {})));
   app.get('/api/public/trainings/:token', (req, res) => handle(res, () => s.training.publicInfo(req.params.token)));
   app.post('/api/public/trainings/:token/signin', (req, res) => handle(res, () => s.training.publicSignin(req.params.token, req.body || {})));
+  app.post('/api/public/trainings/:token/quiz', (req, res) => handle(res, () => s.training.publicSubmitQuiz(req.params.token, req.body || {})));
   app.get('/api/new-staff', (req, res) => handle(res, () => s.training.listNewStaff(num(req.query.terminal_customer_id))));
   app.post('/api/new-staff', (req, res) => handle(res, () => s.training.registerNewStaff(req.body || {})));
 

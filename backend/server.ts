@@ -88,6 +88,8 @@ import {
 } from './auth';
 import { terminalCustomerRefs } from './terminalCustomers';
 import { unifyTerminalCustomers } from './migrate-terminal-customers';
+import { allocateCode, initCodeGenSchema, registerCode } from './codeGen';
+import { calculateWarrantyEndDate } from '../shared/domain/siteOps';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1072,6 +1074,8 @@ const initSchema = () => {
     try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN terminal_customer_name TEXT").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN warranty_start_date TEXT").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN warranty_end_date TEXT").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE purchase_contracts ADD COLUMN warranty_years REAL").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN warranty_years REAL").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE purchase_contracts ADD COLUMN goods_amount REAL DEFAULT 0").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE purchase_contracts ADD COLUMN adjustment_amount REAL DEFAULT 0").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE purchase_contracts ADD COLUMN audit_status TEXT DEFAULT 'DRAFT'").run(); } catch(e) {}
@@ -1404,6 +1408,8 @@ const initSchema = () => {
     // MIGRATION: Add warranty fields to sales_contracts if missing
     try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN warranty_start_date TEXT").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN warranty_end_date TEXT").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE purchase_contracts ADD COLUMN warranty_years REAL").run(); } catch(e) {}
+    try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN warranty_years REAL").run(); } catch(e) {}
     // MIGRATION: Add financial progress fields to sales_contracts if missing
     try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN receive_progress_id TEXT DEFAULT 'NOT_STARTED'").run(); } catch(e) {}
     try { db.prepare("ALTER TABLE sales_contracts ADD COLUMN invoice_progress_id TEXT DEFAULT 'NOT_STARTED'").run(); } catch(e) {}
@@ -1793,6 +1799,8 @@ initWarehouseSchema(db);
 initSiteSchema(db);
 // 医院（终端客户）只在 companies：出借合同外键改指 companies；旧表 terminal_customers 还有未迁移的行时迁移一次（幂等）
 unifyTerminalCustomers(db);
+// 全局唯一自动编码序列表与注册表（幂等回填历史编码）
+initCodeGenSchema(db);
 // 款项、分摊（S3）；在合同快照、流程事实、收付款登记中使用
 const financeService = new FinanceService(db);
 // 通知中心（S4）：消费 domain_events，写消息中心并推送
@@ -2063,6 +2071,7 @@ const logContractFieldChange = (
         'audit_status': '审核状态',
         'project_name': '项目名称',
         'delivery_deadline': '交付期限',
+        'warranty_years': '维保期限（年）',
         'warranty_start_date': '维保开始日期',
         'warranty_end_date': '维保结束日期',
         'status': '状态',
@@ -2788,51 +2797,58 @@ app.post('/api/products', (req, res) => {
             return res.status(409).json({ error: '型号编码已存在，请更换' });
         }
 
-        const payload = {
-            model_name: String(data.model_name).trim(),
-            model_code: modelCode,
-            version: data.version ?? null,
-            manufacturer: data.manufacturer ?? null,
-            specs: data.specs ?? null,
-            description: data.description ?? null,
-            material_attribute: data.material_attribute ?? 'FINISHED',
-            standard_price: Number(data.standard_price ?? 0),
-            bom: JSON.stringify(bomRows),
-            // 管理方式（S5）：默认序列号；成品只能按序列号
-            track_mode: data.track_mode === 'QUANTITY' && (data.material_attribute ?? 'FINISHED') !== 'FINISHED' ? 'QUANTITY' : 'SERIAL',
-            unit: data.unit ? String(data.unit).trim() : null,
-        };
-        if (data.track_mode === 'QUANTITY' && payload.track_mode !== 'QUANTITY') {
+        const materialAttribute = data.material_attribute ?? 'FINISHED';
+        const trackMode = data.track_mode === 'QUANTITY' && materialAttribute !== 'FINISHED' ? 'QUANTITY' : 'SERIAL';
+        if (data.track_mode === 'QUANTITY' && trackMode !== 'QUANTITY') {
             return res.status(400).json({ error: '成品只能按序列号管理' });
         }
-        const info = db.prepare(`
-            INSERT INTO products (
-                model_name,
-                model_code,
-                version,
-                manufacturer,
-                specs,
-                description,
-                material_attribute,
-                standard_price,
-                bom,
-                track_mode,
-                unit
-            ) VALUES (
-                @model_name,
-                @model_code,
-                @version,
-                @manufacturer,
-                @specs,
-                @description,
-                @material_attribute,
-                @standard_price,
-                @bom,
-                @track_mode,
-                @unit
-            )
-        `).run(payload);
-        res.json({ id: info.lastInsertRowid });
+
+        const created = db.transaction(() => {
+            registerCode(db, modelCode, 'PRODUCT');
+            const payload = {
+                model_name: String(data.model_name).trim(),
+                model_code: modelCode,
+                version: data.version ?? null,
+                manufacturer: data.manufacturer ?? null,
+                specs: data.specs ?? null,
+                description: data.description ?? null,
+                material_attribute: materialAttribute,
+                standard_price: Number(data.standard_price ?? 0),
+                bom: JSON.stringify(bomRows),
+                // 管理方式（S5）：默认序列号；成品只能按序列号
+                track_mode: trackMode,
+                unit: data.unit ? String(data.unit).trim() : null,
+            };
+            const info = db.prepare(`
+                INSERT INTO products (
+                    model_name,
+                    model_code,
+                    version,
+                    manufacturer,
+                    specs,
+                    description,
+                    material_attribute,
+                    standard_price,
+                    bom,
+                    track_mode,
+                    unit
+                ) VALUES (
+                    @model_name,
+                    @model_code,
+                    @version,
+                    @manufacturer,
+                    @specs,
+                    @description,
+                    @material_attribute,
+                    @standard_price,
+                    @bom,
+                    @track_mode,
+                    @unit
+                )
+            `).run(payload);
+            return { id: info.lastInsertRowid, model_code: modelCode };
+        })();
+        res.json(created);
     } catch (e: any) {
         console.error('创建产品失败', e);
         res.status(500).json({ error: '创建产品失败', details: String(e?.message || e) });
@@ -3366,6 +3382,7 @@ const createPurchaseContract = (body: unknown): number => {
                 goods_amount,
                 adjustment_amount,
                 created_at,
+                warranty_years,
                 warranty_start_date,
                 warranty_end_date,
                 delivery_deadline,
@@ -3383,6 +3400,7 @@ const createPurchaseContract = (body: unknown): number => {
                 @goods_amount,
                 @adjustment_amount,
                 @created_at,
+                @warranty_years,
                 @warranty_start_date,
                 @warranty_end_date,
                 @delivery_deadline,
@@ -3401,6 +3419,7 @@ const createPurchaseContract = (body: unknown): number => {
             goods_amount: 0,
             adjustment_amount: effectiveAdjustmentAmount,
             created_at: data.created_at,
+            warranty_years: data.warranty_years ?? null,
             warranty_start_date: data.warranty_start_date ?? null,
             warranty_end_date: data.warranty_end_date ?? null,
             delivery_deadline: data.delivery_deadline ?? null,
@@ -3500,11 +3519,15 @@ app.put('/api/purchase-contracts/:id', (req, res) => {
             return res.status(400).json({ error: getFirstRuleViolationMessage(contractAmountViolations), details: contractAmountViolations });
         }
 
-        const nextPatch = {
+        const nextPatch: any = {
             ...headerPatch,
             total_amount: effectiveTotalAmount,
             adjustment_amount: effectiveAdjustmentAmount,
         };
+        if (headerPatch.warranty_years !== undefined && oldData.warranty_start_date && headerPatch.warranty_end_date === undefined) {
+            const recomputed = calculateWarrantyEndDate(oldData.warranty_start_date, headerPatch.warranty_years);
+            if (recomputed) nextPatch.warranty_end_date = recomputed;
+        }
 
         const tx = db.transaction(() => {
             db.prepare(`
@@ -3515,6 +3538,7 @@ app.put('/api/purchase-contracts/:id', (req, res) => {
                     total_amount=@total_amount,
                     adjustment_amount=@adjustment_amount,
                     created_at=@created_at,
+                    warranty_years=@warranty_years,
                     warranty_start_date=@warranty_start_date,
                     warranty_end_date=@warranty_end_date,
                     delivery_deadline=@delivery_deadline,
@@ -3529,7 +3553,7 @@ app.put('/api/purchase-contracts/:id', (req, res) => {
             syncPurchaseContractAggregates(id);
             logContractChange(id, 'PURCHASE', oldData, nextPatch);
 
-            const keyFields = ['total_amount', 'adjustment_amount', 'warranty_start_date', 'warranty_end_date', 'notes'];
+            const keyFields = ['total_amount', 'adjustment_amount', 'warranty_years', 'warranty_start_date', 'warranty_end_date', 'notes'];
             keyFields.forEach(field => {
                 if (nextPatch[field] !== undefined && String(oldData[field] || '') !== String(nextPatch[field] || '')) {
                     logContractFieldChange(
@@ -3667,6 +3691,7 @@ const createSalesContract = (body: unknown): number => {
                 goods_amount,
                 adjustment_amount,
                 signed_date,
+                warranty_years,
                 warranty_start_date,
                 warranty_end_date,
                 receivable_amount,
@@ -3690,6 +3715,7 @@ const createSalesContract = (body: unknown): number => {
                 @goods_amount,
                 @adjustment_amount,
                 @signed_date,
+                @warranty_years,
                 @warranty_start_date,
                 @warranty_end_date,
                 @receivable_amount,
@@ -3714,8 +3740,9 @@ const createSalesContract = (body: unknown): number => {
             goods_amount: 0,
             adjustment_amount: effectiveAdjustmentAmount,
             signed_date: data.signed_date,
-            warranty_start_date: data.warranty_start_date,
-            warranty_end_date: data.warranty_end_date,
+            warranty_years: data.warranty_years ?? null,
+            warranty_start_date: data.warranty_start_date ?? null,
+            warranty_end_date: data.warranty_end_date ?? null,
             receivable_amount: effectiveTotalAmount,
             pending_invoice_amount: effectiveTotalAmount,
             receive_progress_id: 'NOT_STARTED',
@@ -3827,11 +3854,15 @@ app.put('/api/sales-contracts/:id', (req, res) => {
             return res.status(400).json({ error: getFirstRuleViolationMessage(contractAmountViolations), details: contractAmountViolations });
         }
 
-        const nextPatch = {
+        const nextPatch: any = {
             ...headerPatch,
             total_amount: effectiveTotalAmount,
             adjustment_amount: effectiveAdjustmentAmount,
         };
+        if (headerPatch.warranty_years !== undefined && oldData.warranty_start_date && headerPatch.warranty_end_date === undefined) {
+            const recomputed = calculateWarrantyEndDate(oldData.warranty_start_date, headerPatch.warranty_years);
+            if (recomputed) nextPatch.warranty_end_date = recomputed;
+        }
 
         const tx = db.transaction(() => {
             db.prepare(`
@@ -3844,6 +3875,7 @@ app.put('/api/sales-contracts/:id', (req, res) => {
                     project_name=@project_name,
                     total_amount=@total_amount,
                     adjustment_amount=@adjustment_amount,
+                    warranty_years=@warranty_years,
                     warranty_start_date=@warranty_start_date,
                     warranty_end_date=@warranty_end_date,
                     signed_date=@signed_date,
@@ -3859,7 +3891,7 @@ app.put('/api/sales-contracts/:id', (req, res) => {
             syncSalesContractAggregates(id);
             logContractChange(id, 'SALES', oldData, nextPatch);
 
-            const keyFields = ['total_amount', 'adjustment_amount', 'project_name', 'delivery_deadline', 'remarks', 'warranty_start_date', 'warranty_end_date'];
+            const keyFields = ['total_amount', 'adjustment_amount', 'project_name', 'delivery_deadline', 'remarks', 'warranty_years', 'warranty_start_date', 'warranty_end_date'];
             keyFields.forEach(field => {
                 if (nextPatch[field] !== undefined && String(oldData[field] || '') !== String(nextPatch[field] || '')) {
                     logContractFieldChange(
@@ -4148,7 +4180,11 @@ const applyPurchaseContractChange = (contractId: number, body: Record<string, un
         : validatePurchaseContractAmounts(contractId, effectiveTotalAmount, effectiveAdjustmentAmount);
     if (contractAmountViolations.length > 0) throw new FlowError(400, getFirstRuleViolationMessage(contractAmountViolations), contractAmountViolations);
 
-    const nextPatch = { ...patch, total_amount: effectiveTotalAmount, adjustment_amount: effectiveAdjustmentAmount };
+    const nextPatch: any = { ...patch, total_amount: effectiveTotalAmount, adjustment_amount: effectiveAdjustmentAmount };
+    if (patch.warranty_years !== undefined && contract.warranty_start_date && patch.warranty_end_date === undefined) {
+        const recomputed = calculateWarrantyEndDate(contract.warranty_start_date, patch.warranty_years);
+        if (recomputed) nextPatch.warranty_end_date = recomputed;
+    }
     db.transaction(() => {
         db.prepare(`
             UPDATE purchase_contracts SET
@@ -4158,6 +4194,7 @@ const applyPurchaseContractChange = (contractId: number, body: Record<string, un
                 total_amount=@total_amount,
                 adjustment_amount=@adjustment_amount,
                 created_at=@created_at,
+                warranty_years=@warranty_years,
                 warranty_start_date=@warranty_start_date,
                 warranty_end_date=@warranty_end_date,
                 delivery_deadline=@delivery_deadline,
@@ -4168,7 +4205,7 @@ const applyPurchaseContractChange = (contractId: number, body: Record<string, un
         if (lineDraftResult) applyContractLineDrafts('PURCHASE', contractId, lineDraftResult.prepared);
         syncPurchaseContractAggregates(contractId);
         logContractChange(contractId, 'PURCHASE', contract, nextPatch);
-        ['total_amount', 'adjustment_amount', 'warranty_start_date', 'warranty_end_date', 'delivery_deadline', 'notes'].forEach((field) => {
+        ['total_amount', 'adjustment_amount', 'warranty_years', 'warranty_start_date', 'warranty_end_date', 'delivery_deadline', 'notes'].forEach((field) => {
             if (nextPatch[field] !== undefined && String(contract[field] || '') !== String(nextPatch[field] || '')) {
                 logContractFieldChange('PURCHASE_CONTRACT', contractId, field, contract[field], nextPatch[field]);
             }
@@ -4220,7 +4257,11 @@ const applySalesContractChange = (contractId: number, body: Record<string, unkno
         : validateSalesContractAmounts(contractId, effectiveTotalAmount, effectiveAdjustmentAmount);
     if (contractAmountViolations.length > 0) throw new FlowError(400, getFirstRuleViolationMessage(contractAmountViolations), contractAmountViolations);
 
-    const nextPatch = { ...patch, total_amount: effectiveTotalAmount, adjustment_amount: effectiveAdjustmentAmount };
+    const nextPatch: any = { ...patch, total_amount: effectiveTotalAmount, adjustment_amount: effectiveAdjustmentAmount };
+    if (patch.warranty_years !== undefined && contract.warranty_start_date && patch.warranty_end_date === undefined) {
+        const recomputed = calculateWarrantyEndDate(contract.warranty_start_date, patch.warranty_years);
+        if (recomputed) nextPatch.warranty_end_date = recomputed;
+    }
     db.transaction(() => {
         db.prepare(`
             UPDATE sales_contracts SET
@@ -4232,6 +4273,7 @@ const applySalesContractChange = (contractId: number, body: Record<string, unkno
                 project_name=@project_name,
                 total_amount=@total_amount,
                 adjustment_amount=@adjustment_amount,
+                warranty_years=@warranty_years,
                 warranty_start_date=@warranty_start_date,
                 warranty_end_date=@warranty_end_date,
                 signed_date=@signed_date,
@@ -4243,7 +4285,7 @@ const applySalesContractChange = (contractId: number, body: Record<string, unkno
         if (lineDraftResult) applyContractLineDrafts('SALES', contractId, lineDraftResult.prepared);
         syncSalesContractAggregates(contractId);
         logContractChange(contractId, 'SALES', contract, nextPatch);
-        ['total_amount', 'adjustment_amount', 'project_name', 'delivery_deadline', 'remarks', 'warranty_start_date', 'warranty_end_date'].forEach((field) => {
+        ['total_amount', 'adjustment_amount', 'project_name', 'delivery_deadline', 'remarks', 'warranty_years', 'warranty_start_date', 'warranty_end_date'].forEach((field) => {
             if (nextPatch[field] !== undefined && String(contract[field] || '') !== String(nextPatch[field] || '')) {
                 logContractFieldChange('SALES_CONTRACT', contractId, field, contract[field], nextPatch[field]);
             }
@@ -6441,7 +6483,8 @@ app.get('/api/enums', (req, res) => {
 });
 app.post('/api/enums', (req, res) => {
     const body = req.body || {};
-    const violations = validateEnumTypePayload(body);
+    const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
+    const violations = validateEnumTypePayload(body, { allowAutoCode: true });
     if (violations.length > 0) {
         return res.status(400).json({
             error: getFirstRuleViolationMessage(violations),
@@ -6449,15 +6492,21 @@ app.post('/api/enums', (req, res) => {
         });
     }
 
-    const code = String(body.code).trim();
     const name = String(body.name).trim();
-    const existing = db.prepare('SELECT code FROM enum_types WHERE code = ?').get(code) as any;
-    if (existing) {
-        return res.status(409).json({ error: '字典类型编码已存在' });
+    if (rawCode) {
+        const existing = db.prepare('SELECT code FROM enum_types WHERE code = ?').get(rawCode) as any;
+        if (existing) {
+            return res.status(409).json({ error: '字典类型编码已存在' });
+        }
     }
 
-    db.prepare('INSERT INTO enum_types (code, name) VALUES (?, ?)').run(code, name);
-    res.json({success: true});
+    const code = db.transaction(() => {
+        const assigned = rawCode || allocateCode(db, 'ENUM_TYPE');
+        if (rawCode) registerCode(db, assigned, 'ENUM_TYPE');
+        db.prepare('INSERT INTO enum_types (code, name) VALUES (?, ?)').run(assigned, name);
+        return assigned;
+    })();
+    res.json({ success: true, code });
 });
 // 更新字典类型（仅允许改 name）
 app.put('/api/enums/:code', (req, res) => {
@@ -6481,7 +6530,8 @@ app.post('/api/enums/:code/items', (req, res) => {
         return res.status(404).json({ error: '字典类型不存在' });
     }
 
-    const violations = validateEnumItemPayload(req.body || {});
+    const rawId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    const violations = validateEnumItemPayload(req.body || {}, { allowAutoCode: true });
     if (violations.length > 0) {
         return res.status(400).json({
             error: getFirstRuleViolationMessage(violations),
@@ -6489,17 +6539,23 @@ app.post('/api/enums/:code/items', (req, res) => {
         });
     }
 
-    const itemId = String(req.body.id).trim();
-    const exists = db
-        .prepare('SELECT id FROM enum_items WHERE type_code = ? AND id = ?')
-        .get(typeCode, itemId) as any;
-    if (exists) {
-        return res.status(409).json({ error: '同一字典下的枚举项编码不能重复' });
+    if (rawId) {
+        const exists = db
+            .prepare('SELECT id FROM enum_items WHERE type_code = ? AND id = ?')
+            .get(typeCode, rawId) as any;
+        if (exists) {
+            return res.status(409).json({ error: '同一字典下的枚举项编码不能重复' });
+        }
     }
 
-    db.prepare('INSERT INTO enum_items (type_code, id, label, color) VALUES (?, ?, ?, ?)')
-        .run(typeCode, itemId, String(req.body.label).trim(), req.body.color || null);
-    res.json({success: true});
+    const itemId = db.transaction(() => {
+        const assigned = rawId || allocateCode(db, 'ENUM_ITEM');
+        if (rawId) registerCode(db, assigned, 'ENUM_ITEM');
+        db.prepare('INSERT INTO enum_items (type_code, id, label, color) VALUES (?, ?, ?, ?)')
+            .run(typeCode, assigned, String(req.body.label).trim(), req.body.color || null);
+        return assigned;
+    })();
+    res.json({ success: true, id: itemId });
 });
 // 更新枚举值（允许改 label/color；如传入新 id 且不同则尝试改主键）
 app.put('/api/enums/:code/items/:id', (req, res) => {
@@ -6649,14 +6705,14 @@ app.get('/api/custom-fields/list-columns', (req, res) => {
 app.post('/api/custom-fields', (req, res) => {
     const body = req.body || {};
     const entityType = String(body.entity_type || '').trim();
-    const key = String(body.key || '').trim();
+    const rawKey = typeof body.key === 'string' ? body.key.trim() : '';
     const normalizedValueSource = typeof body.value_source === 'string' && body.value_source.trim()
         ? String(body.value_source).trim()
         : 'INPUT';
     const mergedData = {
         ...body,
         entity_type: entityType,
-        key,
+        key: rawKey,
         display_locations: body.display_locations,
         value_source: normalizedValueSource,
         condition_rules: body.condition_rules,
@@ -6666,6 +6722,7 @@ app.post('/api/custom-fields', (req, res) => {
     const violations = validateCustomFieldPayload(mergedData, {
         availableEnumCodes: getEnumCodes(),
         knownFieldTypes: buildCustomFieldTypeMap(entityType),
+        allowAutoKey: true,
     });
     if (violations.length > 0) {
         return res.status(400).json({
@@ -6674,11 +6731,13 @@ app.post('/api/custom-fields', (req, res) => {
         });
     }
 
-    const duplicate = db
-        .prepare('SELECT id FROM custom_field_definitions WHERE entity_type = ? AND key = ?')
-        .get(entityType, key) as any;
-    if (duplicate) {
-        return res.status(409).json({ error: '同一实体下字段 Key 不能重复' });
+    if (rawKey) {
+        const duplicate = db
+            .prepare('SELECT id FROM custom_field_definitions WHERE entity_type = ? AND key = ?')
+            .get(entityType, rawKey) as any;
+        if (duplicate) {
+            return res.status(409).json({ error: '同一实体下字段 Key 不能重复' });
+        }
     }
 
     const normalizedDisplayLocations = normalizeDisplayLocations(body.display_locations);
@@ -6688,36 +6747,41 @@ app.post('/api/custom-fields', (req, res) => {
     const normalizedFormula = normalizedValueSource === 'FORMULA'
         ? String(body.formula || '').trim()
         : null;
-    
-    const info = db.prepare(`
-        INSERT INTO custom_field_definitions (
-            entity_type, key, label, field_type, options_code, required,
-            show_in_list, display_order, sortable, filterable,
-            condition_field, condition_value, column_width,
-            display_locations, value_source, condition_rules, formula, default_value
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-        entityType,
-        key,
-        String(body.label).trim(),
-        String(body.field_type).trim(),
-        body.field_type === 'SELECT' ? String(body.options_code || '').trim() : null,
-        body.required ? 1 : 0,
-        normalizedDisplayLocations.includes('LIST') ? 1 : 0,
-        Number(body.display_order || 0),
-        body.sortable ? 1 : 0,
-        body.filterable ? 1 : 0,
-        body.condition_field || null,
-        body.condition_value || null,
-        body.column_width ? Number(body.column_width) : null,
-        // 序列化 JSON 字段
-        JSON.stringify(normalizedDisplayLocations),
-        normalizedValueSource,
-        JSON.stringify(normalizedConditionRules),
-        normalizedFormula,
-        body.default_value || null
-    );
-    res.json({ id: info.lastInsertRowid });
+
+    const created = db.transaction(() => {
+        const key = rawKey || allocateCode(db, 'CUSTOM_FIELD', entityType);
+        if (rawKey) registerCode(db, key, 'CUSTOM_FIELD');
+        const info = db.prepare(`
+            INSERT INTO custom_field_definitions (
+                entity_type, key, label, field_type, options_code, required,
+                show_in_list, display_order, sortable, filterable,
+                condition_field, condition_value, column_width,
+                display_locations, value_source, condition_rules, formula, default_value
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+            entityType,
+            key,
+            String(body.label).trim(),
+            String(body.field_type).trim(),
+            body.field_type === 'SELECT' ? String(body.options_code || '').trim() : null,
+            body.required ? 1 : 0,
+            normalizedDisplayLocations.includes('LIST') ? 1 : 0,
+            Number(body.display_order || 0),
+            body.sortable ? 1 : 0,
+            body.filterable ? 1 : 0,
+            body.condition_field || null,
+            body.condition_value || null,
+            body.column_width ? Number(body.column_width) : null,
+            // 序列化 JSON 字段
+            JSON.stringify(normalizedDisplayLocations),
+            normalizedValueSource,
+            JSON.stringify(normalizedConditionRules),
+            normalizedFormula,
+            body.default_value || null
+        );
+        return { id: info.lastInsertRowid, key };
+    })();
+    res.json(created);
 });
 
 // PUT /api/custom-fields/:id - 更新自定义字段（支持新字段）

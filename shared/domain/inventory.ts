@@ -8,7 +8,7 @@ export type WarehouseType = 'HQ' | 'SITE_SPARE' | 'INSPECTION' | 'NONCONFORMING'
 export type TrackMode = 'SERIAL' | 'QUANTITY';
 
 export const WAREHOUSE_TYPE_LABELS: Record<WarehouseType, string> = {
-  HQ: '总仓',
+  HQ: '常规仓',
   SITE_SPARE: '现场备件仓',
   INSPECTION: '待检区',
   NONCONFORMING: '不合格区',
@@ -32,6 +32,8 @@ export const SEED_WAREHOUSES: Array<{ code: string; name: string; type: Warehous
 
 /** 系统仓库只有一个（在途、待检、不合格、维修），不能新建同类型，也不能停用 */
 export const SINGLETON_WAREHOUSE_TYPES: WarehouseType[] = ['IN_TRANSIT', 'INSPECTION', 'NONCONFORMING', 'REPAIR'];
+
+export const isSystemWarehouseType = (type: WarehouseType) => SINGLETON_WAREHOUSE_TYPES.includes(type);
 
 // --------------------------------------------
 // 库存流水类型
@@ -99,7 +101,6 @@ export function validateWarehouseInput(input: {
 }, opts: { creating: boolean }): RuleViolation[] {
   const v: RuleViolation[] = [];
   if (opts.creating) {
-    if (typeof input.code !== 'string' || !input.code.trim()) v.push({ field: 'code', message: '请填写仓库编码' });
     if (!Object.keys(WAREHOUSE_TYPE_LABELS).includes(String(input.type))) v.push({ field: 'type', message: '请选择仓库类型' });
     else if (SINGLETON_WAREHOUSE_TYPES.includes(input.type as WarehouseType) || input.type === 'IN_TRANSIT') {
       v.push({ field: 'type', message: `${WAREHOUSE_TYPE_LABELS[input.type as WarehouseType]}由系统预置，不能新建` });
@@ -457,4 +458,49 @@ export function planWarehouseDeduction(balances: Array<{ bin_id: number; quantit
     left = Math.round((left - take) * 1e6) / 1e6;
   }
   return out;
+}
+
+// --------------------------------------------
+// 功能区管理开关：默认不启用，界面聚焦多仓管理（常规仓、现场备件仓）
+// 底层仍保留系统功能区（在途、待检区、不合格区、维修区）作为内部过账科目，不破坏调拨/退货/维修平账；
+// 关闭时默认隐藏 0 库存的系统功能区，有非零库存时仍会保留提示与展示入口，避免黑箱丢账。
+// --------------------------------------------
+/** system_settings 键：'1' 启用；不设或 '0' 不启用（默认） */
+export const ZONE_MANAGEMENT_SETTING = 'zone_management';
+
+export const zoneManagementEnabled = (value: unknown) => String(value ?? '').trim() === '1';
+
+export const ZONE_MANAGEMENT_OFF_TEXT = '未启用功能区管理，可在仓储设置中开启';
+
+/** 关闭开关时的提示：系统功能区上仍有库存时提示用户仍可通过库存总览或展开项查看 */
+export function zoneManagementOffWarning(stockInZones: number): string | null {
+  return stockInZones > 0
+    ? `当前有 ${stockInZones} 件库存位于待检 / 不合格 / 维修 / 在途功能区；关闭后仓库列表默认隐藏这些系统区域（有库存的仍会提示查看），不影响在途调拨、退货和维修业务`
+    : null;
+}
+
+/** 仓库管理页展示过滤：功能区关闭时默认只列业务仓；勾选查看非零系统区时可展开 */
+export function filterVisibleWarehouses<T extends { status: string; type: WarehouseType; system?: boolean; stock_quantity?: number }>(
+  list: T[],
+  opts: { showDisabled: boolean; zonesOn: boolean; showNonZeroZones?: boolean }
+): T[] {
+  return list.filter((w) => {
+    if (!opts.showDisabled && w.status !== 'ACTIVE') return false;
+    const isSys = w.system ?? isSystemWarehouseType(w.type);
+    if (!isSys || opts.zonesOn) return true;
+    return Boolean(opts.showNonZeroZones) && Number(w.stock_quantity ?? 0) > 0;
+  });
+}
+
+/** 库存总览中 4 个功能区列的显隐口径：功能区开启时全显示；关闭时仅显示合计大于 0 的列 */
+export function visibleZoneColumns(
+  totals: { inspecting: number; nonconforming: number; inRepair: number; inTransit: number },
+  zonesOn: boolean
+) {
+  return {
+    inspecting: zonesOn || totals.inspecting > 0,
+    nonconforming: zonesOn || totals.nonconforming > 0,
+    inRepair: zonesOn || totals.inRepair > 0,
+    inTransit: zonesOn || totals.inTransit > 0,
+  };
 }

@@ -68,6 +68,15 @@ export const PaymentTermsEditor: React.FC<EditorProps> = ({ type, total, value, 
   const sum = value.reduce((s, t) => s + cents(t.amount), 0) / 100;
   const matches = value.length === 0 || cents(sum) === cents(total);
   const ratioMode = value.length > 0 && value.every((t) => t.ratio != null);
+  const ratioSum = value.reduce((s, t) => s + Number(t.ratio || 0), 0);
+
+  // 合同总额变动时，按比例（合计 100%）设置的款项自动重算，避免先改明细后反复手工对齐
+  useEffect(() => {
+    if (!ratioMode || Math.abs(ratioSum - 100) >= 1e-6) return;
+    const next = rebalance(value, total);
+    const changed = next.some((t, i) => cents(t.amount) !== cents(value[i].amount));
+    if (changed) onChange(next);
+  }, [total, ratioMode, ratioSum, value, onChange]);
 
   const update = (index: number, patch: Partial<PaymentTermDraft>) =>
     onChange(value.map((t, i) => (i === index ? { ...t, ...patch } : t)));
@@ -97,6 +106,9 @@ export const PaymentTermsEditor: React.FC<EditorProps> = ({ type, total, value, 
         {presets.map((p, i) => (
           <button key={p.label} type="button" className="ew-btn-outline ew-btn-sm text-xs" onClick={() => applyPreset(i)}>{p.label}</button>
         ))}
+        {value.length > 0 && lockedIds.length === 0 && (
+          <button type="button" className="ew-btn-outline ew-btn-sm text-xs" onClick={() => onChange([])}>清空</button>
+        )}
       </div>
 
       {value.length === 0 ? (

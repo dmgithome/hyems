@@ -8,7 +8,7 @@ import { Modal } from '../Modal';
 import { compressImage } from '../AttachmentPanel';
 import { ATTACHMENT_ACCEPT, ATTACHMENT_MAX_BYTES } from '../../shared/domain/attachments';
 import { PLAN_STATUS_LABELS as SHARED_PLAN_STATUS_LABELS } from '../../shared/domain/siteOps';
-import type { AttachmentItem, SiteConfirmation, SiteConfirmRequest, SiteLog } from '../../types';
+import type { AttachmentItem, SiteAttachmentBrief, SiteConfirmation, SiteConfirmRequest, SiteLog, SopGuide } from '../../types';
 import { EmptyRow, errMsg, fmtTime, Pill, PromptModal, usePrompt } from '../warehouse/common';
 
 export {
@@ -207,6 +207,7 @@ export const UploadButton: React.FC<{
 };
 
 /** 照片列表（表单内）：上传追加、移除；值为附件 id */
+/** 照片列表（表单内）：上传追加、移除；值为附件 id */
 export const PhotoField: React.FC<{
   entityType: string;
   entityId: number;
@@ -226,6 +227,82 @@ export const PhotoField: React.FC<{
     {!disabled && <UploadButton entityType={entityType} entityId={entityId} kind={kind} label={label} multiple accept="image/*" onUploaded={(items) => onChange([...value, ...items.map((a) => a.id)])} />}
   </div>
 );
+
+/** 照片与通用留痕附件列表（支持照片、PDF、Word、Excel、截图等）：显示真实文件名，可上传追加或移除 */
+export const SiteAttachmentList: React.FC<{
+  entityType: string;
+  entityId: number;
+  value: number[];
+  meta?: SiteAttachmentBrief[];
+  onChange?: (ids: number[]) => void;
+  kind?: string;
+  label?: string;
+  accept?: string;
+  disabled?: boolean;
+}> = ({ entityType, entityId, value, meta, onChange, kind = 'SITE_PHOTO', label = '上传照片 / 附件', accept = ATTACHMENT_ACCEPT, disabled }) => {
+  const byId = new Map<number, SiteAttachmentBrief>((meta ?? []).map((m) => [m.id, m]));
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      {value.map((id, i) => {
+        const m = byId.get(id);
+        const text = m?.file_name || `留痕附件 ${i + 1}`;
+        return (
+          <span key={id} className="ew-pill ew-pill-info inline-flex items-center gap-1">
+            <Paperclip size={11} />
+            <a href={api.attachmentUrl(id)} target="_blank" rel="noreferrer" className="max-w-[14rem] truncate underline" title={text}>{text}</a>
+            {!disabled && onChange && (
+              <button type="button" className="ml-0.5" onClick={() => onChange(value.filter((x) => x !== id))} aria-label="移除"><X size={11} /></button>
+            )}
+          </span>
+        );
+      })}
+      {!disabled && onChange && (
+        <UploadButton
+          entityType={entityType}
+          entityId={entityId}
+          kind={kind}
+          label={label}
+          multiple
+          accept={accept}
+          onUploaded={(items) => onChange(Array.from(new Set([...value, ...items.map((a) => a.id)])))}
+        />
+      )}
+    </div>
+  );
+};
+
+/** 巡查养护模板级 SOP 作业指导卡（支持默认收起或展开） */
+export const SopCardBox: React.FC<{ sop: SopGuide | null | undefined; defaultOpen?: boolean; actions?: React.ReactNode }> = ({ sop, defaultOpen = false, actions }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  if (!sop) return null;
+  return (
+    <div className="rounded-xl border p-3 text-xs space-y-2" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button type="button" className="flex flex-wrap items-center gap-2 text-left font-medium" style={{ color: 'var(--ew-text-primary)' }} onClick={() => setOpen((v) => !v)}>
+          <Pill tone="info">{sop.sop_code} · {sop.version}</Pill>
+          <span className="text-sm font-semibold">{sop.title}</span>
+          <span className="underline" style={{ color: 'var(--ew-secondary)' }}>{open ? '收起步骤' : `展开 SOP 步骤（${sop.steps.length} 步）`}</span>
+        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {sop.attachment_id ? <AttachmentLink id={sop.attachment_id} label={sop.attachment_name ?? '查看完整 SOP 文档'} /> : null}
+          {actions}
+        </div>
+      </div>
+      {open && (
+        <div className="space-y-2 pt-1" style={{ color: 'var(--ew-text-secondary)' }}>
+          {sop.prep_notes && (
+            <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--ew-surface)' }}>
+              <span className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>作业前准备与注意：</span>{sop.prep_notes}
+            </div>
+          )}
+          <ol className="list-decimal space-y-1 pl-5">
+            {sop.steps.map((step, i) => <li key={i}>{step}</li>)}
+          </ol>
+        </div>
+      )}
+    </div>
+  );
+};
 
 // ---------------- 日志 ----------------
 export const LogList: React.FC<{ logs?: SiteLog[]; labels?: Record<string, string> }> = ({ logs, labels }) => {

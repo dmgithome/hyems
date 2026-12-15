@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
+import { CalendarCheck2, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan } from '../../store/useStore';
+import { chinaHolidaysForYear } from '../../shared/domain/chinaHolidays';
 import type { WorkCalendarView } from '../../types';
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -22,6 +23,11 @@ export const WorkCalendarPage: React.FC = () => {
     return { y: d.getFullYear(), m: d.getMonth() + 1 };
   });
   const [saving, setSaving] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const todayStr = useMemo(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }, []);
 
   const load = async () => {
     const view = await api.getWorkCalendar();
@@ -84,7 +90,27 @@ export const WorkCalendarPage: React.FC = () => {
     }
   };
 
-  const special = overrideEntries().filter(([, o]) => o).sort(([a], [b]) => a.localeCompare(b)) as Array<[string, DayOverride]>;
+  const special = useMemo(
+    () =>
+      (overrideEntries().filter(([date, o]) => o && date.startsWith(`${month.y}-`)) as Array<[string, DayOverride]>)
+        .sort(([a], [b]) => a.localeCompare(b)),
+    [overrides, month.y]
+  );
+  const yearPreset = useMemo(() => chinaHolidaysForYear(month.y), [month.y]);
+
+  const restoreStatutoryHolidays = async () => {
+    if (!canEdit || yearPreset.length === 0) return;
+    setImporting(true);
+    try {
+      await api.importWorkCalendar(yearPreset);
+      toast.success(`已同步 ${month.y} 年中国法定节假日与调休安排（共 ${yearPreset.length} 天）`);
+      await load();
+    } catch (e: any) {
+      toast.error(e.message || '导入法定节假日失败');
+    } finally {
+      setImporting(false);
+    }
+  };
   const dailyHours = segments.reduce((sum, [s, e]) => {
     const [sh, sm] = s.split(':').map(Number);
     const [eh, em] = e.split(':').map(Number);
@@ -94,7 +120,7 @@ export const WorkCalendarPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <div>
-        <div className="ew-kicker">work calendar</div>
+        <div className="ew-kicker">工作日历</div>
         <h1 className="ew-page-title">工作日历</h1>
         <p className="ew-page-subtitle">合同流程的“工作小时 / 工作日”时限按这里计算：午休、周末、节假日不计时，调休上班计时。</p>
       </div>
@@ -126,24 +152,63 @@ export const WorkCalendarPage: React.FC = () => {
             </div>
           </div>
           <div>
-            <div className="ew-label">节假日与调休（{special.length} 天）</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="ew-label mb-0">{month.y} 年节假日与调休（{special.length} 天）</div>
+              {canEdit && yearPreset.length > 0 && (
+                <button
+                  type="button"
+                  className="ew-btn-outline ew-btn-sm text-xs"
+                  disabled={importing}
+                  onClick={() => void restoreStatutoryHolidays()}
+                  title={`一键补齐或恢复 ${month.y} 年国务院公布的法定节假日与调休安排`}
+                >
+                  <CalendarCheck2 size={13} />
+                  {importing ? '同步中…' : `同步 ${month.y} 法定节假日`}
+                </button>
+              )}
+            </div>
             <div className="mt-2 max-h-64 space-y-1 overflow-y-auto">
-              {special.map(([date, o]) => (
-                <div key={date} className="flex items-center gap-2 text-sm">
-                  <span className="font-mono">{date}</span>
-                  <span className={`ew-pill ${o!.is_workday ? 'ew-pill-info' : 'ew-pill-warning'}`}>{o!.is_workday ? '调休上班' : '放假'}</span>
-                  <input className="ew-input" disabled={!canEdit} placeholder="备注，如 国庆" value={o!.remark ?? ''} onChange={(e) => setOverrides({ ...overrides, [date]: { is_workday: o.is_workday, remark: e.target.value || null } })} />
-                  {canEdit && <button className="ew-btn-outline ew-btn-icon-sm" onClick={() => setOverrides({ ...overrides, [date]: null })}><X size={14} /></button>}
+              {special.length === 0 ? (
+                <div className="py-3 text-xs" style={{ color: 'var(--ew-text-muted)' }}>
+                  {month.y} 年暂无特殊节假日或调休记录。
                 </div>
-              ))}
+              ) : (
+                special.map(([date, o]) => (
+                  <div key={date} className="flex items-center gap-2 text-sm">
+                    <button
+                      type="button"
+                      className="font-mono hover:underline"
+                      onClick={() => setMonth({ y: Number(date.slice(0, 4)), m: Number(date.slice(5, 7)) })}
+                      title="点击定位到该月"
+                    >
+                      {date}
+                    </button>
+                    <span className={`ew-pill whitespace-nowrap ${o!.is_workday ? 'ew-pill-info' : 'ew-pill-warning'}`}>{o!.is_workday ? '调休上班' : '放假'}</span>
+                    <input className="ew-input" disabled={!canEdit} placeholder="备注，如 国庆" value={o!.remark ?? ''} onChange={(e) => setOverrides({ ...overrides, [date]: { is_workday: o.is_workday, remark: e.target.value || null } })} />
+                    {canEdit && <button className="ew-btn-outline ew-btn-icon-sm" onClick={() => setOverrides({ ...overrides, [date]: null })}><X size={14} /></button>}
+                  </div>
+                ))
+              )}
             </div>
           </div>
           {canEdit && <button className="ew-btn-primary w-full justify-center" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存工作日历'}</button>}
         </div>
 
         <div className="ew-card xl:col-span-2">
-          <div className="mb-3 flex items-center justify-between">
-            <button className="ew-btn-outline ew-btn-icon-sm" onClick={() => setMonth((p) => (p.m === 1 ? { y: p.y - 1, m: 12 } : { y: p.y, m: p.m - 1 }))}><ChevronLeft size={16} /></button>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button className="ew-btn-outline ew-btn-icon-sm" onClick={() => setMonth((p) => (p.m === 1 ? { y: p.y - 1, m: 12 } : { y: p.y, m: p.m - 1 }))}><ChevronLeft size={16} /></button>
+              <button
+                type="button"
+                className="ew-btn-outline ew-btn-sm text-xs"
+                onClick={() => {
+                  const d = new Date();
+                  setMonth({ y: d.getFullYear(), m: d.getMonth() + 1 });
+                }}
+              >
+                今天
+              </button>
+            </div>
             <div className="font-semibold text-[var(--ew-text-primary)]">{month.y} 年 {month.m} 月</div>
             <button className="ew-btn-outline ew-btn-icon-sm" onClick={() => setMonth((p) => (p.m === 12 ? { y: p.y + 1, m: 1 } : { y: p.y, m: p.m + 1 }))}><ChevronRight size={16} /></button>
           </div>
@@ -155,6 +220,7 @@ export const WorkCalendarPage: React.FC = () => {
               if (!date) return <div key={`blank-${i}`} />;
               const work = isWork(date);
               const o = overrides[date];
+              const isToday = date === todayStr;
               return (
                 <button
                   key={date}
@@ -165,12 +231,12 @@ export const WorkCalendarPage: React.FC = () => {
                   style={{
                     background: o ? (o.is_workday ? 'var(--ew-secondary-tint)' : 'var(--ew-tertiary-tint)') : work ? 'var(--ew-surface-low)' : 'transparent',
                     color: work ? 'var(--ew-text-primary)' : 'var(--ew-text-muted)',
-                    border: '1px solid var(--ew-outline-soft)',
+                    border: isToday ? '1.5px solid var(--ew-primary)' : '1px solid var(--ew-outline-soft)',
                     cursor: canEdit ? 'pointer' : 'default',
                   }}
                 >
                   <span className="font-medium">{Number(date.slice(8))}</span>
-                  <span className="text-[10px]">{o ? (o.is_workday ? '调休上班' : o.remark || '放假') : work ? '' : '休'}</span>
+                  <span className="max-w-full truncate px-1 text-[10px]">{o ? (o.is_workday ? o.remark || '调休上班' : o.remark || '放假') : work ? '' : '休'}</span>
                 </button>
               );
             })}

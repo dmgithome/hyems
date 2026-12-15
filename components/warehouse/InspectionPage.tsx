@@ -109,7 +109,7 @@ export const InspectionPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="arrival inspection"
+        kicker="到货验收"
         title="到货验收"
         subtitle="采购到货先进入待检区，开箱检查合格后移入目标仓库才能出库、预留、领用；不合格移入不合格区，可退回供应商或让步接收（经确认环节）。"
         actions={<button type="button" className="ew-btn-outline" onClick={() => void load()}><RefreshCw size={16} />刷新</button>}

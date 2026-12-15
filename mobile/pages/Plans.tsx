@@ -3,9 +3,9 @@
 // （默认不需要院方确认；管理员设为需要院方确认时，提交后按医院一次签名或一条短信确认）。
 // 现场找不到设备：说明 + 照片，生成在用设备核对任务。执行中的内容存本机，断网不丢。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCheck, MapPinOff, PenLine, Printer } from 'lucide-react';
+import { BookOpen, Camera, CheckCheck, FileText, MapPinOff, Paperclip, PenLine, Printer } from 'lucide-react';
 import { parseScanText } from '../../shared/domain/deviceCode';
-import { CHECK_KIND_LABELS, evaluateCheckItem, validateCheckResults, type CheckResultInput } from '../../shared/domain/siteOps';
+import { CHECK_KIND_LABELS, evaluateCheckItem, validateCheckResults, type CheckResultInput, type SopGuide } from '../../shared/domain/siteOps';
 import {
   currentGeo, daysBetween, getCached, go, http, loadJson, removeJson, saveJson, shortTime, shouldRenewRequestId, todayStr, uploadAttachment, useRequestId,
 } from '../lib';
@@ -39,6 +39,7 @@ export function PlansPage() {
   const [sheet, setSheet] = useState<{ plans: any[]; code: string | null } | null>(null);
   const [adhoc, setAdhoc] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [batchConfirmList, setBatchConfirmList] = useState<any[] | null>(null);
   const [result, setResult] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const { requestId, reset } = useRequestId();
@@ -103,17 +104,29 @@ export function PlansPage() {
     return next;
   });
 
-  /** 一键批量完成：勾选的计划全部按正常生成记录并提交 */
-  const completeSelected = async (list: any[]) => {
+  /** 一键批量完成：打开确认弹层（支持可选拍照/传附件留痕与说明） */
+  const openCompleteSelected = (list: any[]) => {
     const chosen = list.filter((p) => selected.has(p.id));
     if (!chosen.length || busy) return;
-    if (!window.confirm(`${chosen.length} 项计划的检查项全部记为“正常”并提交，执行人记为你本人。\n有异常的设备请取消勾选、扫码逐项填写。确认提交？`)) return;
+    setBatchConfirmList(chosen);
+  };
+
+  const submitBatchComplete = async (chosen: any[], noteText: string, batchPhotoIds: number[]) => {
+    if (!chosen.length || busy) return;
     setBusy(true);
     try {
-      const r = await http<any>('/inspection-records/batch-complete', { method: 'POST', requestId, body: { plan_ids: chosen.map((p) => p.id) } });
+      const r = await http<any>('/inspection-records/batch-complete', {
+        method: 'POST',
+        requestId,
+        body: {
+          plan_ids: chosen.map((p) => p.id),
+          note: noteText.trim() || undefined,
+          photo_ids: batchPhotoIds.length ? batchPhotoIds : undefined,
+        },
+      });
       reset();
+      setBatchConfirmList(null);
       setSelected(new Set());
-      // 不需要院方确认且全部完成：留在计划列表，提示一下即可；有跳过的或需要院方确认时显示结果
       if (r.confirm_mode === 'NONE' && r.skipped.length === 0) toast(`已完成 ${r.completed.length} 项`);
       else setResult(r);
       await load();
@@ -161,7 +174,7 @@ export function PlansPage() {
               <Card key={hospital} title={hospital} count={`${list.length} 项`}>
                 <div className="m-row between">
                   <label className="m-check"><input type="checkbox" checked={all} onChange={() => toggleGroup(list)} />全选本院</label>
-                  {picked > 0 && <button className="m-btn primary sm" disabled={busy} onClick={() => void completeSelected(list)}><CheckCheck size={15} />{busy ? '提交中…' : `全部正常完成（${picked}）`}</button>}
+                  {picked > 0 && <button className="m-btn primary sm" disabled={busy} onClick={() => openCompleteSelected(list)}><CheckCheck size={15} />{busy ? '提交中…' : `全部正常完成（${picked}）`}</button>}
                 </div>
                 <div className="m-list">
                   {list.map((p) => (
@@ -182,8 +195,68 @@ export function PlansPage() {
       )}
       <PlanSheet data={sheet} onClose={() => setSheet(null)} onChanged={async () => { setSheet(null); await load(); }} />
       <StartInspectionSheet open={adhoc !== null} deviceCode={adhoc ?? undefined} title={`${adhoc ? snOf(adhoc) : ''} 没有待执行的计划`} onClose={() => setAdhoc(null)} />
+      <BatchCompleteSheet chosen={batchConfirmList} busy={busy} onClose={() => !busy && setBatchConfirmList(null)} onSubmit={submitBatchComplete} />
       <BatchResultSheet result={result} waiting={waiting} onClose={() => setResult(null)} />
     </Page>
+  );
+}
+
+function BatchCompleteSheet({ chosen, busy, onClose, onSubmit }: { chosen: any[] | null; busy: boolean; onClose: () => void; onSubmit: (list: any[], note: string, photoIds: number[]) => Promise<void> }) {
+  const [note, setNote] = useState('');
+  const [photoIds, setPhotoIds] = useState<number[]>([]);
+  useEffect(() => {
+    setNote('');
+    setPhotoIds([]);
+  }, [chosen]);
+  if (!chosen || chosen.length === 0) return null;
+  const firstPlanId = chosen[0].id;
+  return (
+    <Sheet open title={`全部正常完成（${chosen.length} 项）`} onClose={onClose}>
+      <div className="m-muted m-small">
+        所选 {chosen.length} 项计划的检查项全部按“正常”提交，执行人记为你本人。有异常的设备请取消勾选并扫码逐项填写。
+      </div>
+      <Field label="现场照片留痕（可选，如科室设备组现场照）">
+        <UploadPhotos ids={photoIds} onChange={setPhotoIds} upload={(f) => uploadAttachment('MAINTENANCE_PLAN', firstPlanId, 'SITE_PHOTO', f).then((a) => a.id)} max={4} disabled={busy} />
+      </Field>
+      <Field label="备注说明（可选）">
+        <VoiceTextarea rows={2} value={note} onChange={setNote} placeholder="如：现场逐台巡查运行正常" />
+      </Field>
+      <button className="m-btn primary block" disabled={busy} onClick={() => void onSubmit(chosen, note, photoIds)}>
+        <CheckCheck size={16} />{busy ? '提交中…' : '确认全部正常并提交'}
+      </button>
+    </Sheet>
+  );
+}
+
+function MobileSopCard({ sop }: { sop?: SopGuide | null }) {
+  const [open, setOpen] = useState(false);
+  if (!sop) return null;
+  return (
+    <Card>
+      <div className="m-row between" onClick={() => setOpen((v) => !v)} role="button">
+        <div className="m-grow">
+          <div className="m-strong" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <BookOpen size={15} />
+            <span>{sop.title}</span>
+            <span className="m-pill">{sop.sop_code} · {sop.version}</span>
+          </div>
+          <div className="m-muted m-small">{open ? '点击收起作业步骤' : `点击查看 SOP 标准步骤（共 ${sop.steps?.length ?? 0} 步）`}</div>
+        </div>
+      </div>
+      {open && (
+        <div className="m-stack" style={{ marginTop: 8 }}>
+          {sop.prep_notes && <div className="m-banner info" style={{ margin: 0 }}><b>作业前注意：</b>{sop.prep_notes}</div>}
+          <ol style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.55 }}>
+            {(sop.steps ?? []).map((s, idx) => <li key={idx} style={{ marginBottom: 4 }}>{s}</li>)}
+          </ol>
+          {sop.attachment_id && (
+            <a className="m-btn sm" href={`/api/attachments/${sop.attachment_id}/download`} target="_blank" rel="noreferrer">
+              <FileText size={14} />查看完整 SOP 文档（{sop.attachment_name ?? '附件'}）
+            </a>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -418,7 +491,7 @@ const rowOf = (it: any): Row => {
 };
 
 export function InspectPage({ id }: { id: number }) {
-  const { toast, me } = useApp();
+  const { toast, me, can } = useApp();
   const [rec, setRec] = useState<any>(null);
   const [error, setError] = useState('');
   const [rows, setRows] = useState<Record<number, Row>>({});
@@ -427,7 +500,9 @@ export function InspectPage({ id }: { id: number }) {
   const [photoIds, setPhotoIds] = useState<number[]>([]);
   const [onlyNg, setOnlyNg] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [docBusy, setDocBusy] = useState(false);
   const [ready, setReady] = useState(false);
+  const docInputRef = useRef<HTMLInputElement>(null);
   const { requestId, reset } = useRequestId();
   const backupKey = `inspect:${id}`;
 
@@ -466,7 +541,7 @@ export function InspectPage({ id }: { id: number }) {
   if (error) return <Page title="巡查养护"><div className="m-banner bad">{error}</div></Page>;
   if (!rec) return <Page title="巡查养护"><Empty>加载中…</Empty></Page>;
   if (rec.status !== 'DRAFT') return <RecordView rec={rec} />;
-  const mine = rec.engineer_id === me.id;
+  const mine = rec.engineer_id === me.id || can('site.inspect') || can('site.manage');
 
   const setRow = (itemId: number, patch: Partial<Row>) => setRows((prev) => ({ ...prev, [itemId]: { ...(prev[itemId] ?? EMPTY_ROW), ...patch } }));
   const body = () => ({
@@ -552,9 +627,10 @@ export function InspectPage({ id }: { id: number }) {
       ) : undefined}
     >
       <RecordHeader rec={rec} />
-      {!mine && <div className="m-banner">只有执行人 {rec.engineer_name} 可以填写</div>}
+      <MobileSopCard sop={rec.sop} />
+      {!mine && <div className="m-banner">只有执行人、本院驻场或运维负责人可以填写</div>}
       <div className="m-row between">
-        <span className="m-muted">共 {items.length} 项，默认正常，只点有问题的{ngCount ? <>；<span style={{ color: 'var(--ew-error)' }}>异常 {ngCount}</span></> : ''}{naCount ? `；不适用 ${naCount}` : ''}</span>
+        <span className="m-muted">共 {items.length} 项精简必查，默认正常；可点开查看每项 SOP 标准或随手拍照留痕{ngCount ? <>；<span style={{ color: 'var(--ew-error)' }}>异常 {ngCount}</span></> : ''}{naCount ? `；不适用 ${naCount}` : ''}</span>
         {ngCount > 0 && <button className={`m-chip ${onlyNg ? 'on' : ''}`} onClick={() => setOnlyNg(!onlyNg)}>只看异常</button>}
       </div>
 
@@ -582,10 +658,45 @@ export function InspectPage({ id }: { id: number }) {
         ))}
       </Card>
 
-      <Card title="备注与现场照片（可选）">
+      <Card title="备注与现场照片 / 附件（可选）">
         <div className="m-stack">
           <VoiceTextarea rows={2} value={note} onChange={setNote} placeholder="其他需要说明的情况" />
-          <UploadPhotos ids={photoIds} onChange={setPhotoIds} upload={(f) => uploadAttachment('SITE_RECORD', id, 'SITE_PHOTO', f).then((a) => a.id)} max={6} disabled={!mine} />
+          <UploadPhotos ids={photoIds} onChange={setPhotoIds} upload={(f) => uploadAttachment('SITE_RECORD', id, 'SITE_PHOTO', f).then((a) => a.id)} max={8} disabled={!mine} />
+          {mine && (
+            <>
+              <button
+                type="button"
+                className="m-btn sm"
+                disabled={docBusy}
+                onClick={() => docInputRef.current?.click()}
+              >
+                <Paperclip size={14} />{docBusy ? '上传附件中…' : '上传文档附件（PDF / 截图 / 表格）'}
+              </button>
+              <input
+                ref={docInputRef}
+                type="file"
+                accept=".pdf,.docx,.xlsx,image/*"
+                multiple
+                hidden
+                onChange={async (e) => {
+                  const files = Array.from(e.target.files ?? []) as File[];
+                  e.target.value = '';
+                  if (!files.length) return;
+                  setDocBusy(true);
+                  try {
+                    const added: number[] = [];
+                    for (const f of files) added.push((await uploadAttachment('SITE_RECORD', id, 'SITE_PHOTO', f)).id);
+                    setPhotoIds((prev) => Array.from(new Set([...prev, ...added])));
+                    toast(`已上传 ${added.length} 份留痕附件`);
+                  } catch (err: any) {
+                    toast(err.message);
+                  } finally {
+                    setDocBusy(false);
+                  }
+                }}
+              />
+            </>
+          )}
         </div>
       </Card>
     </Page>
@@ -608,12 +719,35 @@ function RecordHeader({ rec }: { rec: any }) {
 
 function CheckRow({ it, row, result, recordId, disabled, onChange }: { it: any; row: Row; result: Res; recordId: number; disabled: boolean; onChange: (patch: Partial<Row>) => void }) {
   const autoNg = it.result_type === 'NUMBER' && row.result !== 'NG' && result === 'NG';
+  const hasTrace = row.photo_ids.length > 0 || row.text_value.trim() !== '';
+  const [showSop, setShowSop] = useState(false);
+  const [showTrace, setShowTrace] = useState(false);
+  const traceOpen = showTrace || hasTrace;
+
   return (
     <div id={`ci-${it.id}`} className={`m-check-item ${result === 'NG' ? 'ng' : result === 'NA' ? 'na' : ''}`}>
-      <div>
-        <span className="m-muted">{it.seq}.</span> {it.name} {it.is_key ? <span className="m-pill bad">关键</span> : null}
-        {it.standard && <div className="m-muted m-small">{it.standard}</div>}
+      <div className="m-row between" style={{ alignItems: 'flex-start' }}>
+        <div className="m-grow">
+          <span className="m-muted">{it.seq}.</span> <span style={{ fontWeight: 500 }}>{it.name}</span> {it.is_key ? <span className="m-pill bad">关键</span> : null}
+        </div>
+        {(it.standard || it.abnormal_guide) && (
+          <button type="button" className={`m-chip ${showSop ? 'on' : ''}`} style={{ padding: '2px 8px', fontSize: 11 }} onClick={() => setShowSop((v) => !v)}>
+            {showSop ? '收起 SOP' : 'SOP 标准'}
+          </button>
+        )}
       </div>
+
+      {showSop && (it.standard || it.abnormal_guide) && (
+        <div className="m-banner info" style={{ margin: '6px 0', fontSize: 12 }}>
+          {it.standard && <div><b>操作与合格标准：</b>{it.standard}</div>}
+          {it.abnormal_guide && <div style={{ marginTop: 4 }}><b>异常处置指引：</b>{it.abnormal_guide}</div>}
+        </div>
+      )}
+
+      {it.evidence_hint && result === 'OK' && (
+        <div className="m-muted m-small" style={{ color: 'var(--ew-secondary)' }}>📷 {it.evidence_hint}</div>
+      )}
+
       {it.result_type === 'NUMBER' && row.result !== 'NA' && (
         <div className="m-row">
           <input className="m-input m-grow" inputMode="decimal" value={row.value} disabled={disabled} placeholder={`合格 ${rangeText(it)}`} onChange={(e) => onChange({ value: e.target.value })} />
@@ -624,13 +758,50 @@ function CheckRow({ it, row, result, recordId, disabled, onChange }: { it: any; 
       {it.result_type === 'TEXT' && row.result !== 'NA' && (
         <input className="m-input" value={row.text_value} disabled={disabled} placeholder="记录内容（可选）" onChange={(e) => onChange({ text_value: e.target.value })} />
       )}
-      <div className="m-seg">
-        <button type="button" disabled={disabled} className={result === 'OK' ? 'on' : ''} onClick={() => onChange({ result: 'OK' })}>正常</button>
-        <button type="button" disabled={disabled} className={result === 'NG' ? 'on bad' : ''} onClick={() => onChange({ result: 'NG' })}>异常</button>
-        <button type="button" disabled={disabled} className={result === 'NA' ? 'on na' : ''} onClick={() => onChange({ result: 'NA' })}>不适用</button>
+
+      <div className="m-row between" style={{ gap: 8 }}>
+        <div className="m-seg m-grow">
+          <button type="button" disabled={disabled} className={result === 'OK' ? 'on' : ''} onClick={() => onChange({ result: 'OK' })}>正常</button>
+          <button type="button" disabled={disabled} className={result === 'NG' ? 'on bad' : ''} onClick={() => onChange({ result: 'NG' })}>异常</button>
+          <button type="button" disabled={disabled} className={result === 'NA' ? 'on na' : ''} onClick={() => onChange({ result: 'NA' })}>不适用</button>
+        </div>
+        {result === 'OK' && !disabled && (
+          <button
+            type="button"
+            className={`m-chip ${traceOpen ? 'on' : ''}`}
+            style={{ whiteSpace: 'nowrap', fontSize: 12 }}
+            onClick={() => setShowTrace((v) => !v)}
+          >
+            <Camera size={13} style={{ marginRight: 3, verticalAlign: -2 }} />
+            {row.photo_ids.length ? `留痕(${row.photo_ids.length})` : '留痕'}
+          </button>
+        )}
       </div>
+
+      {result === 'OK' && traceOpen && (
+        <div className="m-stack" style={{ marginTop: 6, padding: 8, borderRadius: 8, background: 'var(--ew-surface-low)' }}>
+          {it.result_type !== 'TEXT' && (
+            <input
+              className="m-input"
+              value={row.text_value}
+              disabled={disabled}
+              placeholder="随手记读数或现场情况（可选，如 4.2℃ / 抽检 A01、B02）"
+              onChange={(e) => onChange({ text_value: e.target.value })}
+            />
+          )}
+          <UploadPhotos
+            ids={row.photo_ids}
+            onChange={(ids) => onChange({ photo_ids: ids })}
+            upload={(f) => uploadAttachment('SITE_RECORD', recordId, 'SITE_PHOTO', f).then((a) => a.id)}
+            max={4}
+            disabled={disabled}
+          />
+        </div>
+      )}
+
       {result === 'NG' && (
         <>
+          {it.abnormal_guide && <div className="m-banner warn" style={{ margin: '6px 0', fontSize: 12 }}><b>SOP 处置指引：</b>{it.abnormal_guide}</div>}
           <Field label="异常说明（必填）"><VoiceTextarea rows={2} value={row.description} onChange={(v) => onChange({ description: v })} placeholder="看到了什么问题" /></Field>
           <Field label="照片（必填）">
             <UploadPhotos ids={row.photo_ids} onChange={(ids) => onChange({ photo_ids: ids })} upload={(f) => uploadAttachment('SITE_RECORD', recordId, 'SITE_PHOTO', f).then((a) => a.id)} max={4} disabled={disabled} />
@@ -654,11 +825,19 @@ function RecordView({ rec }: { rec: any }) {
   const items: any[] = rec.items ?? [];
   const ng = items.filter((it) => it.result === 'NG');
   const na = items.filter((it) => it.result === 'NA');
+  const okTraced = items.filter((it) => it.result === 'OK' && ((it.photo_ids?.length ?? 0) > 0 || it.text_value));
   const confirmations: any[] = rec.confirmations ?? [];
   const last = confirmations[confirmations.length - 1];
+  const attMap = new Map<number, any>((rec.attachments ?? []).map((a: any) => [a.id, a]));
+  const docAtts = (rec.photo_ids ?? []).map((pid: number) => attMap.get(pid)).filter((a: any) => a && !String(a.mime ?? '').startsWith('image/'));
+  const imgIds = (rec.photo_ids ?? []).filter((pid: number) => {
+    const a = attMap.get(pid);
+    return !a || String(a.mime ?? '').startsWith('image/');
+  });
   return (
     <Page title={rec.record_no}>
       <RecordHeader rec={rec} />
+      <MobileSopCard sop={rec.sop} />
       {rec.status === 'VOID' && <div className="m-banner bad">已作废：{rec.void_reason}</div>}
       {rec.entry_mode === 'BATCH' && <div className="m-banner info">一键批量完成：检查项全部正常，由执行人确认提交</div>}
       {rec.corrects_record_id && <div className="m-banner info">更正记录（原记录 <a href={`#/inspect/${rec.corrects_record_id}`}>#{rec.corrects_record_id}</a>）：{rec.correct_reason}</div>}
@@ -679,12 +858,24 @@ function RecordView({ rec }: { rec: any }) {
               <PhotoThumbs ids={it.photo_ids ?? []} />
             </div>
           ))}
+          {okTraced.map((it) => (
+            <div key={it.id} className="m-check-item">
+              <div>{it.name} <span className="m-pill ok">正常留痕</span></div>
+              {it.text_value && <div className="m-muted m-small">备注：{it.text_value}</div>}
+              <PhotoThumbs ids={it.photo_ids ?? []} />
+            </div>
+          ))}
           {items.filter((it) => it.result_type === 'NUMBER' && it.result !== 'NG' && it.value != null).map((it) => (
             <div key={it.id} className="m-muted m-small">{it.name}：{it.value}{it.unit ?? ''}</div>
           ))}
           {rec.kind === 'SENSOR' && <div className="m-muted m-small">参考仪器：{rec.ref_tool_name} {rec.ref_tool_no} · 证书 {rec.ref_tool_cert_no} 有效期至 {rec.ref_tool_cert_expire}</div>}
           {rec.note && <div className="m-muted">备注：{rec.note}</div>}
-          <PhotoThumbs ids={rec.photo_ids ?? []} />
+          <PhotoThumbs ids={imgIds} />
+          {docAtts.map((a: any) => (
+            <a key={a.id} className="m-btn sm" href={`/api/attachments/${a.id}/download`} target="_blank" rel="noreferrer">
+              <Paperclip size={14} />{a.file_name}
+            </a>
+          ))}
         </Card>
       )}
       {confirmations.length > 0 && last.mode !== 'NONE' && (

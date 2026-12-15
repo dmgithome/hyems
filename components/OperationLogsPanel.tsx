@@ -1,5 +1,6 @@
 import React from 'react';
 import { OperationLog } from '../types';
+import { localDate } from '../shared/domain/workCalendar';
 import { getColorMap } from './colorUtils';
 import {
   Clock,
@@ -41,7 +42,8 @@ export const OperationLogsPanel: React.FC<OperationLogsPanelProps> = ({ logs }) 
   }
 
   const groupedLogs = logs.reduce((groups, log) => {
-    const date = log.created_at.split('T')[0];
+    const ts = Date.parse(log.created_at);
+    const date = Number.isFinite(ts) ? localDate(ts) : log.created_at.split('T')[0].split(' ')[0];
     if (!groups[date]) groups[date] = [];
     groups[date].push(log);
     return groups;
@@ -53,13 +55,12 @@ export const OperationLogsPanel: React.FC<OperationLogsPanelProps> = ({ logs }) 
   };
 
   const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr);
-    const today = new Date();
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
+    const todayStr = localDate(Date.now());
+    const yesterdayStr = localDate(Date.now() - 86_400_000);
 
-    if (dateStr === today.toISOString().split('T')[0]) return '今天';
-    if (dateStr === yesterday.toISOString().split('T')[0]) return '昨天';
+    if (dateStr === todayStr) return '今天';
+    if (dateStr === yesterdayStr) return '昨天';
+    const date = new Date(`${dateStr}T00:00:00+08:00`);
     return date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
   };
 

@@ -30,19 +30,25 @@ import {
   SEVERITY_LABELS,
   validateCheckResults,
   validatePlanRule,
+  validateSopGuide,
   type CheckKind,
   type CheckResultInput,
   type DepotWindow,
+  type DeviceCategory,
   type InspectionConfirmMode,
   type OperationStatus,
   type PlanActor,
   type Severity,
+  type SopGuide,
 } from '../../shared/domain/siteOps';
+import { CHECK_ITEM_SEEDS, SOP_GUIDE_SEEDS } from '../../shared/domain/siteSeeds';
+import { attachmentKindLabel } from '../../shared/domain/attachments';
 import { parseScanText } from '../../shared/domain/deviceCode';
 import { addDays } from '../../shared/domain/paymentTerms';
 import { isWorkday, localDate } from '../../shared/domain/workCalendar';
 import { FlowError } from '../flow/common';
 import { parseJson, SiteCore } from './core';
+import { insertSeedCheckItems } from './schema';
 import type { SiteConfirmService } from './confirm';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -79,20 +85,108 @@ export class MaintenanceService extends SiteCore {
     const has = (v: unknown) => v != null && v !== '';
     if (input.result_type === 'NUMBER' && !has(input.range_min) && !has(input.range_max)) throw new FlowError(400, '数值项请填写合格范围');
     const vals = [
-      input.item_group ?? null, String(input.name).trim(), input.standard ?? null, input.code ?? null, input.is_key ? 1 : 0, input.result_type ?? 'OK_NG',
+      input.item_group ?? null, String(input.name).trim(), input.standard ?? null, input.abnormal_guide ?? null, input.evidence_hint ?? null,
+      input.code ?? null, input.is_key ? 1 : 0, input.result_type ?? 'OK_NG',
       input.unit ?? null, input.range_min === '' || input.range_min == null ? null : Number(input.range_min), input.range_max === '' || input.range_max == null ? null : Number(input.range_max), input.basis ?? null,
     ];
     if (id) {
-      const r = this.db.prepare(`UPDATE check_items SET item_group = ?, name = ?, standard = ?, code = ?, is_key = ?, result_type = ?, unit = ?, range_min = ?, range_max = ?, basis = ?, enabled = COALESCE(?, enabled), seq = COALESCE(?, seq) WHERE id = ?`)
+      const r = this.db.prepare(`UPDATE check_items SET item_group = ?, name = ?, standard = ?, abnormal_guide = ?, evidence_hint = ?, code = ?, is_key = ?, result_type = ?, unit = ?, range_min = ?, range_max = ?, basis = ?, enabled = COALESCE(?, enabled), seq = COALESCE(?, seq) WHERE id = ?`)
         .run(...vals, input.enabled === undefined ? null : input.enabled ? 1 : 0, input.seq ?? null, id);
       if (r.changes === 0) throw new FlowError(404, '检查项不存在');
       return this.db.prepare('SELECT * FROM check_items WHERE id = ?').get(id);
     }
     if (!input.device_category || !Object.keys(CHECK_KIND_LABELS).includes(String(input.kind))) throw new FlowError(400, '请选择设备类别与检查类别');
     const seq = Number((this.db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM check_items WHERE device_category = ? AND kind = ?').get(input.device_category, input.kind) as any).s);
-    const newId = Number(this.db.prepare(`INSERT INTO check_items (device_category, kind, seq, item_group, name, standard, code, is_key, result_type, unit, range_min, range_max, basis) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    const newId = Number(this.db.prepare(`INSERT INTO check_items (device_category, kind, seq, item_group, name, standard, abnormal_guide, evidence_hint, code, is_key, result_type, unit, range_min, range_max, basis) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(input.device_category, input.kind, seq, ...vals).lastInsertRowid);
     return this.db.prepare('SELECT * FROM check_items WHERE id = ?').get(newId);
+  }
+
+  // ---------------- 模板级 SOP 作业指导卡 ----------------
+  private formatSopRow(row: any): SopGuide | null {
+    if (!row) return null;
+    const att = row.attachment_id
+      ? (this.db.prepare('SELECT file_name FROM attachments WHERE id = ? AND deleted_at IS NULL').get(row.attachment_id) as any)
+      : null;
+    return {
+      device_category: row.device_category as DeviceCategory,
+      kind: row.kind as CheckKind,
+      sop_code: row.sop_code,
+      title: row.title,
+      version: row.version || 'V1.0',
+      prep_notes: row.prep_notes ?? null,
+      steps: parseJson<string[]>(row.steps_json, []),
+      attachment_id: att ? Number(row.attachment_id) : null,
+      attachment_name: att?.file_name ?? null,
+      updated_at: row.updated_at ?? null,
+    };
+  }
+
+  getSopGuide(category: string, kind: string): SopGuide | null {
+    const row = (this.db.prepare('SELECT * FROM sop_guides WHERE device_category = ? AND kind = ?').get(category, kind) as any)
+      ?? (category !== 'OTHER' ? (this.db.prepare(`SELECT * FROM sop_guides WHERE device_category = 'OTHER' AND kind = ?`).get(kind) as any) : null);
+    return this.formatSopRow(row);
+  }
+
+  listSopGuides(filter: { device_category?: string | null; kind?: string | null } = {}): SopGuide[] {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.device_category) { where.push('device_category = ?'); params.push(filter.device_category); }
+    if (filter.kind) { where.push('kind = ?'); params.push(filter.kind); }
+    const rows = this.db.prepare(`SELECT * FROM sop_guides ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY device_category, kind`).all(...params) as any[];
+    return rows.map((r) => this.formatSopRow(r)!).filter(Boolean);
+  }
+
+  saveSopGuide(input: Record<string, any>): SopGuide {
+    const { steps, violations } = validateSopGuide(input);
+    if (violations.length) throw new FlowError(400, violations[0].message, violations);
+    const attId = input.attachment_id === '' || input.attachment_id == null ? null : Number(input.attachment_id);
+    if (attId != null && !this.db.prepare('SELECT 1 FROM attachments WHERE id = ? AND deleted_at IS NULL').get(attId)) {
+      throw new FlowError(400, 'SOP 附件不存在');
+    }
+    const cat = String(input.device_category);
+    const kind = String(input.kind);
+    this.db.prepare(`
+      INSERT INTO sop_guides (device_category, kind, sop_code, title, version, prep_notes, steps_json, attachment_id, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (device_category, kind) DO UPDATE SET
+        sop_code = excluded.sop_code, title = excluded.title, version = excluded.version,
+        prep_notes = excluded.prep_notes, steps_json = excluded.steps_json, attachment_id = excluded.attachment_id,
+        updated_by = excluded.updated_by, updated_at = excluded.updated_at
+    `).run(
+      cat, kind, String(input.sop_code).trim(), String(input.title).trim(),
+      String(input.version ?? 'V1.0').trim() || 'V1.0',
+      input.prep_notes ? String(input.prep_notes).trim() : null,
+      JSON.stringify(steps), attId, this.actor().id, this.now(),
+    );
+    return this.getSopGuide(cat, kind)!;
+  }
+
+  /** 将指定 设备类别 × 检查类别 恢复为系统精简标准预置项与 SOP（不影响已生成的巡查记录快照） */
+  resetCheckItemsToPreset(category: string, kind: string) {
+    const seedItems = CHECK_ITEM_SEEDS[kind as CheckKind]?.[category as DeviceCategory];
+    if (!seedItems || seedItems.length === 0) {
+      throw new FlowError(400, `“${category} · ${CHECK_KIND_LABELS[kind as CheckKind] ?? kind}”没有预置标准模板`);
+    }
+    const seedSop = SOP_GUIDE_SEEDS.find((g) => g.device_category === category && g.kind === kind);
+    this.tx(() => {
+      this.db.prepare('DELETE FROM check_items WHERE device_category = ? AND kind = ?').run(category, kind);
+      insertSeedCheckItems(this.db, { device_category: category, kind });
+      if (seedSop) {
+        const existing = this.db.prepare('SELECT attachment_id FROM sop_guides WHERE device_category = ? AND kind = ?').get(category, kind) as any;
+        this.db.prepare(`
+          INSERT INTO sop_guides (device_category, kind, sop_code, title, version, prep_notes, steps_json, attachment_id, updated_by, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (device_category, kind) DO UPDATE SET
+            sop_code = excluded.sop_code, title = excluded.title, version = excluded.version,
+            prep_notes = excluded.prep_notes, steps_json = excluded.steps_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+        `).run(category, kind, seedSop.sop_code, seedSop.title, seedSop.version, seedSop.prep_notes, JSON.stringify(seedSop.steps), existing?.attachment_id ?? null, this.actor().id, this.now());
+      }
+    });
+    return {
+      items: this.listCheckItems({ device_category: category, kind, all: true }),
+      sop: this.getSopGuide(category, kind),
+    };
   }
 
   listPlanRules() {
@@ -401,17 +495,19 @@ export class MaintenanceService extends SiteCore {
     const draft = this.db.prepare(`SELECT id FROM inspection_records WHERE device_id = ? AND kind = ? AND engineer_id = ? AND status = 'DRAFT' ORDER BY id DESC LIMIT 1`).get(d.id, kind, me.id) as any;
     this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(this.now(), d.id);
     if (draft) return this.recordView(draft.id);
-    const items = this.snapshotItems(this.categoryOf(d), kind);
-    const id = this.insertRecord(d, kind, plan?.id ?? null, me.id, input.geo ?? null, items, null, null);
+    const cat = this.categoryOf(d);
+    const items = this.snapshotItems(cat, kind);
+    const sop = this.getSopGuide(cat, kind);
+    const id = this.insertRecord(d, kind, plan?.id ?? null, me.id, input.geo ?? null, items, sop, null, null, null);
     return this.recordView(id);
   }
 
-  /** 新建草稿记录（检查项按开始时快照） */
-  private insertRecord(d: any, kind: CheckKind, planId: number | null, engineerId: number, geo: string | null, items: any[], entryMode: 'BATCH' | null, note: string | null) {
+  /** 新建草稿记录（检查项与 SOP 按开始时快照） */
+  private insertRecord(d: any, kind: CheckKind, planId: number | null, engineerId: number, geo: string | null, items: any[], sop: SopGuide | null, entryMode: 'BATCH' | null, note: string | null, photoIds: number[] | null) {
     return Number(this.db.prepare(`
-      INSERT INTO inspection_records (record_no, kind, plan_id, device_id, terminal_customer_id, engineer_id, started_at, geo, items_snapshot_json, status, entry_mode, note)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?)
-    `).run(this.recordNo(kind), kind, planId, d.id, this.terminalOfDevice(d), engineerId, this.now(), geo, JSON.stringify(items), entryMode, note).lastInsertRowid);
+      INSERT INTO inspection_records (record_no, kind, plan_id, device_id, terminal_customer_id, engineer_id, started_at, geo, items_snapshot_json, sop_snapshot_json, status, entry_mode, note, photo_ids)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?)
+    `).run(this.recordNo(kind), kind, planId, d.id, this.terminalOfDevice(d), engineerId, this.now(), geo, JSON.stringify(items), sop ? JSON.stringify(sop) : null, entryMode, note, photoIds && photoIds.length ? JSON.stringify(photoIds) : null).lastInsertRowid);
   }
 
   // ---------------- 是否需要院方确认（系统设置，WP2） ----------------
@@ -455,14 +551,22 @@ export class MaintenanceService extends SiteCore {
    * 有数值项、传感器比对（参考仪器与证书）、已有执行中记录的计划跳过并说明原因，需逐台执行。
    * 记录标记为批量完成（entry_mode = BATCH），执行人是操作人；全部写入在一个短事务内。
    */
-  batchComplete(input: { plan_ids?: unknown; note?: string }) {
+  batchComplete(input: { plan_ids?: unknown; note?: string; photo_ids?: unknown }) {
     const { ids, error } = normalizeBatchIds(input.plan_ids);
     if (error) throw new FlowError(400, error);
     const me = this.me();
     const actor = this.planActor();
     const note = String(input.note ?? '').trim().slice(0, 500) || null;
+    const batchPhotos = Array.isArray(input.photo_ids)
+      ? Array.from(new Set(input.photo_ids.map(Number).filter((x) => Number.isInteger(x) && x > 0)))
+      : [];
+    for (const aid of batchPhotos) {
+      if (!this.db.prepare('SELECT 1 FROM attachments WHERE id = ? AND deleted_at IS NULL').get(aid)) {
+        throw new FlowError(400, `留痕附件 #${aid} 不存在`);
+      }
+    }
     const skipped: Array<ReturnType<MaintenanceService['planBrief']> & { reason: string }> = [];
-    const ready: Array<{ p: any; d: any; items: any[]; brief: ReturnType<MaintenanceService['planBrief']> }> = [];
+    const ready: Array<{ p: any; d: any; items: any[]; sop: SopGuide | null; brief: ReturnType<MaintenanceService['planBrief']> }> = [];
     const today = this.today();
     const away = this.depotWindowMap((this.db.prepare(`SELECT DISTINCT d.serial_number FROM maintenance_plans p JOIN devices d ON d.id = p.device_id WHERE p.id IN (${ids.map(() => '?').join(',')})`).all(...ids) as any[]).map((r) => r.serial_number));
     for (const planId of ids) {
@@ -480,23 +584,24 @@ export class MaintenanceService extends SiteCore {
       if (atFactoryNow(d.status_id, away.get(d.serial_number) ?? [], today)) { skip('设备返厂维修中，送回后再执行（截止时仍在返厂的计划自动记为返厂免检）'); continue; }
       const draft = this.db.prepare(`SELECT record_no, engineer_id FROM inspection_records WHERE device_id = ? AND kind = ? AND status = 'DRAFT' ORDER BY id DESC LIMIT 1`).get(d.id, kind) as any;
       if (draft) { skip(`已有执行中的记录 ${draft.record_no}（${this.userName(draft.engineer_id)}），请在手机端继续提交`); continue; }
+      const cat = this.categoryOf(d);
       let items: any[];
       try {
-        items = this.snapshotItems(this.categoryOf(d), kind);
+        items = this.snapshotItems(cat, kind);
       } catch (e: any) {
         skip(e?.message ?? '没有配置检查项');
         continue;
       }
       const reason = batchSkipReason(kind, items);
       if (reason) { skip(reason); continue; }
-      ready.push({ p, d, items, brief });
+      ready.push({ p, d, items, sop: this.getSopGuide(cat, kind), brief });
     }
     const completed: Array<ReturnType<MaintenanceService['planBrief']> & { record_id: number; record_no: string }> = [];
     if (ready.length) {
       this.tx(() => {
         const ok = this.db.prepare(`INSERT INTO inspection_results (record_id, check_item_id, result, photo_ids, transfer_to) VALUES (?, ?, 'OK', '[]', 'NONE')`);
         for (const x of ready) {
-          const id = this.insertRecord(x.d, x.p.kind, x.p.id, me.id, null, x.items, 'BATCH', note);
+          const id = this.insertRecord(x.d, x.p.kind, x.p.id, me.id, null, x.items, x.sop, 'BATCH', note, batchPhotos);
           for (const it of x.items) ok.run(id, it.id);
           const r = this.record(id);
           this.markSubmitted(r, 'ALL_OK', false);
@@ -513,25 +618,60 @@ export class MaintenanceService extends SiteCore {
     return r;
   }
 
+  private attachmentsMeta(ids: number[]) {
+    const uniq = Array.from(new Set(ids.filter((x) => Number.isInteger(x) && x > 0)));
+    if (uniq.length === 0) return [];
+    return (this.db.prepare(`SELECT id, file_name, mime, size, kind, uploaded_at FROM attachments WHERE id IN (${uniq.map(() => '?').join(',')}) AND deleted_at IS NULL`).all(...uniq) as any[])
+      .map((a) => ({ ...a, kind_label: attachmentKindLabel(a.kind) }));
+  }
+
   recordView(id: number) {
     const r = this.record(id);
     const items = parseJson<any[]>(r.items_snapshot_json, []);
     const results = new Map((this.db.prepare('SELECT * FROM inspection_results WHERE record_id = ?').all(id) as any[]).map((x) => [x.check_item_id, { ...x, photo_ids: parseJson<number[]>(x.photo_ids, []) }]));
-    const d = this.db.prepare('SELECT serial_number, model_name, site_location_id FROM devices WHERE id = ?').get(r.device_id) as any;
+    const d = this.db.prepare('SELECT id, serial_number, model_name, product_model_id, site_location_id FROM devices WHERE id = ?').get(r.device_id) as any;
     const corrections = this.db.prepare(`SELECT id, record_no, correct_reason, submitted_at FROM inspection_records WHERE corrects_record_id = ? ORDER BY id`).all(id);
+    const recPhotoIds = parseJson<number[]>(r.photo_ids, []);
+    const mappedItems = items.map((it) => {
+      const res = results.get(it.id);
+      return { ...it, result: res ? evaluateCheckItem(it, res) : 'OK', value: res?.value ?? null, text_value: res?.text_value ?? null, description: res?.description ?? null, action: res?.action ?? null, photo_ids: res?.photo_ids ?? [], transfer_to: res?.transfer_to ?? 'NONE', transfer_ref_id: res?.transfer_ref_id ?? null };
+    });
+    const allAttIds = [...recPhotoIds, ...mappedItems.flatMap((it) => it.photo_ids)];
+    if (r.sop_snapshot_json) {
+      const snapSop = parseJson<SopGuide | null>(r.sop_snapshot_json, null);
+      if (snapSop?.attachment_id) allAttIds.push(snapSop.attachment_id);
+    }
+    const sop = parseJson<SopGuide | null>(r.sop_snapshot_json, null) ?? (d ? this.getSopGuide(this.categoryOf(d), r.kind) : null);
+    if (sop?.attachment_id && !allAttIds.includes(sop.attachment_id)) allAttIds.push(sop.attachment_id);
     return {
       ...r,
-      photo_ids: parseJson<number[]>(r.photo_ids, []),
+      sop,
+      photo_ids: recPhotoIds,
+      attachments: this.attachmentsMeta(allAttIds),
       kind_label: CHECK_KIND_LABELS[r.kind as CheckKind],
       device_sn: d?.serial_number, model_name: d?.model_name, location: this.locationText(d?.site_location_id),
       terminal_customer_name: this.terminalName(r.terminal_customer_id), engineer_name: this.userName(r.engineer_id),
-      items: items.map((it) => {
-        const res = results.get(it.id);
-        return { ...it, result: res ? evaluateCheckItem(it, res) : 'OK', value: res?.value ?? null, text_value: res?.text_value ?? null, description: res?.description ?? null, action: res?.action ?? null, photo_ids: res?.photo_ids ?? [], transfer_to: res?.transfer_to ?? 'NONE', transfer_ref_id: res?.transfer_ref_id ?? null };
-      }),
+      items: mappedItems,
       confirmations: this.confirm.list('INSPECTION', id),
       corrections,
     };
+  }
+
+  /** 追加现场留痕照片或附件（只增不删、不改原检查结论） */
+  addRecordAttachments(id: number, photoIds: unknown) {
+    const r = this.record(id);
+    if (r.status === 'VOID') throw new FlowError(409, '记录已作废，不能补充附件');
+    if (!canExecutePlan(r, this.planActor())) throw new FlowError(403, '只有执行人、本院驻场或运维负责人可以补充留痕附件');
+    const incoming = Array.isArray(photoIds) ? photoIds.map(Number).filter((x) => Number.isInteger(x) && x > 0) : [];
+    if (incoming.length === 0) throw new FlowError(400, '请选择要补充的照片或附件');
+    for (const aid of incoming) {
+      if (!this.db.prepare('SELECT 1 FROM attachments WHERE id = ? AND deleted_at IS NULL').get(aid)) {
+        throw new FlowError(400, `附件 #${aid} 不存在`);
+      }
+    }
+    const merged = Array.from(new Set([...parseJson<number[]>(r.photo_ids, []), ...incoming]));
+    this.db.prepare('UPDATE inspection_records SET photo_ids = ? WHERE id = ?').run(JSON.stringify(merged), id);
+    return this.recordView(id);
   }
 
   /** 草稿逐项保存（默认正常，只需提交异常项与数值项） */
@@ -643,11 +783,11 @@ export class MaintenanceService extends SiteCore {
     let newId = 0;
     this.tx(() => {
       newId = Number(this.db.prepare(`
-        INSERT INTO inspection_records (record_no, kind, plan_id, device_id, terminal_customer_id, engineer_id, started_at, submitted_at, outcome, items_snapshot_json,
+        INSERT INTO inspection_records (record_no, kind, plan_id, device_id, terminal_customer_id, engineer_id, started_at, submitted_at, outcome, items_snapshot_json, sop_snapshot_json,
           ref_tool_name, ref_tool_no, ref_tool_cert_no, ref_tool_cert_expire, note, photo_ids, status, corrects_record_id, correct_reason)
-        VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CORRECTION', ?, ?)
+        VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CORRECTION', ?, ?)
       `).run(`${r.record_no}-G${Number((this.db.prepare('SELECT COUNT(*) AS n FROM inspection_records WHERE corrects_record_id = ?').get(id) as any).n) + 1}`,
-        r.kind, r.device_id, r.terminal_customer_id, this.me().id || r.engineer_id, this.now(), this.now(), r.outcome, r.items_snapshot_json,
+        r.kind, r.device_id, r.terminal_customer_id, this.me().id || r.engineer_id, this.now(), this.now(), r.outcome, r.items_snapshot_json, r.sop_snapshot_json ?? null,
         r.ref_tool_name, r.ref_tool_no, r.ref_tool_cert_no, r.ref_tool_cert_expire, input.note ?? r.note, r.photo_ids, id, String(input.reason).trim()).lastInsertRowid);
       for (const x of merged.values()) {
         const item = items.find((i) => i.id === x.check_item_id);
@@ -681,13 +821,36 @@ export class MaintenanceService extends SiteCore {
     if (filter.status) { where.push('r.status = ?'); params.push(filter.status); }
     if (filter.mine) { where.push('r.engineer_id = ?'); params.push(this.me().id); }
     if (filter.month) { where.push("substr(COALESCE(r.submitted_at, r.started_at), 1, 7) = ?"); params.push(filter.month); }
-    return (this.db.prepare(`
-      SELECT r.id, r.record_no, r.kind, r.device_id, r.terminal_customer_id, r.engineer_id, r.started_at, r.submitted_at, r.outcome, r.status, r.corrects_record_id, r.entry_mode,
+    const rows = this.db.prepare(`
+      SELECT r.id, r.record_no, r.kind, r.device_id, r.terminal_customer_id, r.engineer_id, r.started_at, r.submitted_at, r.outcome, r.status, r.corrects_record_id, r.entry_mode, r.photo_ids, r.sop_snapshot_json,
         d.serial_number AS device_sn, d.model_name, c.name AS terminal_customer_name,
         (SELECT sc.mode FROM site_confirmations sc WHERE sc.biz_type = 'INSPECTION' AND sc.biz_id = r.id AND sc.status = 'CONFIRMED' ORDER BY sc.id DESC LIMIT 1) AS confirm_mode
       FROM inspection_records r JOIN devices d ON d.id = r.device_id LEFT JOIN companies c ON c.id = r.terminal_customer_id AND c.type_code = 'TERMINAL_CUSTOMER'
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY r.id DESC LIMIT 500
-    `).all(...params) as any[]).map((r) => ({ ...r, kind_label: CHECK_KIND_LABELS[r.kind as CheckKind], engineer_name: this.userName(r.engineer_id) }));
+    `).all(...params) as any[];
+    const itemPhotos = new Map<number, number[]>();
+    if (rows.length > 0) {
+      const ids = rows.map((r) => r.id);
+      const resRows = this.db.prepare(`SELECT record_id, photo_ids FROM inspection_results WHERE record_id IN (${ids.map(() => '?').join(',')}) AND photo_ids IS NOT NULL AND photo_ids <> '[]'`).all(...ids) as any[];
+      for (const rr of resRows) {
+        const p = parseJson<number[]>(rr.photo_ids, []);
+        if (p.length) itemPhotos.set(rr.record_id, [...(itemPhotos.get(rr.record_id) ?? []), ...p]);
+      }
+    }
+    return rows.map((r) => {
+      const recPhotos = parseJson<number[]>(r.photo_ids, []);
+      const sop = parseJson<SopGuide | null>(r.sop_snapshot_json, null);
+      const uniqTrace = new Set([...recPhotos, ...(itemPhotos.get(r.id) ?? [])]);
+      return {
+        ...r,
+        photo_ids: undefined,
+        sop_snapshot_json: undefined,
+        sop_code: sop?.sop_code ?? null,
+        trace_count: uniqTrace.size,
+        kind_label: CHECK_KIND_LABELS[r.kind as CheckKind],
+        engineer_name: this.userName(r.engineer_id),
+      };
+    });
   }
 
   /** 打印版式（按 HW-BD-01～05、08）：浏览器打印为 PDF */
@@ -699,20 +862,21 @@ export class MaintenanceService extends SiteCore {
     const signedText = !signed ? '（待确认）'
       : signed.mode === 'NONE' ? NO_CONFIRM_NOTE
         : `${esc(signed.signer_name ?? '')}（${signed.mode === 'SMS' ? '短信确认' : '现场签字'} ${esc(signed.confirmed_at ? localDate(Date.parse(signed.confirmed_at), this.deps.calendar()) : '')}${signed.batch_size > 1 ? `，同批 ${signed.batch_size} 条` : ''}）`;
-    const rows = v.items.map((it: any, i: number) => `<tr><td>${i + 1}</td><td>${esc(it.item_group)}</td><td>${esc(it.name)}${it.result_type === 'NUMBER' ? `（${esc(it.range_min)}～${esc(it.range_max)}${esc(it.unit)}）` : ''}</td>
+    const rows = v.items.map((it: any, i: number) => `<tr><td>${i + 1}</td><td>${esc(it.item_group)}</td><td><div><b>${esc(it.name)}</b>${it.result_type === 'NUMBER' ? `（${esc(it.range_min)}～${esc(it.range_max)}${esc(it.unit)}）` : ''}</div>${it.standard ? `<div style="color:#555;font-size:11px;margin-top:2px">${esc(it.standard)}</div>` : ''}</td>
       <td>${it.result === 'OK' ? '☑正常 □异常 □不适用' : it.result === 'NG' ? '□正常 ☑异常 □不适用' : '□正常 □异常 ☑不适用'}${it.value != null ? ` ${esc(it.value)}${esc(it.unit)}` : ''}</td>
-      <td>${esc([it.description, it.action, it.transfer_to !== 'NONE' ? `转${it.transfer_to === 'ISSUE' ? '异常跟踪' : '维修'}` : ''].filter(Boolean).join('；'))}</td></tr>`).join('');
+      <td>${esc([it.text_value, it.description, it.action, it.photo_ids?.length ? `留痕照片 ${it.photo_ids.length} 张` : '', it.transfer_to !== 'NONE' ? `转${it.transfer_to === 'ISSUE' ? '异常跟踪' : '维修'}` : ''].filter(Boolean).join('；'))}</td></tr>`).join('');
+    const totalTrace = new Set([...(v.photo_ids ?? []), ...v.items.flatMap((it: any) => it.photo_ids ?? [])]).size;
     return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(v.record_no)}</title><style>
       body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;font-size:12px;margin:16px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #333;padding:4px 6px;vertical-align:top}
       h2{text-align:center;margin:4px 0 8px}.meta td{border:none;padding:2px 6px}@media print{button{display:none}}</style></head><body>
-      <div style="display:flex;justify-content:space-between"><span>表单编号：${form}</span><span>记录编号：${esc(v.record_no)}</span></div>
+      <div style="display:flex;justify-content:space-between"><span>表单编号：${form}${v.sop ? `　作业 SOP：${esc(v.sop.sop_code)}（${esc(v.sop.version)}）` : ''}</span><span>记录编号：${esc(v.record_no)}</span></div>
       <h2>${esc(v.terminal_customer_name)} ${esc(v.kind_label)}记录</h2>
       <table class="meta"><tr><td>医院/项目：${esc(v.terminal_customer_name)}</td><td>科室/安装位置：${esc(v.location ?? '')}</td></tr>
       <tr><td>设备：${esc(v.model_name)} ${esc(v.device_sn)}</td><td>执行时间：${esc(String(v.started_at).replace('T', ' ').slice(0, 16))} 至 ${esc(String(v.submitted_at ?? '').replace('T', ' ').slice(0, 16))}</td></tr>
       ${v.kind === 'SENSOR' ? `<tr><td>参考仪器：${esc(v.ref_tool_name)} ${esc(v.ref_tool_no)}</td><td>证书：${esc(v.ref_tool_cert_no)} 有效期至 ${esc(v.ref_tool_cert_expire)}</td></tr>` : ''}</table>
-      <table><tr><th>序号</th><th>类别</th><th>检查项目及标准</th><th>检查结果</th><th>异常说明/处置</th></tr>${rows}</table>
-      <p>结论：${v.outcome === 'ALL_OK' ? '☑正常' : v.outcome === 'HAS_ISSUE' ? '☑存在问题（已转异常跟踪 / 维修）' : esc(v.outcome ?? '')}</p>
-      ${v.entry_mode === 'BATCH' ? `<p>录入方式：${ENTRY_MODE_LABELS.BATCH}，执行人确认各项正常${v.note ? `；说明：${esc(v.note)}` : ''}</p>` : ''}
+      <table><tr><th>序号</th><th>类别</th><th>检查项目及 SOP 标准</th><th>检查结果</th><th>留痕备注 / 异常说明与处置</th></tr>${rows}</table>
+      <p>结论：${v.outcome === 'ALL_OK' ? '☑正常' : v.outcome === 'HAS_ISSUE' ? '☑存在问题（已转异常跟踪 / 维修）' : esc(v.outcome ?? '')}　留痕照片/附件：${totalTrace} 份${v.note ? `　备注：${esc(v.note)}` : ''}</p>
+      ${v.entry_mode === 'BATCH' ? `<p>录入方式：${ENTRY_MODE_LABELS.BATCH}，执行人确认各项正常</p>` : ''}
       <table class="meta"><tr><td>执行人：${esc(v.engineer_name)}</td><td>医院设备责任人：${signedText}</td></tr></table>
       ${v.status === 'VOID' ? `<p style="color:#c00">已作废：${esc(v.void_reason)}</p>` : ''}${v.corrects_record_id ? `<p>更正记录（原记录 #${v.corrects_record_id}）：${esc(v.correct_reason)}</p>` : ''}
       <button onclick="window.print()">打印 / 存为 PDF</button></body></html>`;

@@ -49,7 +49,7 @@ export const SiteProfilePage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="site profiles"
+        kicker="现场运维"
         title="运维档案"
         subtitle="每家医院谁负责、出了问题找谁。有设备进入试运行或在用时，必须填好院内设备责任人（含手机）与默认运维工程师，否则不能验收，系统也会提醒补齐。"
       />

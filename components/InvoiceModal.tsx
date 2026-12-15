@@ -3,6 +3,7 @@ import { Modal } from './Modal';
 import { api } from '../services/api';
 import { toast } from 'sonner';
 import { TermSelect } from './finance/PaymentTerms';
+import { localDate } from '../shared/domain/workCalendar';
 
 interface InvoiceModalProps {
   isOpen: boolean;
@@ -34,7 +35,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [form, setForm] = useState({
     invoice_no: '',
     amount: 0,
-    invoice_date: new Date().toISOString().split('T')[0],
+    invoice_date: localDate(Date.now()),
     invoice_type: '增值税专用发票',
     remarks: '',
   });
@@ -54,7 +55,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     setForm({
       invoice_no: '',
       amount: 0,
-      invoice_date: new Date().toISOString().split('T')[0],
+      invoice_date: localDate(Date.now()),
       invoice_type: '增值税专用发票',
       remarks: '',
     });

@@ -301,7 +301,7 @@ export const LoanList: React.FC = () => {
     <div className="space-y-6">
        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="ew-kicker">loan orders</div>
+          <div className="ew-kicker">借出管理</div>
           <h1 className="ew-page-title">借出管理 (Loan/Demo)</h1>
           <p className="ew-page-subtitle">管理样机、测试机借出流程，监控归还期限。</p>
         </div>
@@ -544,7 +544,9 @@ export const LoanList: React.FC = () => {
                 <p className="text-xs text-[var(--ew-text-muted)] mt-1">终端客户信息从出借合同自动继承</p>
             </div>
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">借用用途</label>
+                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">
+                    借用用途 <span className="text-[var(--ew-error)]">*</span>
+                </label>
                 <input 
                     type="text" required className="ew-input"
                     placeholder="例如: 客户现场演示 / 临时周转"
@@ -552,9 +554,25 @@ export const LoanList: React.FC = () => {
                 />
             </div>
             <div>
-                <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">预计时长 (天)</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)]">
+                        预计时长 (天) <span className="text-[var(--ew-error)]">*</span>
+                    </label>
+                    <div className="flex items-center gap-1">
+                        {[7, 15, 30, 90].map((days) => (
+                            <button
+                                key={days}
+                                type="button"
+                                onClick={() => setCreateForm({ ...createForm, duration: days })}
+                                className="ew-btn-outline ew-btn-xs"
+                            >
+                                {days}天
+                            </button>
+                        ))}
+                    </div>
+                </div>
                 <input 
-                    type="number" required className="ew-input"
+                    type="number" min={1} required className="ew-input"
                     value={createForm.duration} onChange={e => setCreateForm({...createForm, duration: Number(e.target.value)})}
                 />
             </div>
@@ -569,7 +587,7 @@ export const LoanList: React.FC = () => {
 
             <div className="border-t border-[var(--ew-outline-soft)] pt-4 mt-2">
                 <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-2 flex justify-between">
-                    <span>借出设备</span>
+                    <span>借出设备 <span className="text-[var(--ew-error)]">*</span></span>
                     <span className="text-[var(--ew-secondary)] bg-[var(--ew-secondary-tint)] px-2 py-0.5 rounded text-xs font-bold">已选 {loanSerials.length} 台</span>
                 </label>
                 <SerialInput
@@ -580,7 +598,7 @@ export const LoanList: React.FC = () => {
                     listHeight={200}
                     actions={<button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setPickingDevices(true)}><ListChecks size={13} />从库存中选</button>}
                 />
-                <p className="text-xs text-[var(--ew-text-muted)] mt-1">只能借出在库、所在仓库可用（不在待检、不合格、维修、在途）且未被预留的设备。</p>
+                <p className="text-xs text-[var(--ew-text-muted)] mt-1">只能借出常规仓或现场备件仓中在库且未被预留的设备。</p>
             </div>
             {pickingDevices && (
                 <DevicePickerDialog

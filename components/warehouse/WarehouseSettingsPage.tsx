@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Plus, Save, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan } from '../../store/useStore';
 import { setBinManagementCache } from '../../hooks/useBinManagement';
+import { setZoneManagementCache } from '../../hooks/useZoneManagement';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { UserPicker } from '../UserPicker';
 import { TIME_UNIT_LABELS } from '../../shared/domain/contractFlow';
@@ -145,6 +146,66 @@ const BinManagementCard: React.FC = () => {
   );
 };
 
+/** 功能区管理：默认不启用（只展示常规仓与现场备件仓，聚焦多仓管理） */
+const ZoneManagementCard: React.FC = () => {
+  const canManage = useCan('warehouse.manage');
+  const [setting, setSetting] = useState<{ enabled: boolean; stock_in_zones: number; warning: string | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmOff, setConfirmOff] = useState(false);
+  useEffect(() => {
+    api.getZoneManagement().then((r) => {
+      setSetting(r);
+      setZoneManagementCache(r.enabled);
+    }).catch(() => setSetting(null));
+  }, []);
+  const save = async (value: boolean) => {
+    setBusy(true);
+    try {
+      const r = await api.setZoneManagement(value);
+      setSetting(r);
+      setZoneManagementCache(r.enabled);
+      toast.success(value ? '已开启功能区管理：仓库与库存视图将展示待检区、不合格区、维修区与在途' : '已关闭功能区管理：仓库列表聚焦常规仓与现场备件仓');
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setBusy(false);
+      setConfirmOff(false);
+    }
+  };
+  const toggle = (value: boolean) => {
+    if (!value && setting && setting.stock_in_zones > 0) return setConfirmOff(true);
+    void save(value);
+  };
+  return (
+    <div className="ew-card space-y-2">
+      <h3 className="ew-section-title">功能区管理</h3>
+      {setting === null ? (
+        <div className="text-sm" style={{ color: 'var(--ew-text-muted)' }}>加载中…</div>
+      ) : (
+        <label className="flex items-start gap-3 text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
+          <input type="checkbox" className="mt-1" checked={setting.enabled} disabled={!canManage || busy} onChange={(e) => toggle(e.target.checked)} />
+          <span>
+            <span className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>显示系统功能区（在途、待检区、不合格区、维修区）</span>
+            ：默认不启用，仓库与库存界面只聚焦多仓管理（常规仓、现场备件仓）。开启后在「仓库」和「库存总览」中常驻显示 4 个系统功能区，支持改名和单独盘点。
+            关闭时不影响底层调拨在途、退货检验与返厂维修平账；若某个功能区存在非零库存，系统仍会在仓库页和库存总览中提示查看。
+            {setting.enabled && setting.stock_in_zones > 0 && <span className="ml-1">当前有 {setting.stock_in_zones} 件库存位于系统功能区。</span>}
+            {!canManage && <span className="ml-1" style={{ color: 'var(--ew-text-muted)' }}>（需仓库管理权限才能修改）</span>}
+          </span>
+        </label>
+      )}
+      <ConfirmDialog
+        isOpen={confirmOff}
+        onClose={() => setConfirmOff(false)}
+        onConfirm={() => save(false)}
+        title="关闭功能区管理"
+        message={setting?.warning ?? `当前有 ${setting?.stock_in_zones ?? 0} 件库存位于系统功能区；关闭后仍会在有库存时提示查看。`}
+        confirmText="关闭"
+        isDestructive
+      />
+    </div>
+  );
+};
+
 export const WarehouseSettingsPage: React.FC = () => {
   const canEdit = useCan('flow.config.manage');
   const [bizType, setBizType] = useState<ConfirmBizType>('SCRAP');
@@ -206,11 +267,12 @@ export const WarehouseSettingsPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="warehouse settings"
+        kicker="仓储配置"
         title="仓储设置"
-        subtitle="库位管理与到货验收开关、确认环节。确认环节和合同流程一样简单：每个环节只配谁确认、多久、超时怎么办。"
+        subtitle="功能区、库位管理与到货验收开关、确认环节。确认环节和合同流程一样简单：每个环节只配谁确认、多久、超时怎么办。"
       />
 
+      <ZoneManagementCard />
       <BinManagementCard />
       <ArrivalInspectionCard />
 

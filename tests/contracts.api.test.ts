@@ -223,4 +223,48 @@ describe('Contracts API (E2E)', () => {
     expect(actions.has('RECEIPT')).toBe(true);
     expect(actions.has('INVOICE_OUT')).toBe(true);
   });
+
+  it('warranty_years: purchase contract auto-calculates warranty dates upon inbound acceptance', async () => {
+    const supplier = await apiFetch<{ id: number }>('/companies', {
+      method: 'POST',
+      body: JSON.stringify({ name: `维保供应商-${Date.now()}`, type_code: 'SUPPLIER' }),
+    });
+    const product = await apiFetch<{ id: number }>('/products', {
+      method: 'POST',
+      body: JSON.stringify({ model_code: `WAR-${Date.now()}`, model_name: '维保测试主机', material_attribute: 'FINISHED', standard_price: 500 }),
+    });
+    const pc = await apiFetch<{ id: number }>('/purchase-contracts', {
+      method: 'POST',
+      body: JSON.stringify({
+        contract_no: `PO-WAR-${Date.now()}`,
+        supplier_id: supplier.id,
+        total_amount: 500,
+        created_at: '2026-12-14',
+        warranty_years: 2,
+      }),
+    });
+    const line = await apiFetch<{ id: number }>(`/purchase-contracts/${pc.id}/lines`, {
+      method: 'POST',
+      body: JSON.stringify({ product_model_id: product.id, quantity: 1, unit_price: 500 }),
+    });
+    // 未验收前维保起止日期为空
+    let list = await apiFetch<any[]>('/purchase-contracts');
+    let cur = list.find((c) => c.id === pc.id);
+    expect(cur.warranty_years).toBe(2);
+    expect(cur.warranty_start_date).toBeNull();
+    expect(cur.warranty_end_date).toBeNull();
+
+    // 审核并通过一步入库（到货验收关闭时入库即验收合格）
+    await approveContractViaFlow(apiFetch, 'purchase', pc.id);
+    await apiFetch(`/purchase-contracts/${pc.id}/inbound`, {
+      method: 'POST',
+      body: JSON.stringify({ contract_line_id: line.id, serial_numbers: [`SN-WAR-${Date.now()}`] }),
+    });
+
+    list = await apiFetch<any[]>('/purchase-contracts');
+    cur = list.find((c) => c.id === pc.id);
+    expect(cur.warranty_start_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(cur.warranty_end_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(Number(cur.warranty_end_date.slice(0, 4)) - Number(cur.warranty_start_date.slice(0, 4))).toBe(2);
+  });
 });

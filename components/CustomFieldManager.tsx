@@ -4,6 +4,7 @@ import { api } from '../services/api';
 import { CustomFieldDefinition, EntityType, EnumType, DisplayLocation, ValueSource, ConditionRule, CompareOperator } from '../types';
 import { Settings, Plus, Trash2, Sliders, Type, Calendar, Hash, CheckSquare, List, AlertCircle, ExternalLink, ChevronDown, Edit, Eye, FileText, Calculator, GitBranch } from 'lucide-react';
 import { Modal } from './Modal';
+import { AUTO_CODE_PLACEHOLDER } from '../shared/domain/codeRules';
 import { ConfirmDialog } from './ConfirmDialog';
 import { toast } from 'sonner';
 
@@ -325,8 +326,6 @@ export const CustomFieldManager: React.FC = () => {
                 // CREATE MODE
                 await api.createCustomField({
                     entity_type: newField.entity_type || activeEntity,
-                    // Ensure key is safe format
-                    key: newField.key?.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '') || '',
                     label: newField.label,
                     field_type: newField.field_type,
                     required: newField.required,
@@ -379,7 +378,7 @@ export const CustomFieldManager: React.FC = () => {
             <div className="p-6 border-b" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div>
-                        <div className="ew-kicker">field configuration</div>
+                        <div className="ew-kicker">字段配置</div>
                         <h2 className="ew-page-title flex items-center gap-2">
                             <Sliders size={24} style={{ color: 'var(--ew-secondary)' }}/>
                             业务字段配置
@@ -536,27 +535,20 @@ export const CustomFieldManager: React.FC = () => {
                         />
                     </div>
                     
-                    {/* Key - Locked if editing to prevent data loss */}
+                    {/* Key - 系统自动生成，禁止手工输入 */}
                     <div>
                         <label className="ew-label">字段标识 (Key)</label>
                         <input 
-                            required
                             type="text" 
-                            className={`w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none font-mono focus:ring-2 focus:ring-[var(--ew-secondary)] ${editingFieldId ? 'bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed' : 'bg-[var(--ew-surface)] text-[var(--ew-text-primary)]'}`}
-                            placeholder="例如：risk_level"
-                            value={newField.key}
-                            onChange={e => setNewField({...newField, key: e.target.value})}
-                            disabled={!!editingFieldId}
+                            className="w-full px-3 py-2 border border-[var(--ew-outline-soft)] rounded-lg outline-none font-mono bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
+                            placeholder={`${AUTO_CODE_PLACEHOLDER}（按实体类型自动生成）`}
+                            value={editingFieldId ? newField.key : ''}
+                            readOnly
+                            disabled
                         />
-                        {editingFieldId ? (
-                            <p className="text-xs text-[var(--ew-text-muted)] mt-1 flex items-center gap-1">
-                                <AlertCircle size={12}/> 为了保证历史数据一致性，字段创建后Key不可修改。
-                            </p>
-                        ) : (
-                            <p className="text-xs text-[var(--ew-text-muted)] mt-1 flex items-center gap-1">
-                                <AlertCircle size={12}/> 系统内部使用的唯一标识，建议使用小写英文 (如 purchase_date)。
-                            </p>
-                        )}
+                        <p className="text-xs text-[var(--ew-text-muted)] mt-1 flex items-center gap-1">
+                            <AlertCircle size={12}/> 由系统按目标实体自动生成全局唯一标识，创建后不可修改。
+                        </p>
                     </div>
 
                     {/* Field Type - Locked if editing to prevent data format issues */}

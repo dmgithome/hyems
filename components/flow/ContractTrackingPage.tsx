@@ -72,7 +72,7 @@ export const ContractTrackingPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <div className="ew-kicker">contract tracking</div>
+          <div className="ew-kicker">合同跟进</div>
           <h1 className="ew-page-title">合同跟踪</h1>
           <p className="ew-page-subtitle">每份合同停在哪、在谁手里、停了多久、有没有卡住。</p>
         </div>

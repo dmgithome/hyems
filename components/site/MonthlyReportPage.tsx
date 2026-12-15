@@ -39,7 +39,7 @@ export const MonthlyReportPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="monthly report"
+        kicker="运维月报"
         title="运维月报"
         subtitle="每月 1 日自动生成上月草稿；指标口径与 HW-TZ-04 一致，不手算。运维负责人或部门负责人可编辑，部门负责人定稿。"
       />

@@ -3,6 +3,7 @@ import { Modal } from './Modal';
 import { api } from '../services/api';
 import { toast } from 'sonner';
 import { TermSelect } from './finance/PaymentTerms';
+import { localDate } from '../shared/domain/workCalendar';
 
 interface ReceiptModalProps {
   isOpen: boolean;
@@ -30,7 +31,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 }) => {
   const [form, setForm] = useState({
     amount: 0,
-    receipt_date: new Date().toISOString().split('T')[0],
+    receipt_date: localDate(Date.now()),
     receipt_method: '银行转账',
     bank_info: '',
     remarks: '',
@@ -45,7 +46,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const resetForm = () => {
     setForm({
       amount: 0,
-      receipt_date: new Date().toISOString().split('T')[0],
+      receipt_date: localDate(Date.now()),
       receipt_method: '银行转账',
       bank_info: '',
       remarks: '',

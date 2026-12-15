@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { X } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan, useStore } from '../../store/useStore';
+import { useZoneManagement } from '../../hooks/useZoneManagement';
 import { Modal } from '../Modal';
 import { UserPicker } from '../UserPicker';
 import { WAREHOUSE_TYPE_LABELS } from '../../shared/domain/inventory';
@@ -114,7 +115,7 @@ export const warehouseLabel = (w: Pick<Warehouse, 'name' | 'type' | 'status'>) =
 interface WarehouseSelectProps {
   value: number | null | undefined;
   onChange: (id: number | null) => void;
-  /** available：只列计入可用的（总仓、现场备件仓）；all：全部启用的仓库（不含在途） */
+  /** available：只列计入可用的（常规仓、现场备件仓）；all：功能区开启时含全部启用仓（不含在途），关闭时仅列业务仓 */
   scope?: 'available' | 'all';
   /** 预先加载好的列表（不传则自行加载） */
   warehouses?: Warehouse[];
@@ -129,9 +130,11 @@ export const WarehouseSelect: React.FC<WarehouseSelectProps> = ({
   value, onChange, scope = 'available', warehouses, placeholder = '请选择仓库', required, disabled, excludeIds = [], className = 'ew-input',
 }) => {
   const loaded = useWarehouses(false);
+  const zonesOn = useZoneManagement();
   const source = warehouses ?? loaded.warehouses;
+  const allowSystem = scope === 'all' && zonesOn;
   const options = source.filter((w) =>
-    w.status === 'ACTIVE' && w.type !== 'IN_TRANSIT' && (scope === 'all' || w.counts_available) && !excludeIds.includes(w.id)
+    w.status === 'ACTIVE' && w.type !== 'IN_TRANSIT' && (allowSystem || w.counts_available) && !excludeIds.includes(w.id)
   );
   return (
     <select className={className} value={value ?? ''} required={required} disabled={disabled} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>

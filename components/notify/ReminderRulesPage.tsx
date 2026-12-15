@@ -89,7 +89,7 @@ export const ReminderRulesPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <div>
-        <div className="ew-kicker">notifications</div>
+        <div className="ew-kicker">消息提醒</div>
         <h1 className="ew-page-title">提醒规则</h1>
         <p className="ew-page-subtitle">规则只决定什么时候提醒、提醒谁、走什么渠道，不影响审批、收款等业务本身。必达消息不受个人关闭和免打扰影响，微信没送达时补发短信。</p>
       </div>

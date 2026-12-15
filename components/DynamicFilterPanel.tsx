@@ -78,7 +78,7 @@ export const DynamicFilterPanel: React.FC<DynamicFilterPanelProps> = ({
     <div className="rounded-lg p-4" style={{ background: 'var(--ew-surface-low)' }}>
       <div className="mb-3 flex items-center justify-between">
         <div>
-          <div className="ew-kicker">filters</div>
+          <div className="ew-kicker">筛选条件</div>
           <h4 className="mt-1 text-sm font-semibold" style={{ color: 'var(--ew-text-primary)' }}>动态筛选</h4>
         </div>
         {hasActiveFilters && (

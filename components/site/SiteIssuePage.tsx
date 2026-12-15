@@ -57,7 +57,7 @@ export const SiteIssuePage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="issue tracking"
+        kicker="异常跟踪"
         title="异常跟踪"
         subtitle={`巡查发现的问题要有人跟到底。默认期限：高 ${SEVERITY_DUE_DAYS.HIGH} 天、中 ${SEVERITY_DUE_DAYS.MEDIUM} 天、低 ${SEVERITY_DUE_DAYS.LOW} 天；关闭前须填写验证结果。`}
         actions={canEdit && <button type="button" className="ew-btn-primary" onClick={() => setCreating(true)}><Plus size={16} />登记异常</button>}

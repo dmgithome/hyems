@@ -68,6 +68,7 @@ const getInitialTheme = (): ThemeMode => {
 const App: React.FC = () => {
   // 登录后进入「我的待办」（WP6）
   const [activeTab, setActiveTab] = useState('my-todos');
+  const [tabVisitSeq, setTabVisitSeq] = useState(0);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const { authStatus, currentUser, permissions, setCurrentUser } = useStore();
 
@@ -96,6 +97,15 @@ const App: React.FC = () => {
   // 当前页无权限时（登录后、角色调整后）显示第一个可用页面，避免先渲染无权限页面
   const tabs = allowedTabs(permissions);
   const currentTab = tabs.includes(activeTab) ? activeTab : tabs[0] ?? '';
+
+  // 点击左侧菜单：切换页面或重复点击当前菜单时，均重置到该页面初始列表状态
+  const handleTabChange = (tab: string) => {
+    if (tab === currentTab) {
+      setTabVisitSeq((n) => n + 1);
+    } else {
+      setActiveTab(tab);
+    }
+  };
 
   const toggleTheme = () => {
     setTheme((current) => (current === 'dark' ? 'light' : 'dark'));
@@ -143,8 +153,8 @@ const App: React.FC = () => {
       case 'monthly-reports': return <MonthlyReportPage />;
       case 'site-settings': return <SiteSettingsPage />;
       case 'partners': return <CompanyList />;
-      case 'purchase-contracts': return <ContractList type="purchase" />;
-      case 'sales-contracts': return <ContractList type="sales" />;
+      case 'purchase-contracts': return <ContractList key="purchase-contracts" type="purchase" />;
+      case 'sales-contracts': return <ContractList key="sales-contracts" type="sales" />;
       case 'repairs': return <RepairList />;
       case 'returns': return <ReturnList />;
       case 'loan-contracts': return <LoanContractList />;
@@ -195,8 +205,10 @@ const App: React.FC = () => {
 
   return (
     <>
-      <Layout activeTab={currentTab} onTabChange={setActiveTab} theme={theme} onThemeToggle={toggleTheme}>
-        {renderContent()}
+      <Layout activeTab={currentTab} onTabChange={handleTabChange} theme={theme} onThemeToggle={toggleTheme}>
+        <React.Fragment key={`${currentTab}-${tabVisitSeq}`}>
+          {renderContent()}
+        </React.Fragment>
       </Layout>
       <Toaster position="top-right" richColors theme={theme} />
     </>

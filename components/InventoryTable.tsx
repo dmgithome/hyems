@@ -5,8 +5,9 @@ import { api } from '../services/api';
 import { Company, StockSerialRow, StockSummary, StockSummaryProduct, TerminalCustomer } from '../types';
 import { useStore } from '../store/useStore';
 import { useBinManagement } from '../hooks/useBinManagement';
+import { useZoneManagement } from '../hooks/useZoneManagement';
 import { Modal } from './Modal';
-import { TRACK_MODE_LABELS, WAREHOUSE_TYPE_LABELS } from '../shared/domain/inventory';
+import { TRACK_MODE_LABELS, visibleZoneColumns, WAREHOUSE_TYPE_LABELS } from '../shared/domain/inventory';
 import { EmptyRow, Pill, WarehouseSelect, errMsg, fmtAmount, fmtDate, fmtQty, useProducts, useWarehouses } from './warehouse/common';
 
 // --------------------------------------------
@@ -186,14 +187,20 @@ export const InventoryTable: React.FC = () => {
     return [...missing, ...summary.products];
   }, [summary, allProducts, warehouseId, appliedQ]);
   const rows = useMemo(() => (onlyBelow ? allRows.filter((p) => p.below_safety) : allRows), [allRows, onlyBelow]);
+  const zonesOn = useZoneManagement();
   const totals = useMemo(() => ({
     below: allRows.filter((p) => p.below_safety).length,
     inspecting: summary.products.reduce((s, p) => s + p.inspecting, 0),
+    nonconforming: summary.products.reduce((s, p) => s + p.nonconforming, 0),
+    inRepair: summary.products.reduce((s, p) => s + p.in_repair, 0),
     inTransit: summary.products.reduce((s, p) => s + p.in_transit, 0),
     amount: summary.products.reduce((s, p) => s + Number(p.amount || 0), 0),
   }), [summary, allRows]);
+  const zoneCols = useMemo(() => visibleZoneColumns(totals, zonesOn), [totals, zonesOn]);
+  const zoneColCount = Number(zoneCols.inspecting) + Number(zoneCols.nonconforming) + Number(zoneCols.inRepair) + Number(zoneCols.inTransit);
   const showAmount = summary.amount_visible;
-  const colCount = showAmount ? 13 : 12;
+  const colCount = 8 + zoneColCount + (showAmount ? 1 : 0);
+  const statGridCols = zoneCols.inspecting && zoneCols.inTransit ? 'lg:grid-cols-5' : zoneCols.inspecting || zoneCols.inTransit ? 'lg:grid-cols-4' : 'lg:grid-cols-3';
 
   const toggle = (id: number) => setExpanded((prev) => {
     const next = new Set(prev);
@@ -211,17 +218,21 @@ export const InventoryTable: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <div className="ew-kicker">inventory overview</div>
+          <div className="ew-kicker">库存管理</div>
           <h1 className="ew-page-title">库存总览</h1>
-          <p className="ew-page-subtitle">在库、可用只计总仓与现场备件仓；可用 = 在库 − 已预留。待检、不合格、维修区、调拨在途单独列出，不能出库或预留。</p>
+          <p className="ew-page-subtitle">
+            {zonesOn || zoneColCount > 0
+              ? '在库、可用只计常规仓与现场备件仓；可用 = 在库 − 已预留。待检、不合格、维修区、调拨在途单独列出，不能出库或预留。'
+              : '按常规仓与现场备件仓汇总库存；可用 = 在库 − 已预留。'}
+          </p>
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className={`grid grid-cols-2 gap-3 ${statGridCols}`}>
         <div className="ew-stat-card"><div className="ew-stat-label">物料</div><div className="ew-stat-value">{allRows.length}</div></div>
         <div className="ew-stat-card"><div className="ew-stat-label">低于安全库存</div><div className="ew-stat-value" style={{ color: totals.below ? 'var(--ew-error)' : undefined }}>{totals.below}</div></div>
-        <div className="ew-stat-card"><div className="ew-stat-label">待检</div><div className="ew-stat-value">{fmtQty(totals.inspecting)}</div></div>
-        <div className="ew-stat-card"><div className="ew-stat-label">调拨在途</div><div className="ew-stat-value">{fmtQty(totals.inTransit)}</div></div>
+        {zoneCols.inspecting && <div className="ew-stat-card"><div className="ew-stat-label">待检</div><div className="ew-stat-value">{fmtQty(totals.inspecting)}</div></div>}
+        {zoneCols.inTransit && <div className="ew-stat-card"><div className="ew-stat-label">调拨在途</div><div className="ew-stat-value">{fmtQty(totals.inTransit)}</div></div>}
         <div className="ew-stat-card"><div className="ew-stat-label">库存金额</div><div className="ew-stat-value">{showAmount ? fmtAmount(totals.amount) : '—'}</div></div>
       </div>
 
@@ -251,13 +262,13 @@ export const InventoryTable: React.FC = () => {
               <tr>
                 <th className="w-8" />
                 <th className="whitespace-nowrap px-3">物料</th>
-                <th className="whitespace-nowrap px-3 text-right" title="总仓 + 现场备件仓">在库</th>
+                <th className="whitespace-nowrap px-3 text-right" title="常规仓 + 现场备件仓">在库</th>
                 <th className="whitespace-nowrap px-3 text-right">已预留</th>
                 <th className="whitespace-nowrap px-3 text-right">可用</th>
-                <th className="whitespace-nowrap px-3 text-right">待检</th>
-                <th className="whitespace-nowrap px-3 text-right">不合格</th>
-                <th className="whitespace-nowrap px-3 text-right">维修区</th>
-                <th className="whitespace-nowrap px-3 text-right">调拨在途</th>
+                {zoneCols.inspecting && <th className="whitespace-nowrap px-3 text-right">待检</th>}
+                {zoneCols.nonconforming && <th className="whitespace-nowrap px-3 text-right">不合格</th>}
+                {zoneCols.inRepair && <th className="whitespace-nowrap px-3 text-right">维修区</th>}
+                {zoneCols.inTransit && <th className="whitespace-nowrap px-3 text-right">调拨在途</th>}
                 <th className="whitespace-nowrap px-3 text-right" title="已审核采购合同未入库数量">采购在途</th>
                 <th className="whitespace-nowrap px-3 text-right">安全 / 最高</th>
                 {showAmount && <th className="whitespace-nowrap px-3 text-right">金额</th>}
@@ -292,10 +303,10 @@ export const InventoryTable: React.FC = () => {
                         <NumCell value={p.on_hand} strong />
                         <NumCell value={p.reserved} />
                         <NumCell value={p.available} strong tone={p.available > 0 ? 'var(--ew-primary)' : 'var(--ew-text-muted)'} />
-                        <NumCell value={p.inspecting} />
-                        <NumCell value={p.nonconforming} tone={p.nonconforming ? 'var(--ew-error)' : undefined} />
-                        <NumCell value={p.in_repair} />
-                        <NumCell value={p.in_transit} />
+                        {zoneCols.inspecting && <NumCell value={p.inspecting} />}
+                        {zoneCols.nonconforming && <NumCell value={p.nonconforming} tone={p.nonconforming ? 'var(--ew-error)' : undefined} />}
+                        {zoneCols.inRepair && <NumCell value={p.in_repair} />}
+                        {zoneCols.inTransit && <NumCell value={p.in_transit} />}
                         <NumCell value={p.purchase_on_way} />
                         <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs" style={{ color: 'var(--ew-text-muted)' }}>
                           {p.safety_qty != null || p.max_qty != null ? `${p.safety_qty != null ? fmtQty(p.safety_qty) : '—'} / ${p.max_qty != null ? fmtQty(p.max_qty) : '—'}` : '—'}
@@ -323,14 +334,15 @@ export const InventoryTable: React.FC = () => {
                               <NumCell value={w.on_hand} />
                               <NumCell value={w.reserved} />
                               <NumCell value={w.available} />
-                              <td colSpan={5} />
+                              <td colSpan={zoneColCount + 1} />
                             </>
                           ) : (
                             <>
                               <td colSpan={3} className="px-3 py-2 text-right text-xs" style={{ color: 'var(--ew-text-muted)' }}>不计入可用</td>
-                              {(['INSPECTION', 'NONCONFORMING', 'REPAIR', 'IN_TRANSIT'] as const).map((t) => (
-                                <NumCell key={t} value={w.warehouse_type === t ? w.on_hand : null} />
-                              ))}
+                              {zoneCols.inspecting && <NumCell value={w.warehouse_type === 'INSPECTION' ? w.on_hand : null} />}
+                              {zoneCols.nonconforming && <NumCell value={w.warehouse_type === 'NONCONFORMING' ? w.on_hand : null} />}
+                              {zoneCols.inRepair && <NumCell value={w.warehouse_type === 'REPAIR' ? w.on_hand : null} />}
+                              {zoneCols.inTransit && <NumCell value={w.warehouse_type === 'IN_TRANSIT' ? w.on_hand : null} />}
                               <td />
                             </>
                           )}
@@ -359,7 +371,7 @@ export const InventoryTable: React.FC = () => {
         <div className="border-b px-5 py-4" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
             <div>
-              <div className="ew-kicker">customer site inventory</div>
+              <div className="ew-kicker">客户现场库存</div>
               <h2 className="mt-1 text-lg font-bold" style={{ color: 'var(--ew-text-primary)' }}>客户现场耗材库存</h2>
               <p className="mt-1 text-sm" style={{ color: 'var(--ew-text-muted)' }}>按客户 + 终端客户 + 耗材明细汇总，由出库/退库/借出/维修出库流水推算。</p>
             </div>

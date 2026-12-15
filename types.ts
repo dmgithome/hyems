@@ -9,7 +9,7 @@ import type { TriggerEvent as TermTriggerEvent, InvoiceRule as TermInvoiceRule, 
 import type { WarehouseType, TrackMode, TransferStatus, OldPartDisposal, ScrapReason, ScrapStatus } from './shared/domain/inventory';
 import type { StocktakeKind, StocktakeStatus, StocktakeDiffType, DiffReasonCode, DiffAction } from './shared/domain/stocktake';
 import type { ConfirmBizType, ConfirmHandlerType, ConfirmStatus, ConfirmStepConfig } from './shared/domain/confirmFlow';
-import type { AcceptanceTest, CheckKind, DeptType, DeviceCategory, OpenItem, OperationStatus, ResultType, Severity } from './shared/domain/siteOps';
+import type { AcceptanceTest, CheckKind, DeptType, DeviceCategory, OpenItem, OperationStatus, QuizAnswerDetail, QuizQuestion, ResultType, Severity, SopGuide } from './shared/domain/siteOps';
 import type { RepairMode, SlaPart } from './shared/domain/repairSla';
 import type { AssessmentCell, CellStatus, Metric } from './shared/domain/assessment';
 
@@ -179,6 +179,7 @@ export interface PurchaseContract {
   invoiced_amount?: number; // 到票金额
   
   // Terms
+  warranty_years?: number | null;
   warranty_start_date?: string;
   warranty_end_date?: string;
   notes?: string;
@@ -234,9 +235,10 @@ export interface SalesContract {
   operation_end_date?: string;   // 运维结束
   
   // Terms
-  warranty_period?: string; 
-  warranty_start_date?: string;  // 维保开始日期 (R3.5)
-  warranty_end_date?: string;    // 维保结束日期 (R3.5)
+  warranty_period?: string;
+  warranty_years?: number | null;
+  warranty_start_date?: string;  // 维保开始日期 (验收通过起算)
+  warranty_end_date?: string;    // 维保结束日期 (验收通过自动派生)
   currency?: string;
   tax_rate?: number;
   manager_name?: string;
@@ -3325,6 +3327,18 @@ export interface DeviceSiteView {
   recent_records: Array<{ id: number; record_no: string; kind: CheckKind; submitted_at: string | null; status: string; outcome: string | null }>;
 }
 
+export type { QuizAnswerDetail, QuizQuestion, SopGuide };
+
+export interface SiteAttachmentBrief {
+  id: number;
+  file_name: string;
+  mime: string;
+  size: number;
+  kind: string;
+  kind_label: string;
+  uploaded_at: string;
+}
+
 export interface CheckItem {
   id: number;
   device_category: string;
@@ -3333,6 +3347,8 @@ export interface CheckItem {
   item_group: string | null;
   name: string;
   standard: string | null;
+  abnormal_guide?: string | null;
+  evidence_hint?: string | null;
   code: string | null;
   is_key: number;
   result_type: ResultType;
@@ -3350,6 +3366,8 @@ export interface CheckItemInput {
   item_group?: string | null;
   name: string;
   standard?: string | null;
+  abnormal_guide?: string | null;
+  evidence_hint?: string | null;
   is_key?: boolean;
   result_type?: ResultType;
   unit?: string | null;
@@ -3596,6 +3614,9 @@ export interface InspectionRecordRow {
   entry_mode: 'BATCH' | null;
   /** 已确认时的确认方式；NONE 为按设置不需要院方确认（提交即完成） */
   confirm_mode?: 'SIGNATURE' | 'SMS' | 'NONE' | null;
+  /** 快照 SOP 编号与整单留痕附件数 */
+  sop_code?: string | null;
+  trace_count?: number;
 }
 
 export interface InspectionItemResult extends CheckItem {
@@ -3612,6 +3633,8 @@ export interface InspectionItemResult extends CheckItem {
 export interface InspectionRecord extends InspectionRecordRow {
   plan_id: number | null;
   geo: string | null;
+  sop?: SopGuide | null;
+  attachments?: SiteAttachmentBrief[];
   ref_tool_name: string | null;
   ref_tool_no: string | null;
   ref_tool_cert_no: string | null;
@@ -3761,6 +3784,17 @@ export interface TrainingAttendee {
   exam_passed: number | null;
   exam_at: string | null;
   exam_round: number;
+  exam_mode?: 'PRACTICAL' | 'QUIZ' | null;
+  exam_note?: string | null;
+  exam_photo_ids?: number[];
+  quiz_result?: {
+    submitted_at?: string;
+    total_score: number;
+    correct_count: number;
+    question_count: number;
+    passed: boolean;
+    details: QuizAnswerDetail[];
+  } | null;
   retest_due: string | null;
   scores: Array<{ id: number; attendee_id: number; exam_round: number; item_code: string; score: number; corrects_score_id: number | null; correct_reason: string | null; created_at: string }>;
 }
@@ -3783,8 +3817,13 @@ export interface Training {
   signin_url: string;
   signin_open: boolean;
   photo_ids: number[];
+  attachment_ids?: number[];
+  attachments?: SiteAttachmentBrief[];
+  quiz_enabled?: boolean;
+  quiz_questions?: QuizQuestion[];
   attendees?: TrainingAttendee[];
-  counts: { signed: number; examined: number; passed: number };
+  counts: { signed: number; examined: number; passed: number; quiz_examined?: number };
+  trace?: { ready: boolean; gaps: string[] };
   exam_items: Array<{ code: string; name: string; full_score: number; is_key: boolean }>;
   created_at: string;
 }
@@ -3799,6 +3838,7 @@ export interface TrainingInput {
   minutes: number;
   place?: string;
   material_version?: string;
+  quiz_enabled?: boolean;
 }
 
 export interface AttendeeInput {

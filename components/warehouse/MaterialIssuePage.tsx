@@ -67,7 +67,7 @@ export const MaterialIssuePage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="material issue"
+        kicker="领料管理"
         title="领用"
         subtitle="维修领用须关联维修工单，默认从终端客户的现场备件仓领；未用完的可退料，换下的旧件交回后入维修区。手机端维修工单内也可直接领用。"
         actions={canIssue && <button type="button" className="ew-btn-primary" onClick={() => setCreating(true)}><Plus size={16} />新建领用</button>}

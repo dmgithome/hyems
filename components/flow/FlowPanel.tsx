@@ -9,6 +9,7 @@ import { useStore } from '../../store/useStore';
 import { Modal } from '../Modal';
 import { UserPicker } from '../UserPicker';
 import { STEP_KIND_LABELS, TIME_UNIT_LABELS } from '../../shared/domain/contractFlow';
+import { localDate } from '../../shared/domain/workCalendar';
 import { ATTACHMENT_KINDS, attachmentKindLabel } from '../../shared/domain/attachments';
 import type { FlowAxis, FlowContractType, FlowPreview, FlowTaskView, MyFlowTask } from '../../types';
 import { AuditBadge, CurrentStepsCell, fileToBase64, formatTime, hoursText, ProgressPill, SlaBadge, STEP_KIND_PILL, StuckFlag } from './flowUi';
@@ -265,7 +266,7 @@ export const FlowPanel: React.FC<{ type: FlowContractType; contractId: number; o
           {a.can_submit && <button className="ew-btn-primary" onClick={openSubmit}><Send size={15} />提交审批</button>}
           {a.can_withdraw && <button className="ew-btn-outline" disabled={busy} onClick={() => run(() => api.withdrawContractFlow(type, contractId), '已撤回，合同回到草稿')}><Undo2 size={15} />撤回</button>}
           {a.can_urge && <button className="ew-btn-outline" disabled={busy} onClick={() => run(() => api.urgeContractFlow(type, contractId), '已提醒当前处理人')}><Bell size={15} />催办</button>}
-          {a.offline_tasks.length > 0 && <button className="ew-btn-outline" onClick={() => openWith('offline', { task_id: a.offline_tasks[0].id, approved_date: new Date().toISOString().slice(0, 10) })}><FileSignature size={15} />代录线下审批</button>}
+          {a.offline_tasks.length > 0 && <button className="ew-btn-outline" onClick={() => openWith('offline', { task_id: a.offline_tasks[0].id, approved_date: localDate(Date.now()) })}><FileSignature size={15} />代录线下审批</button>}
           {a.can_intervene && <button className="ew-btn-outline" onClick={() => openWith('intervene', { action: 'REASSIGN', task_id: pendingTasks[0]?.id })}><ShieldAlert size={15} />管理员干预</button>}
           {a.can_revoke && <button className="ew-btn-outline" onClick={() => openWith('revoke')}><RotateCcw size={15} />申请撤销审核</button>}
           {a.can_terminate && <button className="ew-btn-outline" onClick={() => openWith('terminate')}><Ban size={15} />终止合同</button>}

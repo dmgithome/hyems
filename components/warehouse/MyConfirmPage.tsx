@@ -56,7 +56,7 @@ export const MyConfirmPage: React.FC<{ onNavigate?: (tab: string) => void }> = (
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="confirmations"
+        kicker="单据确认"
         title="我的确认"
         subtitle="报废、让步接收、盘点差异需要你确认的事项。同意可不填意见；退回、不同意须写明原因；不方便处理时可转交他人。手机端「消息 / 待办」也能处理。"
       />

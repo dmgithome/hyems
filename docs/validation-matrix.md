@@ -1098,9 +1098,20 @@
 - 测试：`tests/warehouse.api.test.ts`（默认不启用：入库带库位按不分库位记、库位上的库存照常出库 / 调拨 / 领用、数量按仓库合计、移库 409、不显示库位、开启后恢复按库位扣）；`tests/stocktake.api.test.ts`（未启用时盘点只分仓库）；`tests/warehouse.property.test.ts`（按仓库扣减、不分库位盘点无假差异）
 - 当前状态：`已落地`
 
+### 功能区管理开关 `GET/PUT /api/system-settings/zone-management`
+- 必填 / 类型：`PUT` 入参 `{ enabled }`（支持 `true` / `1` / `'1'` 为启用，其余为关闭）；无额外关联校验
+- 权限：查看登录即可（`LOGIN`）；修改需 `warehouse.manage`
+- 规则：`system_settings.zone_management` 为 `'1'` 时启用，不设或 `'0'` 不启用（默认不启用：聚焦多仓管理，只展示常规仓与现场备件仓）；底层仍保留系统预置的在途、待检区、不合格区、维修区用于调拨/退货/维修过账平账
+- 派生返回值：`{ enabled, stock_in_zones, warning }`；`stock_in_zones` 为系统功能区（`counts_available = 0`）上的在库设备与数量余额合计；关闭且 `stock_in_zones > 0` 时返回提示
+- 刷新域：`warehouse`、`inventory`、`stocktake`
+- 前端：`hooks/useZoneManagement.ts`（整页只请求一次，仓储设置切换立即生效）；关闭时仓库列表隐藏 0 库存系统功能区（有非零库存时可展开查看），库存总览自动隐藏全 0 的待检/不合格/维修区/调拨在途列，仓库下拉与盘点范围只列业务仓
+- 测试：`tests/warehouse.api.test.ts`（默认关闭、权限 403、开关切换与有库存提示）；`tests/warehouse.property.test.ts`（`zoneManagementEnabled`、`filterVisibleWarehouses`、`visibleZoneColumns` 规则单测）
+- 当前状态：`已落地`
+
 ### `GET/POST/PUT /api/warehouses`、`POST/PUT /api/warehouses/:id/bins`、`GET /bin-labels`、`GET /api/bin-code/resolve`
-- 规则：编码唯一；只能新建总仓、现场备件仓（现场备件仓须关联终端客户）；在途、待检、不合格、维修为系统仓库，不可新建、停用；有库存或未完成调拨 / 盘点时不可停用；负责人须为在职用户；库位编码在仓库内唯一，有库存的库位不可停用；改名同步在库设备的位置文本
-- 初始化：首次启动幂等预置主仓 `WH-001`、在途、待检区、不合格区、维修区与确认环节默认配置
+- 规则：编码由系统按资料类型自动生成并全局唯一（常规仓 `WH-xxx`、现场备件仓 `SP-xxx`、库位 `BIN-xxxx`），前端禁止手工输入；只能新建常规仓、现场备件仓（现场备件仓须关联终端客户）；在途、待检、不合格、维修为系统仓库，不可新建、停用；有库存或未完成调拨 / 盘点时不可停用；负责人须为在职用户；有库存的库位不可停用；改名同步在库设备的位置文本
+- 全局发号与唯一约束：`shared/domain/codeRules.ts` + `backend/codeGen.ts`（`code_sequences` + `code_registry` 大小写不敏感唯一索引 `idx_code_registry_upper`），覆盖仓库、库位、角色（`ROLE_`）、字典类型（`DICT_`）、字典项（`ENUM_`）、自定义字段（`cf_<entity>_`）、验收测试项（`AT-`）、考核评分项（`EX-`）；商品型号编码（SKU）为实际商品标识，由业务手动维护且唯一；测试 `tests/auto-code.api.test.ts`
+- 初始化：首次启动幂等预置主仓 `WH-001`、在途、待检区、不合格区、维修区与确认环节默认配置，并同步回填历史已有编码至 `code_registry`
 - 权限：查看登录即可；维护 `warehouse.manage`
 - 当前状态：`已落地`
 
@@ -1208,9 +1219,12 @@
 - 派生：试运行写安装位置、`trial_started_at`；不通过 → 整改后再次试运行为新一轮；通过 / 有条件通过经院方确认后：设备在用、投用日期、维保截止（投用日 + 合同维保月数）、遗留项生成异常跟踪、事件 `ACCEPTANCE_DONE`、S2 `ACCEPTANCE_DONE` 重新判断、S3 触发事件 `ACCEPTANCE` 取最后一台设备验收日期（无安装验收的合同仍取验收单附件日期）；撤销：设备回试运行、取消计划与遗留项、S2 环节重开
 - 当前状态：`已落地`
 
-### 检查项 `GET/POST/PUT /api/check-items`；计划规则 `GET/PUT /api/plan-rules`；年度计划 `GET /api/annual-plan`、`/export`
-- 规则：检查项类别、检查类别、名称必填；数值项须有范围；计划规则生成 / 截止规则须能解析（`M1`、`QEND_M1`、`MM-DD`；`M25`、`MEND`、`QEND_LAST_WORKDAY`、`MM-DD`）
-- 派生：首次启动写入示例检查项（HW-BD-01～05、08、HW-TZ-01）、计划规则、分级规则、验收测试项、考核评分项（均可改）；年度计划按规则逐月排出（HW-TZ-04 年度计划 CSV）
+### 检查项与模板级 SOP `GET/POST/PUT /api/check-items`、`POST /api/check-items/reset-preset`、`GET/PUT /api/sop-guides`；计划规则 `GET/PUT /api/plan-rules`；年度计划 `GET /api/annual-plan`、`/export`
+- 规则：
+  - 检查项：设备类别、检查类别、名称必填；结果类型只能是 `OK_NG | NUMBER | TEXT`；数值项须填合格范围且下限 ≤ 上限；可维护 `standard`（SOP 操作步骤与合格判定标准）、`abnormal_guide`（异常处置指引）、`evidence_hint`（建议留痕提示，仅作现场引导，不死板阻断正常项提交）；恢复标准预置（`POST /api/check-items/reset-preset`，权限 `site.manage`）须为有预置模板的 `(device_category, kind)`
+  - 模板级 SOP（`PUT /api/sop-guides`，权限 `site.manage`，规则在 `shared/domain/siteOps.ts` `validateSopGuide`）：`device_category`、`kind` 在枚举内，`sop_code`、`title` 必填，`steps` 须 1～12 条非空步骤；`attachment_id` 非空时须为有效未删除附件（`SOP_DOC`）
+  - 计划规则：生成 / 截止规则须能解析（`M1`、`QEND_M1`、`MM-DD`；`M25`、`MEND`、`QEND_LAST_WORKDAY`、`MM-DD`）
+- 派生：首次启动写入按真实设备形态区分的精简检查项（每类 5～6 项核心必查，内嵌 SOP 操作标准与异常处置）、模板级 SOP 作业指导卡（HW-SOP-04～09）、随堂考核题库、计划规则、分级规则、验收测试项、考核评分项；旧库尚无巡查记录且未改过标准的 370 条冗长预置项启动时自动升级为精简 SOP 版；已开始的记录保留快照不受后续模板修改影响；年度计划按规则逐月排出（HW-TZ-04 年度计划 CSV）；影响刷新域：`site`
 - 当前状态：`已落地`
 
 ### 计划 `GET /api/maintenance-plans`、`POST /generate | special`、`POST /:id/reassign | adjust`
@@ -1220,9 +1234,9 @@
 - 当前状态（WP5 部分）：`已落地`（`tests/repair-flow.api.test.ts`）
 - 当前状态：`已落地`
 
-### 巡查养护记录 `POST /api/inspection-records/start | not-found`、`PUT /:id`、`POST /:id/submit | correct | void`、`GET /:id/print`
-- 规则：扫到的设备须为计划设备（400“扫到的是 {SN}，不是本计划设备”）；设备须试运行 / 在用（专项检查允许停用）；指定计划开始、找不到设备须能执行该计划（执行人、本院驻场或运维负责人，403）；临时巡查只自动挂到自己能执行的未完成计划；填写、提交仅记录执行人、该院驻场或运维负责人（403）；已提交不可修改（409）；异常项须说明、照片、现场处置；关键项异常须选转异常跟踪或维修工单；数值超范围判异常；传感器比对须填参考仪器且证书在有效期内（409）；转维修须设备有销售合同；更正须原因；作废仅运维负责人、原因必填
-- 派生：开始与提交更新 `last_seen_at`；检查项按开始时快照；提交生成异常跟踪（关键项严重程度“高”）/ 现场维修工单，计划完成；按设置 `inspection_confirm_mode`：默认 `NONE` 提交即完成（院方已确认，说明“按设置无需院方确认”），`BATCH` 时待院方确认；列表返回 `confirm_mode`（已确认时的确认方式），电脑端 `NONE` 显示“已完成”；找不到设备：记录关闭、计划完成、生成在用设备核对任务（S5）、事件；作废：计划回到待执行、未用的短信链接失效；打印版按 HW-BD 表单
+### 巡查养护记录 `POST /api/inspection-records/start | not-found`、`PUT /:id`、`POST /:id/attachments | submit | correct | void`、`GET /:id/print`
+- 规则：扫到的设备须为计划设备（400“扫到的是 {SN}，不是本计划设备”）；设备须试运行 / 在用（专项检查允许停用）；指定计划开始、找不到设备须能执行该计划（执行人、本院驻场或运维负责人，403）；临时巡查只自动挂到自己能执行的未完成计划；填写、提交、补充留痕附件仅记录执行人、该院驻场或运维负责人（403）；已提交不可改检查项结果（409）；异常项须说明、照片、现场处置；关键项异常须选转异常跟踪或维修工单；正常项可随手附加照片与 `text_value` 读数/备注留痕（不强制阻断）；数值超范围判异常；传感器比对须填参考仪器且证书在有效期内（409）；转维修须设备有销售合同；追加留痕附件（`POST /:id/attachments`）为只增不删、已作废记录拒绝（409）、附件 id 须有效（400）；更正须原因；作废仅运维负责人、原因必填
+- 派生：开始与提交更新 `last_seen_at`；检查项与当前类别 `sop_guides` 按开始时快照（`items_snapshot_json`、`sop_snapshot_json`）；提交生成异常跟踪（关键项严重程度“高”）/ 现场维修工单，计划完成；按设置 `inspection_confirm_mode`：默认 `NONE` 提交即完成（院方已确认，说明“按设置无需院方确认”），`BATCH` 时待院方确认；列表返回 `confirm_mode`、`sop_code`、`trace_count`（整单与各检查项去重后的留痕照片/附件数）；找不到设备：记录关闭、计划完成、生成在用设备核对任务（S5）、事件；作废：计划回到待执行、未用的短信链接失效；打印版带 SOP 编号版本、各检查项 SOP 标准与留痕备注；考核证据包（第 36 项）完整打包整单与全部检查项（含正常留痕项）的照片与文档附件；影响刷新域：`site`
 - 当前状态：`已落地`
 
 ### 院方确认 `GET/POST /api/site-confirmations`、`POST /:id/resend | close-unconfirmed`；`GET/POST /api/public/confirm/:token`（免登录）
@@ -1231,9 +1245,9 @@
 - 当前状态：`已落地`
 
 ### 一键批量完成 `POST /api/inspection-records/batch-complete`（WP2，`site.inspect`）
-- 入参：`{ plan_ids: number[], note?: string }`（去重，1～200 条）
+- 入参：`{ plan_ids: number[], note?: string, photo_ids?: number[] }`（去重，1～200 条；`photo_ids` 可选，存在时校验均为有效未删除附件）
 - 规则：逐条按开始一条记录的规则判断——计划存在且未完成 / 取消；操作人是计划执行人、该院驻场或运维负责人（`canExecutePlan`，否则跳过“只有执行人、本院驻场或运维负责人可以执行”）；设备试运行 / 在用（专项检查允许停用）；该类别配置了检查项。以下跳过并返回原因（`skipped: [{plan_id, plan_no, device, kind, terminal_customer_id, reason}]`），需逐台扫码执行：有数值项（须现场填写）、传感器比对（参考仪器与证书）、该设备该类别已有执行中的记录；设备返厂维修中（WP5，“设备返厂维修中，送回后再执行”）；其余计划照常完成
-- 派生：每条计划生成一条记录（执行人为操作人，`entry_mode = 'BATCH'`，检查项全部写“正常”，`outcome = ALL_OK`），按设置进入待院方确认或直接院方已确认；计划完成；全部写入在一个事务内。批量完成没有扫码，不更新设备 `last_seen_at`（“当年已见”）。记录视图、列表、打印版显示“一键批量完成”
+- 派生：每条计划生成一条记录（执行人为操作人，`entry_mode = 'BATCH'`，快照检查项与 SOP 作业卡，检查项全部写“正常”，`outcome = ALL_OK`，`photo_ids` 写入共用留痕附件），按设置进入待院方确认或直接院方已确认；计划完成；全部写入在一个事务内。批量完成没有扫码，不更新设备 `last_seen_at`（“当年已见”）。记录视图、列表、打印版显示“一键批量完成”；影响刷新域：`site`
 - 返回：`{ completed: [{plan_id, record_id, record_no, terminal_customer_id, ...}], skipped: [...], confirm_mode }`
 - 当前状态：`已落地`（`tests/site-batch.api.test.ts`）
 
@@ -1266,14 +1280,18 @@
 - 派生：按设备采购合同质保判断是否在供应商质保内；超过预计返回日期每天提醒一次
 - 当前状态：`已落地`
 
-### 培训 `GET/POST /api/trainings`、`GET /:id/print`、`POST /:id/photos | attendees`、`POST /api/training-attendees/:id/void`；签到 `GET /api/public/trainings/:token`、`POST /:token/signin`（免登录）
-- 规则：医院、主题、开始时间、时长必填；签到在开始前 30 分钟至结束后 2 小时内（410“签到已结束，请联系讲师补录”）；姓名、科室、11 位手机号必填；同一培训同一手机号只签一次（作废的除外）；补录、作废、照片仅讲师或运维负责人，作废原因必填
-- 派生：讲师补录标注来源；HW-BD-09 / 10 打印版
+### 培训 `GET/POST /api/trainings`、`GET /:id/print`、`POST /:id/photos | attachments | attendees`、`PUT /:id/quiz-setting`、`POST /api/training-attendees/:id/void`；签到与随堂答题 `GET /api/public/trainings/:token`、`POST /:token/signin | quiz`（免登录）
+- 规则：医院、主题、开始时间、时长必填；签到及随堂答题在开始前 30 分钟至结束后 2 小时内（410“签到已结束，请联系讲师补录”/“签到及随堂考核已结束，请联系讲师现场考核”）；姓名、科室、11 位手机号必填；同一培训同一手机号只签一次（作废的除外，409）；补录、作废、上传现场照片（`/:id/photos`）、上传课件/SOP/考核表附件（`/:id/attachments`，追加式，校验附件有效）、开关随堂答题（`PUT /:id/quiz-setting`）仅讲师或运维负责人，作废原因必填；公开读取培训信息（`GET /public/trainings/:token`）开启随堂考核时仅下发题干与选项，严禁暴露标准答案与解析
+- 派生：创建培训按勾选的 `device_categories` 自动从题库匹配快照随堂 SOP 考题（`selectQuizQuestions`，上限 8 题）；讲师补录标注来源；详情与列表派生非阻断式留痕完整度摘要 `trace`（`trainingTraceSummary`：签到、已考核人数、照片/附件是否齐备）；HW-BD-09 / 10 打印版输出考核方式与留痕汇总；考核证据包（第 38 项）自动打包现场照片、课件/考核附件、实操考核照及随堂答卷留痕 CSV；影响刷新域：`site`
 - 当前状态：`已落地`
 
-### 考核 `POST /api/training-attendees/:id/scores`、`POST /api/exam-scores/:id/correct`、`GET/PUT /api/exam-items`；新进人员 `GET/POST /api/new-staff`
-- 规则：评分项满分合计 100、编码唯一；每项得分 0～满分；成绩录入后不能再录（409“成绩不可修改，请使用“更正””）；补考仅限不合格的；更正仅最近一轮、原因必填；新进人员仅该医院驻场或运维负责人登记
-- 派生：总分 ≥ 80 且关键项均 ≥ 60% 为合格；不合格补考截止 = 10 个工作日，截止前 2 天提醒讲师与驻场；同一医院同一手机号考核合格即覆盖新进人员；登记 7 天未合格提醒驻场与讲师
+### 考核 `POST /api/training-attendees/:id/scores | evidence`、`POST /api/trainings/:id/batch-score`、`POST /api/public/trainings/:token/quiz`、`POST /api/exam-scores/:id/correct`、`GET/PUT /api/exam-items`、`GET/PUT /api/quiz-questions`；新进人员 `GET/POST /api/new-staff`
+- 规则：
+  - 评分项与随堂题库：评分项满分合计 100、编码唯一（自动发号 `EX-NNNN`）；随堂题库（`PUT /api/quiz-questions`，权限 `site.manage`，`validateQuizQuestions`）至少 1 题、设备类别在枚举或 `ALL` 内、题干必填、每题 2～6 个有效选项、标准答案下标合法、题号自动发号 `QZ-NNNN`
+  - 讲师单人/批量实操考核（`/:id/scores`、`/:id/batch-score`）：仅讲师或运维负责人；每项得分 0～满分；可选附 `exam_note` 与 `exam_photo_ids`（校验附件有效）；成绩录入后不能重复覆盖（单人 409“成绩不可修改，请使用‘更正’”；批量自动跳过已考核人员，若全员已考则 409）；补考仅限已考且不合格人员；补充考核留痕（`/:id/evidence`）只追加照片与更新评语、不改分数
+  - 免登录扫码随堂答题（`POST /api/public/trainings/:token/quiz`）：须在签到时间窗内（410）、培训已开启随堂答题（409）、手机号已签到且未作废（404）、未合格前可作答或重答补考（已合格返回 409“你已考核合格，无需重复提交”）、每题均须选择有效选项（400，`gradeQuiz`）
+  - 成绩更正与新进人员：更正仅最近一轮、原因必填（追加式保留原成绩行）；新进人员仅该医院驻场或运维负责人登记
+- 派生：总分 ≥ 80 且关键项均 ≥ 60% 为合格（随堂答题按 `scoresFromQuizRatio` 折算写入 `exam_scores`，同时保存完整答卷 `quiz_answers_json` 与 `exam_mode = 'QUIZ'`；实操考核记 `exam_mode = 'PRACTICAL'`）；不合格补考截止 = 10 个工作日，截止前 2 天提醒讲师与驻场；同一医院同一手机号考核合格即覆盖新进人员；登记 7 天未合格提醒驻场与讲师；影响刷新域：`site`
 - 当前状态：`已落地`
 
 ### SPD 核查 `GET /api/spd-checks`、`GET/PUT /:id`、`POST /:id/submit | to-issue`

@@ -5,6 +5,8 @@
 import { deviceWarrantyEnd, profileGaps, validateConclusion, validateTrial, type AcceptanceTest, type OpenItem } from '../../shared/domain/siteOps';
 import { localDate } from '../../shared/domain/workCalendar';
 import { FlowError } from '../flow/common';
+import { allocateCode, registerCode } from '../codeGen';
+import { applyContractWarrantyOnAcceptance } from '../warranty';
 import { parseJson, SiteCore } from './core';
 import type { SiteConfirmResult, SiteConfirmService } from './confirm';
 import type { IssueService } from './maintenance';
@@ -80,14 +82,24 @@ export class AcceptanceService extends SiteCore {
 
   saveTestTemplate(tests: AcceptanceTest[]) {
     if (!Array.isArray(tests) || tests.length === 0) throw new FlowError(400, '请至少设置一项验收测试');
-    const codes = new Set<string>();
-    for (const t of tests) {
-      if (!t.code || !t.name || !String(t.name).trim()) throw new FlowError(400, '每项须有编码和名称');
-      if (codes.has(t.code)) throw new FlowError(400, `编码 ${t.code} 重复`);
-      codes.add(t.code);
-    }
-    this.db.prepare(`INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES ('acceptance_tests', ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
-      .run(JSON.stringify(tests.map((t) => ({ code: String(t.code), name: String(t.name).trim(), content: t.content ?? '' }))), this.actor().id, this.now());
+    const normalized = this.db.transaction(() => {
+      const codes = new Set<string>();
+      const out: Array<{ code: string; name: string; content: string }> = [];
+      for (const t of tests) {
+        const name = String(t?.name ?? '').trim();
+        if (!name) throw new FlowError(400, '每项须有测试项名称');
+        const rawCode = String(t?.code ?? '').trim();
+        const code = rawCode || allocateCode(this.db, 'ACCEPTANCE_TEST');
+        if (rawCode) registerCode(this.db, code, 'ACCEPTANCE_TEST');
+        if (codes.has(code)) throw new FlowError(400, `编码 ${code} 重复`);
+        codes.add(code);
+        out.push({ code, name, content: String(t?.content ?? '') });
+      }
+      this.db.prepare(`INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES ('acceptance_tests', ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+        .run(JSON.stringify(out), this.actor().id, this.now());
+      return out;
+    })();
+    void normalized;
     return this.testTemplate();
   }
 
@@ -218,6 +230,8 @@ export class AcceptanceService extends SiteCore {
     const contract = this.db.prepare('SELECT * FROM sales_contracts WHERE id = ?').get(a.sales_contract_id) as any;
     const today = this.today();
     const devices = this.db.prepare('SELECT * FROM acceptance_devices WHERE acceptance_id = ?').all(id) as any[];
+    // 合同维保期按验收合格日起算并回填合同起止日期
+    applyContractWarrantyOnAcceptance(this.db, 'SALES', a.sales_contract_id, today);
     for (const x of devices) {
       const warranty = deviceWarrantyEnd(today, contract);
       this.profiles.applyOperation(x.device_id, 'ACCEPTED', { commissioned_at: today, site_location_id: x.site_location_id, ...(warranty ? { warranty_end_date: warranty } : {}) });

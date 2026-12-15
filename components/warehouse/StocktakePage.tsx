@@ -5,6 +5,7 @@ import { api } from '../../services/api';
 import { useFocusTarget } from '../../store/navFocus';
 import { useCan, useStore } from '../../store/useStore';
 import { useBinManagement } from '../../hooks/useBinManagement';
+import { useZoneManagement } from '../../hooks/useZoneManagement';
 import { Modal } from '../Modal';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { UserPicker } from '../UserPicker';
@@ -14,6 +15,7 @@ import {
   type DiffAction, type DiffReasonCode, type StocktakeKind, type StocktakeStatus,
 } from '../../shared/domain/stocktake';
 import { WAREHOUSE_TYPE_LABELS } from '../../shared/domain/inventory';
+import { localDate } from '../../shared/domain/workCalendar';
 import type {
   ProductModel, StocktakeDetail, StocktakeDiff, StocktakeDiffsView, StocktakeListItem, StocktakeProgress, StocktakeScanInput, StocktakeScanResult,
   StocktakeSchedule, StocktakeScope, Warehouse, WarehouseBin,
@@ -34,7 +36,7 @@ import {
 const PERIOD_LABELS: Record<StocktakeSchedule['period'], string> = { MONTHLY: '每月', QUARTERLY: '每季度', YEARLY: '每年' };
 const mobileHint = (binsOn: boolean) =>
   `录入盘点结果：电脑端在盘点单里用扫码枪或粘贴序列号、按表填数量物料；手机端 → 我的 → 盘点任务（${binsOn ? '扫库位码切换库位，' : ''}扫设备码记一台，离线也能扫，联网后自动上传）。`;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localDate(Date.now());
 
 /** 多个仓库的库位（盘点范围、按库位分配盘点人用）；未启用库位管理时为空 */
 function useScopeBins(warehouseIds: number[]) {
@@ -75,7 +77,7 @@ export const StocktakePage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="stocktake"
+        kicker="库存盘点"
         title="盘点"
         subtitle={`盘点不冻结出入库：开始时记下账存，盘点期间正常业务不会变成差异。一人或多人${binsOn ? '分库位' : ''}扫码（电脑端扫码枪 / 粘贴、手机端扫码），全部提交后由复核人处理差异（可一键按建议处理）；有调整库存或报损的差异经确认后自动生成调整单，调错了可对调整单冲红。`}
       />
@@ -207,7 +209,10 @@ const StocktakeList: React.FC<{ canManage: boolean }> = ({ canManage }) => {
 // ==========================================================
 
 const ScopeEditor: React.FC<{ value: StocktakeScope; onChange: (s: StocktakeScope) => void; warehouses: Warehouse[]; bins: Map<number, WarehouseBin[]>; products: ProductModel[] }> = ({ value, onChange, warehouses, bins, products }) => {
-  const usable = warehouses.filter((w) => w.status === 'ACTIVE' && w.type !== 'IN_TRANSIT');
+  const zonesOn = useZoneManagement();
+  const usable = warehouses.filter((w) =>
+    w.status === 'ACTIVE' && w.type !== 'IN_TRANSIT' && (zonesOn || w.counts_available || value.warehouse_ids.includes(w.id))
+  );
   const toggleWarehouse = (id: number) => {
     const on = value.warehouse_ids.includes(id);
     const warehouseIds = on ? value.warehouse_ids.filter((x) => x !== id) : [...value.warehouse_ids, id];

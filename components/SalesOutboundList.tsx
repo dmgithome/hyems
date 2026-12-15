@@ -92,7 +92,7 @@ export const SalesOutboundList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <div className="ew-kicker">sales outbound</div>
+          <div className="ew-kicker">销售出库</div>
           <h1 className="ew-page-title">销售出库</h1>
           <p className="ew-page-subtitle">选一次销售合同，各行扫码、从库存中选或填数量，一次提交（必须关联已审核合同）。</p>
         </div>

@@ -5,10 +5,12 @@ import { Pencil, Plus, Printer, Warehouse as WarehouseIcon } from 'lucide-react'
 import { api } from '../../services/api';
 import { useCan, useStore } from '../../store/useStore';
 import { useBinManagement } from '../../hooks/useBinManagement';
+import { useZoneManagement } from '../../hooks/useZoneManagement';
 import { Modal } from '../Modal';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { openLabelWindow } from '../deviceLabels';
-import { BIN_MANAGEMENT_OFF_TEXT, WAREHOUSE_TYPE_LABELS } from '../../shared/domain/inventory';
+import { BIN_MANAGEMENT_OFF_TEXT, filterVisibleWarehouses, WAREHOUSE_TYPE_LABELS, ZONE_MANAGEMENT_OFF_TEXT } from '../../shared/domain/inventory';
+import { AUTO_CODE_PLACEHOLDER } from '../../shared/domain/codeRules';
 import type { BinLabels, TerminalCustomer, UserSummary, Warehouse, WarehouseDetail, WarehouseInput, WarehouseType } from '../../types';
 import { EmptyRow, PageHeader, Pill, UserMultiPicker, errMsg, fmtQty } from './common';
 
@@ -58,6 +60,7 @@ export const WarehousePage: React.FC = () => {
   const [list, setList] = useState<Warehouse[]>([]);
   const [loading, setLoading] = useState(true);
   const [showDisabled, setShowDisabled] = useState(false);
+  const [showNonZeroZones, setShowNonZeroZones] = useState(false);
   const [users, setUsers] = useState<Map<number, UserSummary>>(new Map());
   const [terminals, setTerminals] = useState<TerminalCustomer[]>([]);
 
@@ -66,11 +69,11 @@ export const WarehousePage: React.FC = () => {
   const [statusTarget, setStatusTarget] = useState<Warehouse | null>(null);
 
   const [detail, setDetail] = useState<WarehouseDetail | null>(null);
-  const [binCode, setBinCode] = useState('');
   const [binRemark, setBinRemark] = useState('');
   const [binBusy, setBinBusy] = useState(false);
   const [printLayout, setPrintLayout] = useState<'LABEL' | 'A4'>('LABEL');
   const binsOn = useBinManagement();
+  const zonesOn = useZoneManagement();
 
   useEffect(() => {
     let cancelled = false;
@@ -87,8 +90,21 @@ export const WarehousePage: React.FC = () => {
     api.getAllTerminalCustomers().then(setTerminals).catch(() => setTerminals([]));
   }, []);
 
-  const shown = useMemo(() => (showDisabled ? list : list.filter((w) => w.status === 'ACTIVE')), [list, showDisabled]);
-  const disabledCount = list.filter((w) => w.status !== 'ACTIVE').length;
+  const shown = useMemo(
+    () => filterVisibleWarehouses(list, { showDisabled, zonesOn, showNonZeroZones }),
+    [list, showDisabled, zonesOn, showNonZeroZones]
+  );
+  const disabledCount = list.filter((w) => w.status !== 'ACTIVE' && (zonesOn || !w.system)).length;
+  const nonZeroSystemZones = useMemo(
+    () => (zonesOn ? [] : list.filter((w) => w.system && Number(w.stock_quantity || 0) > 0)),
+    [list, zonesOn]
+  );
+  const offHint = useMemo(() => {
+    if (!binsOn && !zonesOn) return '未启用功能区、库位管理，可在仓储设置中开启';
+    if (!zonesOn) return ZONE_MANAGEMENT_OFF_TEXT;
+    if (!binsOn) return BIN_MANAGEMENT_OFF_TEXT;
+    return null;
+  }, [binsOn, zonesOn]);
 
   const openCreate = () => setForm(emptyForm());
   const openEdit = (w: Warehouse) => setForm({
@@ -97,7 +113,6 @@ export const WarehousePage: React.FC = () => {
 
   const saveForm = async () => {
     if (!form) return;
-    if (!form.id && !form.code.trim()) return toast.error('请填写仓库编码');
     if (!form.name.trim()) return toast.error('请填写仓库名称');
     if (form.type === 'SITE_SPARE' && !form.terminal_customer_id) return toast.error('现场备件仓必须选择所属终端客户');
     setSaving(true);
@@ -109,8 +124,8 @@ export const WarehousePage: React.FC = () => {
         if (detail?.id === saved.id) setDetail(saved);
         toast.success('已保存');
       } else {
-        await api.createWarehouse({ ...payload, code: form.code.trim(), type: form.type });
-        toast.success('仓库已创建');
+        const created = await api.createWarehouse({ ...payload, type: form.type });
+        toast.success(`仓库已创建（编码 ${created.code}）`);
       }
       setForm(null);
     } catch (e) {
@@ -135,7 +150,6 @@ export const WarehousePage: React.FC = () => {
   const openDetail = async (w: Warehouse) => {
     try {
       setDetail(await api.getWarehouse(w.id));
-      setBinCode('');
       setBinRemark('');
     } catch (e) {
       toast.error(errMsg(e, '加载库位失败'));
@@ -144,12 +158,11 @@ export const WarehousePage: React.FC = () => {
 
   const addBin = async () => {
     if (!detail) return;
-    if (!binCode.trim()) return toast.error('请填写库位编码');
     setBinBusy(true);
     try {
-      setDetail(await api.addWarehouseBin(detail.id, { code: binCode.trim(), remark: binRemark.trim() || undefined }));
-      setBinCode('');
+      setDetail(await api.addWarehouseBin(detail.id, { remark: binRemark.trim() || undefined }));
       setBinRemark('');
+      toast.success('库位已添加（编码由系统自动生成）');
     } catch (e) {
       toast.error(errMsg(e, '添加库位失败'));
     } finally {
@@ -182,21 +195,31 @@ export const WarehousePage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="warehouses"
+        kicker="仓储管理"
         title={binsOn ? '仓库与库位' : '仓库'}
-        subtitle="总仓、现场备件仓的库存计入可用，可以出库、预留、领用；待检区、不合格区、维修区、在途由系统预置，不计入可用、不能停用（可改名）。"
+        subtitle={
+          zonesOn
+            ? '常规仓、现场备件仓的库存计入可用，可以出库、预留、领用；待检区、不合格区、维修区、在途由系统预置，不计入可用、不能停用（可改名）。'
+            : '管理公司常规仓与现场备件仓，所有出入库、调拨、领用与盘点均按仓库记账。'
+        }
         actions={canManage ? <button className="ew-btn-primary" onClick={openCreate}><Plus size={16} />新建仓库</button> : undefined}
       />
 
       <div className="ew-card p-0 overflow-hidden">
-        <div className="flex items-center gap-3 border-b px-4 py-3 text-sm" style={{ borderColor: 'var(--ew-outline-soft)' }}>
+        <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3 text-sm" style={{ borderColor: 'var(--ew-outline-soft)' }}>
           <span style={{ color: 'var(--ew-text-muted)' }}>共 {shown.length} 个仓库</span>
           {disabledCount > 0 && (
             <label className="flex items-center gap-1.5" style={{ color: 'var(--ew-text-secondary)' }}>
               <input type="checkbox" checked={showDisabled} onChange={(e) => setShowDisabled(e.target.checked)} />显示已停用（{disabledCount}）
             </label>
           )}
-          {!binsOn && <span className="ml-auto text-xs" style={{ color: 'var(--ew-text-muted)' }}>{BIN_MANAGEMENT_OFF_TEXT}</span>}
+          {nonZeroSystemZones.length > 0 && (
+            <label className="flex items-center gap-1.5" style={{ color: 'var(--ew-text-secondary)' }}>
+              <input type="checkbox" checked={showNonZeroZones} onChange={(e) => setShowNonZeroZones(e.target.checked)} />
+              显示有库存的系统功能区（{nonZeroSystemZones.length}）
+            </label>
+          )}
+          {offHint && <span className="ml-auto text-xs" style={{ color: 'var(--ew-text-muted)' }}>{offHint}</span>}
         </div>
         <div className="overflow-x-auto">
           <table className="ew-table w-full text-sm text-left">
@@ -274,8 +297,14 @@ export const WarehousePage: React.FC = () => {
         {form && (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <label className="ew-field">
-              <span>仓库编码 {!form.id && <span className="text-[var(--ew-error)]">*</span>}</span>
-              <input className="ew-input font-mono" value={form.code} disabled={Boolean(form.id)} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="如 WH-002、SP-XX医院" />
+              <span>仓库编码</span>
+              <input
+                className="ew-input ew-input-readonly font-mono"
+                value={form.id ? form.code : ''}
+                readOnly
+                disabled
+                placeholder={form.type === 'SITE_SPARE' ? `${AUTO_CODE_PLACEHOLDER}（如 SP-001）` : `${AUTO_CODE_PLACEHOLDER}（如 WH-002）`}
+              />
             </label>
             <label className="ew-field">
               <span>仓库名称 <span className="text-[var(--ew-error)]">*</span></span>
@@ -310,7 +339,7 @@ export const WarehousePage: React.FC = () => {
             </div>
             {!form.id && (
               <div className="text-xs md:col-span-2" style={{ color: 'var(--ew-text-muted)' }}>
-                总仓、现场备件仓计入可用。领用默认使用维修工单终端客户对应的现场备件仓，没有时用总仓。
+                常规仓、现场备件仓计入可用。领用默认使用维修工单终端客户对应的现场备件仓，没有时用默认常规仓。
               </div>
             )}
           </div>
@@ -335,19 +364,15 @@ export const WarehousePage: React.FC = () => {
         {detail && (
           <div className="space-y-4">
             <div className="text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
-              库位可选：不建库位时按整仓管理。库位编码在本仓库内唯一；有库存的库位不能停用。打印的库位码贴在货架上，手机盘点时扫库位码切换当前库位。
+              库位可选：不建库位时按整仓管理。库位编码由系统自动生成并全局唯一；有库存的库位不能停用。打印的库位码贴在货架上，手机盘点时扫库位码切换当前库位。
             </div>
             {canManage && (
               <div className="flex flex-wrap items-end gap-2">
                 <label className="ew-field">
-                  <span>库位编码</span>
-                  <input className="ew-input w-40 font-mono" value={binCode} onChange={(e) => setBinCode(e.target.value)} placeholder="如 A-01-02" onKeyDown={(e) => e.key === 'Enter' && void addBin()} />
+                  <span>库位备注</span>
+                  <input className="ew-input w-64" value={binRemark} onChange={(e) => setBinRemark(e.target.value)} placeholder="可选，如 A 区 1 号货架" onKeyDown={(e) => e.key === 'Enter' && void addBin()} />
                 </label>
-                <label className="ew-field">
-                  <span>备注</span>
-                  <input className="ew-input w-56" value={binRemark} onChange={(e) => setBinRemark(e.target.value)} placeholder="可选，如 A 区 1 号货架" />
-                </label>
-                <button className="ew-btn-primary" onClick={() => void addBin()} disabled={binBusy}><Plus size={15} />添加库位</button>
+                <button className="ew-btn-primary" onClick={() => void addBin()} disabled={binBusy}><Plus size={15} />自动生成并添加库位</button>
                 <div className="ml-auto flex items-end gap-2">
                   <select className="ew-input w-36" value={printLayout} onChange={(e) => setPrintLayout(e.target.value as 'LABEL' | 'A4')}>
                     <option value="LABEL">标签纸 50×30</option>

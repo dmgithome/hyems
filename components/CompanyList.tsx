@@ -479,7 +479,7 @@ export const CompanyList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="ew-kicker">partner management</div>
+          <div className="ew-kicker">往来单位</div>
           <h1 className="ew-page-title">合作伙伴</h1>
           <p className="ew-page-subtitle">
             {activeTab === 'TERMINAL_CUSTOMER'

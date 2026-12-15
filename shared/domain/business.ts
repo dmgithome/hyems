@@ -32,6 +32,7 @@ interface ProductValidationInput {
 
 interface ProductValidationOptions {
   currentProductId?: number | null;
+  allowAutoCode?: boolean;
 }
 
 interface CustomFieldConditionRuleInput {
@@ -59,6 +60,7 @@ interface CustomFieldValidationInput {
 interface CustomFieldValidationOptions {
   availableEnumCodes?: string[];
   knownFieldTypes?: Record<string, string>;
+  allowAutoKey?: boolean;
 }
 
 interface DateOrderValidationOptions {
@@ -529,7 +531,7 @@ export function validateProductPayload(
 ): RuleViolation[] {
   const violations: RuleViolation[] = [
     ...validateRequiredText(data.model_name, { field: 'model_name', label: '型号名称' }),
-    ...validateRequiredText(data.model_code, { field: 'model_code', label: '型号编码' }),
+    ...(options.allowAutoCode ? [] : validateRequiredText(data.model_code, { field: 'model_code', label: '型号编码' })),
     ...validateOptionalNonNegativeAmount(data.standard_price, {
       field: 'standard_price',
       label: '标准单价',
@@ -607,16 +609,22 @@ export function validateProductPayload(
   return violations;
 }
 
-export function validateEnumTypePayload(data: { code?: unknown; name?: unknown }): RuleViolation[] {
+export function validateEnumTypePayload(
+  data: { code?: unknown; name?: unknown },
+  options: { allowAutoCode?: boolean } = {}
+): RuleViolation[] {
   return [
-    ...validateRequiredText(data.code, { field: 'code', label: '字典类型编码' }),
+    ...(options.allowAutoCode ? [] : validateRequiredText(data.code, { field: 'code', label: '字典类型编码' })),
     ...validateRequiredText(data.name, { field: 'name', label: '字典类型名称' }),
   ];
 }
 
-export function validateEnumItemPayload(data: { id?: unknown; label?: unknown }): RuleViolation[] {
+export function validateEnumItemPayload(
+  data: { id?: unknown; label?: unknown },
+  options: { allowAutoCode?: boolean } = {}
+): RuleViolation[] {
   return [
-    ...validateRequiredText(data.id, { field: 'id', label: '字典项编码' }),
+    ...(options.allowAutoCode ? [] : validateRequiredText(data.id, { field: 'id', label: '字典项编码' })),
     ...validateRequiredText(data.label, { field: 'label', label: '字典项名称' }),
   ];
 }
@@ -627,7 +635,7 @@ export function validateCustomFieldPayload(
 ): RuleViolation[] {
   const violations: RuleViolation[] = [
     ...validateRequiredText(data.entity_type, { field: 'entity_type', label: '实体类型' }),
-    ...validateRequiredText(data.key, { field: 'key', label: '字段 Key' }),
+    ...(options.allowAutoKey ? [] : validateRequiredText(data.key, { field: 'key', label: '字段 Key' })),
     ...validateRequiredText(data.label, { field: 'label', label: '字段名称' }),
     ...validateRequiredText(data.field_type, { field: 'field_type', label: '字段类型' }),
   ];

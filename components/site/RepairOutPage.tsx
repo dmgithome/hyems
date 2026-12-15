@@ -38,7 +38,7 @@ export const RepairOutPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="repair outs"
+        kicker="外修管理"
         title="送修单"
         subtitle="返厂维修需要送供应商时登记送修单；是否在供应商质保内按设备的采购合同质保自动判断，超过预计返回日期每天提醒。"
         actions={canEdit && <button type="button" className="ew-btn-primary" onClick={() => setCreating(true)}><Plus size={16} />登记送修单</button>}

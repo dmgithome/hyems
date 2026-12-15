@@ -5,6 +5,7 @@ import { OneTimePurchase } from '../types';
 import { Plus, Lock } from 'lucide-react';
 import { Modal } from './Modal';
 import { toast } from 'sonner';
+import { localDate } from '../shared/domain/workCalendar';
 
 export const OneTimePurchaseList: React.FC = () => {
   const [purchases, setPurchases] = useState<OneTimePurchase[]>([]);
@@ -17,7 +18,7 @@ export const OneTimePurchaseList: React.FC = () => {
     item_name: '',
     consignee: '',
     address: '',
-    expected_date: new Date().toISOString().split('T')[0],
+    expected_date: localDate(Date.now()),
     quantity: 1,
     unit_price: 0,
     specification: '',
@@ -43,7 +44,7 @@ export const OneTimePurchaseList: React.FC = () => {
       item_name: '',
       consignee: '',
       address: '',
-      expected_date: new Date().toISOString().split('T')[0],
+      expected_date: localDate(Date.now()),
       quantity: 1,
       unit_price: 0,
       specification: '',
@@ -67,7 +68,7 @@ export const OneTimePurchaseList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex justify-between items-center">
         <div>
-          <div className="ew-kicker">one-time purchase</div>
+          <div className="ew-kicker">零星采购</div>
           <h1 className="ew-page-title">一次性用品采购</h1>
           <p className="ew-page-subtitle">管理项目耗材、非设备类资产的临时采购记录。</p>
         </div>
@@ -92,7 +93,7 @@ export const OneTimePurchaseList: React.FC = () => {
           </thead>
           <tbody>
             {isLoading ? (
-              <tr><td colSpan={6} className="text-center py-8" style={{ color: 'var(--ew-text-muted)' }}>Loading...</td></tr>
+              <tr><td colSpan={6} className="text-center py-8" style={{ color: 'var(--ew-text-muted)' }}>加载中...</td></tr>
             ) : purchases.length === 0 ? (
               <tr><td colSpan={6} className="text-center py-8" style={{ color: 'var(--ew-text-muted)' }}>暂无记录</td></tr>
             ) : purchases.map((item) => (
@@ -125,41 +126,64 @@ export const OneTimePurchaseList: React.FC = () => {
             </div>
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>项目名称</label>
-            <input required type="text" className="ew-input" value={form.project_name} onChange={e => setForm({ ...form, project_name: e.target.value })} />
+            <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>
+              项目名称 <span className="text-[var(--ew-error)]">*</span>
+            </label>
+            <input required type="text" className="ew-input" placeholder="例如：XX医院实施项目" value={form.project_name} onChange={e => setForm({ ...form, project_name: e.target.value })} />
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>物品名称</label>
-              <input required type="text" className="ew-input" value={form.item_name} onChange={e => setForm({ ...form, item_name: e.target.value })} />
+              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>
+                物品名称 <span className="text-[var(--ew-error)]">*</span>
+              </label>
+              <input required type="text" className="ew-input" placeholder="例如：网线 / 电源适配器" value={form.item_name} onChange={e => setForm({ ...form, item_name: e.target.value })} />
             </div>
             <div>
               <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>规格型号</label>
-              <input type="text" className="ew-input" value={form.specification} onChange={e => setForm({ ...form, specification: e.target.value })} />
+              <input type="text" className="ew-input" placeholder="选填" value={form.specification} onChange={e => setForm({ ...form, specification: e.target.value })} />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>数量</label>
-              <input required type="number" className="ew-input" value={form.quantity} onChange={e => setForm({ ...form, quantity: Number(e.target.value) })} />
+              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>
+                数量 <span className="text-[var(--ew-error)]">*</span>
+              </label>
+              <input required type="number" min={1} className="ew-input" value={form.quantity} onChange={e => setForm({ ...form, quantity: Number(e.target.value) })} />
             </div>
             <div>
-              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>单价</label>
-              <input required type="number" className="ew-input" value={form.unit_price} onChange={e => setForm({ ...form, unit_price: Number(e.target.value) })} />
+              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>
+                单价 (元) <span className="text-[var(--ew-error)]">*</span>
+              </label>
+              <input required type="number" min={0} step="0.01" className="ew-input" value={form.unit_price} onChange={e => setForm({ ...form, unit_price: Number(e.target.value) })} />
             </div>
+          </div>
+          <div
+            className="flex items-center justify-between rounded-lg border px-3.5 py-2.5 text-sm"
+            style={{ background: 'var(--ew-surface-low)', borderColor: 'var(--ew-outline-soft)' }}
+          >
+            <span style={{ color: 'var(--ew-text-muted)' }}>金额合计（自动计算）</span>
+            <span className="font-mono font-semibold" style={{ color: 'var(--ew-text-primary)' }}>
+              ¥ {(Number(form.quantity || 0) * Number(form.unit_price || 0)).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>收货人</label>
+              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>
+                收货人 <span className="text-[var(--ew-error)]">*</span>
+              </label>
               <input required type="text" className="ew-input" value={form.consignee} onChange={e => setForm({ ...form, consignee: e.target.value })} />
             </div>
             <div>
-              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>期望到货日期</label>
+              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>
+                期望到货日期 <span className="text-[var(--ew-error)]">*</span>
+              </label>
               <input required type="date" className="ew-input" value={form.expected_date} onChange={e => setForm({ ...form, expected_date: e.target.value })} />
             </div>
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>收货地址</label>
+            <label className="block text-sm font-medium mb-1" style={{ color: 'var(--ew-text-secondary)' }}>
+              收货地址 <span className="text-[var(--ew-error)]">*</span>
+            </label>
             <input required type="text" className="ew-input" value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} />
           </div>
         </form>

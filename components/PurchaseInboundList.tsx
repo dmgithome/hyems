@@ -92,7 +92,7 @@ export const PurchaseInboundList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <div className="ew-kicker">purchase inbound</div>
+          <div className="ew-kicker">采购入库</div>
           <h1 className="ew-page-title">采购入库</h1>
           <p className="ew-page-subtitle">选一次采购合同，各行扫码或填数量，一次提交（必须关联已审核合同）。</p>
         </div>

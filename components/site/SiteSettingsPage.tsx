@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowDown, ArrowUp, Download, Pencil, Plus, Save, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Download, Pencil, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useCan } from '../../store/useStore';
-import { CHECK_KIND_LABELS, DEVICE_CATEGORY_LABELS, type CheckKind, type DeviceCategory, type ExamItem, type ResultType } from '../../shared/domain/siteOps';
+import { CHECK_KIND_LABELS, DEVICE_CATEGORY_LABELS, type CheckKind, type DeviceCategory, type ExamItem, type QuizQuestion, type ResultType, type SopGuide } from '../../shared/domain/siteOps';
 import { DEFAULT_SLA, REPAIR_LEVEL_LABELS, type RepairLevel, type SlaConfig } from '../../shared/domain/repairSla';
 import type { AnnualPlanView, CheckItem, CheckItemInput, EmergencyPlanSetting, InspectionConfirmModeSetting, PlanRule, RepairLevelRule } from '../../types';
 import {
-  AttachmentLink, Dialog, EmptyRow, errMsg, Field, FilterChips, FREQUENCY_TEXT, fmtTime, PageHeader, Pill, UploadButton, useSiteVersion,
+  AttachmentLink, Dialog, EmptyRow, errMsg, Field, FilterChips, FREQUENCY_TEXT, fmtTime, PageHeader, Pill, SopCardBox, UploadButton, useSiteVersion,
 } from './common';
 
 // --------------------------------------------
@@ -29,7 +29,7 @@ export const SiteSettingsPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="site settings"
+        kicker="运维配置"
         title="检查项与计划规则"
         subtitle={canManage ? '修改检查项只影响之后开始的巡查记录，已开始的记录保留当时的检查项。' : '你只有查看权限，修改需“管理运维档案、计划规则”权限。'}
       />
@@ -38,11 +38,11 @@ export const SiteSettingsPage: React.FC = () => {
           value={tab}
           onChange={setTab}
           options={[
-            { value: 'ITEMS', label: '检查项' },
+            { value: 'ITEMS', label: '检查项与 SOP 作业卡' },
             { value: 'RULES', label: '计划规则、院方确认与年度计划' },
             { value: 'ACCEPTANCE', label: '验收测试项' },
             { value: 'REPAIR', label: '维修时限与分级' },
-            { value: 'EXAM', label: '考核评分项' },
+            { value: 'EXAM', label: '考核评分项与随堂题库' },
             { value: 'EMERGENCY', label: '应急制度' },
           ]}
         />
@@ -62,13 +62,16 @@ export const SiteSettingsPage: React.FC = () => {
 // --------------------------------------------
 
 const emptyItem = (category: string, kind: CheckKind): CheckItemInput => ({
-  device_category: category, kind, item_group: '', name: '', standard: '', is_key: false, result_type: 'OK_NG', unit: '', range_min: '', range_max: '', basis: '', enabled: true,
+  device_category: category, kind, item_group: '', name: '', standard: '', abnormal_guide: '', evidence_hint: '',
+  is_key: false, result_type: 'OK_NG', unit: '', range_min: '', range_max: '', basis: '', enabled: true,
 });
 
 const CheckItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
   const [category, setCategory] = useState<DeviceCategory>('GZ');
   const [kind, setKind] = useState<CheckKind>('MONTHLY');
   const [rows, setRows] = useState<CheckItem[]>([]);
+  const [sop, setSop] = useState<SopGuide | null>(null);
+  const [editingSop, setEditingSop] = useState(false);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<{ id: number | null; data: CheckItemInput } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -77,12 +80,36 @@ const CheckItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    api.getCheckItems({ device_category: category, kind, all: true })
-      .then((list) => { if (!cancelled) setRows(list); })
+    Promise.all([
+      api.getCheckItems({ device_category: category, kind, all: true }),
+      api.getSopGuide(category, kind).catch(() => null),
+    ])
+      .then(([list, guide]) => {
+        if (!cancelled) {
+          setRows(list);
+          setSop(guide);
+        }
+      })
       .catch((e) => toast.error(errMsg(e, '加载检查项失败')))
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [category, kind, version]);
+
+  const resetPreset = async () => {
+    const label = `${DEVICE_CATEGORY_LABELS[category]} · ${CHECK_KIND_LABELS[kind]}`;
+    if (!window.confirm(`确定将“${label}”恢复为精简标准预置检查项与 SOP 吗？\n（已开始或已提交的历史巡查记录不受影响）`)) return;
+    setBusy(true);
+    try {
+      const r = await api.resetCheckItemsPreset(category, kind);
+      setRows(r.items);
+      setSop(r.sop);
+      toast.success('已恢复为精简标准预置项与 SOP');
+    } catch (e) {
+      toast.error(errMsg(e, '恢复预置失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const save = async () => {
     if (!editing) return;
@@ -123,7 +150,7 @@ const CheckItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
   const setD = (patch: Partial<CheckItemInput>) => editing && setEditing({ ...editing, data: { ...editing.data, ...patch } });
 
   return (
-    <div className="ew-card space-y-3">
+    <div className="ew-card space-y-4">
       <div className="flex flex-wrap items-end gap-3">
         <Field label="设备类别">
           <select className="ew-input" value={category} onChange={(e) => setCategory(e.target.value as DeviceCategory)}>
@@ -136,20 +163,39 @@ const CheckItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
           </select>
         </Field>
         <span className="pb-2 text-xs" style={{ color: 'var(--ew-text-muted)' }}>
-          共 {rows.length} 项，启用 {rows.filter((r) => r.enabled).length} 项；某类别没有配置时使用“其他”类别的检查项。
+          共 {rows.length} 项，启用 {rows.filter((r) => r.enabled).length} 项（建议保持 5～8 项核心必查，避免杂乱流于表面）。
         </span>
         {canManage && (
-          <button type="button" className="ew-btn-primary ew-btn-sm ml-auto" onClick={() => setEditing({ id: null, data: emptyItem(category, kind) })}><Plus size={14} />新增检查项</button>
+          <div className="ml-auto flex flex-wrap gap-2">
+            {!(kind === 'SENSOR' && category !== 'SJ') && (
+              <button type="button" className="ew-btn-outline ew-btn-sm" disabled={busy} onClick={() => void resetPreset()} title="恢复为系统精简 SOP 标准模板">
+                <RotateCcw size={14} />恢复标准预置
+              </button>
+            )}
+            <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setEditingSop(true)}>
+              <Pencil size={14} />{sop ? '编辑 SOP 作业卡' : '配置 SOP 作业卡'}
+            </button>
+            <button type="button" className="ew-btn-primary ew-btn-sm" onClick={() => setEditing({ id: null, data: emptyItem(category, kind) })}><Plus size={14} />新增检查项</button>
+          </div>
         )}
       </div>
+
+      {sop ? (
+        <SopCardBox sop={sop} defaultOpen />
+      ) : (
+        <div className="rounded-xl border px-3 py-2 text-xs" style={{ borderColor: 'var(--ew-outline-soft)', color: 'var(--ew-text-muted)' }}>
+          当前类别尚未配置专属 SOP 作业卡{canManage ? '，可点击右上角“配置 SOP 作业卡”补充步骤或上传 SOP 文档。' : '。'}
+        </div>
+      )}
+
       <div className="overflow-x-auto">
         <table className="ew-table w-full text-sm">
           <thead>
             <tr>
               <th className="text-right">序号</th>
               <th className="text-left">分组</th>
-              <th className="text-left">检查项目</th>
-              <th className="text-left">标准</th>
+              <th className="text-left">检查项目与留痕建议</th>
+              <th className="text-left">SOP 操作标准与异常处置</th>
               <th className="text-left">关键项</th>
               <th className="text-left">结果类型</th>
               <th className="text-left">依据</th>
@@ -164,15 +210,21 @@ const CheckItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
               rows.map((it) => (
                 <tr key={it.id} style={it.enabled ? undefined : { opacity: 0.55 }}>
                   <td className="text-right font-mono">{it.seq}</td>
-                  <td>{it.item_group || '—'}</td>
-                  <td className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>{it.name}</td>
-                  <td className="max-w-xs text-xs">{it.standard || '—'}</td>
+                  <td className="whitespace-nowrap text-xs">{it.item_group || '—'}</td>
+                  <td>
+                    <div className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>{it.name}</div>
+                    {it.evidence_hint && <div className="mt-0.5 text-xs" style={{ color: 'var(--ew-secondary)' }}>📷 {it.evidence_hint}</div>}
+                  </td>
+                  <td className="max-w-md space-y-1 text-xs">
+                    <div>{it.standard || '—'}</div>
+                    {it.abnormal_guide && <div style={{ color: 'var(--ew-text-muted)' }}>异常处置：{it.abnormal_guide}</div>}
+                  </td>
                   <td>{it.is_key ? <Pill tone="warning">关键</Pill> : ''}</td>
-                  <td className="text-xs">
+                  <td className="whitespace-nowrap text-xs">
                     {RESULT_TYPE_TEXT[it.result_type] ?? it.result_type}
                     {it.result_type === 'NUMBER' && <div style={{ color: 'var(--ew-text-muted)' }}>{it.range_min ?? '—'}～{it.range_max ?? '—'} {it.unit ?? ''}</div>}
                   </td>
-                  <td className="text-xs">{it.basis || '—'}</td>
+                  <td className="whitespace-nowrap text-xs">{it.basis || '—'}</td>
                   <td><Pill tone={it.enabled ? 'success' : 'neutral'}>{it.enabled ? '启用' : '停用'}</Pill></td>
                   <td className="whitespace-nowrap text-right">
                     {canManage && (
@@ -194,6 +246,7 @@ const CheckItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
           isOpen
           onClose={() => !busy && setEditing(null)}
           title={`${editing.id ? '编辑' : '新增'}检查项 · ${DEVICE_CATEGORY_LABELS[(d.device_category ?? category) as DeviceCategory] ?? d.device_category} · ${CHECK_KIND_LABELS[(d.kind ?? kind) as CheckKind]}`}
+          wide
           footer={
             <>
               <button type="button" className="ew-btn-outline" onClick={() => setEditing(null)} disabled={busy}>取消</button>
@@ -203,9 +256,17 @@ const CheckItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
         >
           <div className="grid gap-3 sm:grid-cols-2">
             {editing.id && <Field label="序号"><input type="number" className="ew-input" value={d.seq ?? ''} onChange={(e) => setD({ seq: e.target.value === '' ? undefined : Number(e.target.value) })} /></Field>}
-            <Field label="分组"><input className="ew-input" value={d.item_group ?? ''} onChange={(e) => setD({ item_group: e.target.value })} placeholder="如：外观与标识" /></Field>
+            <Field label="分组"><input className="ew-input" value={d.item_group ?? ''} onChange={(e) => setD({ item_group: e.target.value })} placeholder="如：电源环境、核心功能" /></Field>
             <Field label="检查项目" required className="sm:col-span-2"><input className="ew-input" value={d.name} onChange={(e) => setD({ name: e.target.value })} /></Field>
-            <Field label="标准" className="sm:col-span-2"><textarea className="ew-input ew-textarea" rows={2} value={d.standard ?? ''} onChange={(e) => setD({ standard: e.target.value })} /></Field>
+            <Field label="SOP 操作步骤与合格判定标准" hint="现场人员点开即可查看怎么查、怎样算合格" className="sm:col-span-2">
+              <textarea className="ew-input ew-textarea" rows={3} value={d.standard ?? ''} onChange={(e) => setD({ standard: e.target.value })} placeholder="如：1. 目视检查电源线无挤压破损；2. 手触插头无异常温升，未私接插线板。" />
+            </Field>
+            <Field label="异常现场处置指引" hint="当现场判定异常时，提示一线人员如何规范处置" className="sm:col-span-2">
+              <textarea className="ew-input ew-textarea" rows={2} value={d.abnormal_guide ?? ''} onChange={(e) => setD({ abnormal_guide: e.target.value })} placeholder="如：发现私接插线板当场协调改接墙插；插头过热立即断电并转现场维修工单。" />
+            </Field>
+            <Field label="建议留痕说明（可选）" hint="引导操作人在正常情况下也随手拍或记备注（不死板卡死提交）" className="sm:col-span-2">
+              <input className="ew-input" value={d.evidence_hint ?? ''} onChange={(e) => setD({ evidence_hint: e.target.value })} placeholder="如：建议拍柜屏温湿度与参考温湿度计同框照" />
+            </Field>
             <Field label="结果类型">
               <select className="ew-input" value={d.result_type} onChange={(e) => setD({ result_type: e.target.value as ResultType })}>
                 {(Object.keys(RESULT_TYPE_TEXT) as ResultType[]).map((k) => <option key={k} value={k}>{RESULT_TYPE_TEXT[k]}</option>)}
@@ -222,16 +283,114 @@ const CheckItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
                 <Field label="单位"><input className="ew-input" value={d.unit ?? ''} onChange={(e) => setD({ unit: e.target.value })} placeholder="如：℃" /></Field>
               </>
             )}
-            <Field label="依据文件"><input className="ew-input" value={d.basis ?? ''} onChange={(e) => setD({ basis: e.target.value })} placeholder="如：HW-MNT-01" /></Field>
+            <Field label="依据文件 / SOP 编号"><input className="ew-input" value={d.basis ?? ''} onChange={(e) => setD({ basis: e.target.value })} placeholder="如：HW-SOP-04 / HW-BD-01" /></Field>
           </div>
         </Dialog>
+      )}
+
+      {editingSop && (
+        <SopEditDialog
+          category={category}
+          kind={kind}
+          initial={sop}
+          onClose={() => setEditingSop(false)}
+          onSaved={(saved) => { setSop(saved); setEditingSop(false); }}
+        />
       )}
     </div>
   );
 };
 
+const SopEditDialog: React.FC<{
+  category: DeviceCategory;
+  kind: CheckKind;
+  initial: SopGuide | null;
+  onClose: () => void;
+  onSaved: (s: SopGuide) => void;
+}> = ({ category, kind, initial, onClose, onSaved }) => {
+  const [sopCode, setSopCode] = useState(initial?.sop_code ?? `HW-SOP-${category}`);
+  const [title, setTitle] = useState(initial?.title ?? `${DEVICE_CATEGORY_LABELS[category]}${CHECK_KIND_LABELS[kind]} SOP`);
+  const [ver, setVer] = useState(initial?.version ?? 'V2.0');
+  const [prep, setPrep] = useState(initial?.prep_notes ?? '');
+  const [stepsText, setStepsText] = useState((initial?.steps ?? []).join('\n'));
+  const [attId, setAttId] = useState<number | null>(initial?.attachment_id ?? null);
+  const [attName, setAttName] = useState<string | null>(initial?.attachment_name ?? null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    const steps = stepsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (!sopCode.trim() || !title.trim()) return toast.error('请填写 SOP 编号与标题');
+    if (steps.length === 0) return toast.error('请至少填写 1 条标准作业步骤（每行一条）');
+    setBusy(true);
+    try {
+      const saved = await api.saveSopGuide({
+        device_category: category,
+        kind,
+        sop_code: sopCode.trim(),
+        title: title.trim(),
+        version: ver.trim() || 'V1.0',
+        prep_notes: prep.trim() || null,
+        steps,
+        attachment_id: attId,
+      });
+      toast.success('SOP 作业指导卡已保存');
+      onSaved(saved);
+    } catch (e) {
+      toast.error(errMsg(e, '保存失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      isOpen
+      wide
+      onClose={() => !busy && onClose()}
+      title={`配置 SOP 作业卡 · ${DEVICE_CATEGORY_LABELS[category]} · ${CHECK_KIND_LABELS[kind]}`}
+      footer={
+        <>
+          <button type="button" className="ew-btn-outline" onClick={onClose} disabled={busy}>取消</button>
+          <button type="button" className="ew-btn-primary" onClick={() => void save()} disabled={busy}>{busy ? '保存中…' : '保存 SOP'}</button>
+        </>
+      }
+    >
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="SOP 编号" required><input className="ew-input font-mono" value={sopCode} onChange={(e) => setSopCode(e.target.value)} /></Field>
+        <Field label="版本号"><input className="ew-input font-mono" value={ver} onChange={(e) => setVer(e.target.value)} placeholder="如：V2.0" /></Field>
+        <Field label="完整 SOP 附件（PDF / 图示）">
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+            {attId ? (
+              <>
+                <AttachmentLink id={attId} label={attName ?? '已传 SOP 文档'} />
+                <button type="button" className="underline" style={{ color: 'var(--ew-tertiary)' }} onClick={() => { setAttId(null); setAttName(null); }}>清除</button>
+              </>
+            ) : null}
+            <UploadButton
+              entityType="SITE_SETTING"
+              entityId={1}
+              kind="SOP_DOC"
+              label={attId ? '更换文档' : '上传 SOP'}
+              accept=".pdf,.docx,image/*"
+              onUploaded={(items) => { const last = items[items.length - 1]; setAttId(last.id); setAttName(last.file_name); }}
+            />
+          </div>
+        </Field>
+        <Field label="SOP 标题" required className="sm:col-span-3"><input className="ew-input" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+        <Field label="作业前准备与临床沟通注意事项" className="sm:col-span-3">
+          <textarea className="ew-input ew-textarea" rows={2} value={prep} onChange={(e) => setPrep(e.target.value)} placeholder="如：到场先与科室确认无急诊取用；备好无尘布、参考温湿度计及现行操作卡。" />
+        </Field>
+        <Field label="标准作业步骤（每行一步，建议 3～6 步简明实用）" required className="sm:col-span-3">
+          <textarea className="ew-input ew-textarea" rows={5} value={stepsText} onChange={(e) => setStepsText(e.target.value)} placeholder={'查供电与散热环境\n查门锁可靠落锁与操作卡在位\n实测开门取放与自动盘点准确\n核查后台申领同步与预警记录'} />
+        </Field>
+      </div>
+    </Dialog>
+  );
+};
+
 const toInput = (it: CheckItem): CheckItemInput => ({
-  seq: it.seq, item_group: it.item_group, name: it.name, standard: it.standard, is_key: Boolean(it.is_key), result_type: it.result_type,
+  seq: it.seq, item_group: it.item_group, name: it.name, standard: it.standard, abnormal_guide: it.abnormal_guide ?? '', evidence_hint: it.evidence_hint ?? '',
+  is_key: Boolean(it.is_key), result_type: it.result_type,
   unit: it.unit, range_min: it.range_min ?? '', range_max: it.range_max ?? '', basis: it.basis, enabled: Boolean(it.enabled),
 });
 
@@ -492,28 +651,17 @@ const AcceptanceTestsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) =
     return list;
   });
 
-  const add = () => setRows((prev) => {
-    const list = prev ?? [];
-    let n = list.length + 1;
-    while (list.some((r) => r.code === `T${n}`)) n++;
-    return [...list, { key: Date.now(), code: `T${n}`, name: '', content: '', saved: false }];
-  });
+  const add = () => setRows((prev) => [...(prev ?? []), { key: Date.now(), code: '', name: '', content: '', saved: false }]);
 
   const save = async () => {
     const list = rows ?? [];
     if (list.length === 0) return toast.error('请至少设置一项验收测试');
-    const bad = list.findIndex((r) => !r.code.trim() || !r.name.trim());
-    if (bad >= 0) return toast.error(`第 ${bad + 1} 项须有编码和名称`);
-    const codes = new Set<string>();
-    for (const r of list) {
-      const c = r.code.trim();
-      if (codes.has(c)) return toast.error(`编码 ${c} 重复`);
-      codes.add(c);
-    }
+    const bad = list.findIndex((r) => !r.name.trim());
+    if (bad >= 0) return toast.error(`第 ${bad + 1} 项须填写测试项名称`);
     setBusy(true);
     try {
       load(await api.saveAcceptanceTestTemplate(list.map((r) => ({ code: r.code.trim(), name: r.name.trim(), content: r.content.trim() }))));
-      toast.success('验收测试项已保存，之后新建的验收单使用新模板');
+      toast.success('验收测试项已保存，新增项已自动生成全局唯一编码');
     } catch (e) {
       toast.error(errMsg(e, '保存失败'));
     } finally {
@@ -543,7 +691,9 @@ const AcceptanceTestsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) =
           ) : (
             rows.map((r, i) => (
               <tr key={r.key}>
-                <td><input className="ew-input w-32 font-mono" disabled={!canManage || r.saved} value={r.code} onChange={(e) => update(r.key, { code: e.target.value.toUpperCase() })} /></td>
+                <td className="whitespace-nowrap font-mono text-xs" style={{ color: r.code ? 'var(--ew-text-secondary)' : 'var(--ew-text-muted)' }}>
+                  {r.code || '自动生成'}
+                </td>
                 <td><input className="ew-input min-w-[8rem]" disabled={!canManage} value={r.name} onChange={(e) => update(r.key, { name: e.target.value })} /></td>
                 <td className="w-1/2"><textarea className="ew-input ew-textarea" rows={2} disabled={!canManage} value={r.content} onChange={(e) => update(r.key, { content: e.target.value })} /></td>
                 <td className="whitespace-nowrap text-right">
@@ -686,12 +836,12 @@ const ExamItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
   const total = useMemo(() => items.reduce((s, it) => s + Number(it.full_score || 0), 0), [items]);
   const update = (i: number, patch: Partial<ExamItem>) => setItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, ...patch } : it)));
   const save = async () => {
-    if (items.some((it) => !it.code.trim() || !it.name.trim() || !(Number(it.full_score) > 0))) return toast.error('每项须有编码、名称和满分');
+    if (items.some((it) => !it.name.trim() || !(Number(it.full_score) > 0))) return toast.error('每项须填写项目名称和大于 0 的满分');
     if (total !== 100) return toast.error(`各项满分合计须为 100（当前 ${total}）`);
     setBusy(true);
     try {
       setItems(await api.saveExamItems(items.map((it) => ({ ...it, code: it.code.trim(), name: it.name.trim(), full_score: Number(it.full_score) }))));
-      toast.success('考核评分项已保存，之后录入的成绩按新评分项计算');
+      toast.success('考核评分项已保存，新增项已自动生成全局唯一编码');
     } catch (e) {
       toast.error(errMsg(e, '保存失败'));
     } finally {
@@ -699,40 +849,215 @@ const ExamItemsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
     }
   };
   return (
+    <div className="space-y-4">
+      <div className="ew-card space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="ew-section-title">实操考核评分项（讲师打分 / 批量考核）</h3>
+          {canManage && (
+            <div className="flex gap-2">
+              <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setItems((prev) => [...prev, { code: '', name: '', full_score: 10, is_key: false }])}><Plus size={14} />新增评分项</button>
+              <button type="button" className="ew-btn-primary ew-btn-sm" disabled={busy} onClick={() => void save()}><Save size={14} />保存</button>
+            </div>
+          )}
+        </div>
+        <div className="ew-hint">合格 = 总分 ≥ 80 且关键项全部通过（单项得分 ≥ 该项满分的 60%）。各项满分合计须为 100。</div>
+        <table className="ew-table w-full text-sm">
+          <thead>
+            <tr><th className="text-left">编码</th><th className="text-left">项目</th><th className="text-right">满分</th><th className="text-left">关键项</th><th /></tr>
+          </thead>
+          <tbody>
+            {items.map((it, i) => (
+              <tr key={i}>
+                <td className="whitespace-nowrap font-mono text-xs" style={{ color: it.code ? 'var(--ew-text-secondary)' : 'var(--ew-text-muted)' }}>
+                  {it.code || '自动生成'}
+                </td>
+                <td><input className="ew-input" disabled={!canManage} value={it.name} onChange={(e) => update(i, { name: e.target.value })} /></td>
+                <td className="text-right"><input type="number" min={1} className="ew-input w-24 text-right" disabled={!canManage} value={it.full_score} onChange={(e) => update(i, { full_score: Number(e.target.value) })} /></td>
+                <td><input type="checkbox" disabled={!canManage} checked={it.is_key} onChange={(e) => update(i, { is_key: e.target.checked })} /></td>
+                <td className="text-right">{canManage && <button type="button" className="ew-btn-icon-sm" title="删除" onClick={() => setItems((prev) => prev.filter((_, idx) => idx !== i))}><Trash2 size={14} /></button>}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan={2} className="text-right font-medium">合计</td>
+              <td className="text-right font-mono" style={{ color: total === 100 ? 'var(--ew-text-primary)' : 'var(--ew-error)' }}>{total}</td>
+              <td colSpan={2} />
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      <QuizQuestionsPanel canManage={canManage} />
+    </div>
+  );
+};
+
+const QuizQuestionsPanel: React.FC<{ canManage: boolean }> = ({ canManage }) => {
+  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
+  const [filterCat, setFilterCat] = useState<string>('');
+  const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [draft, setDraft] = useState<{ code: string; device_category: DeviceCategory | 'ALL'; question: string; optionsText: string; answer_index: number; explanation: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const version = useSiteVersion();
+
+  useEffect(() => {
+    api.getQuizQuestions().then(setQuestions).catch((e) => toast.error(errMsg(e, '加载随堂题库失败')));
+  }, [version]);
+
+  const openEdit = (idx: number | null) => {
+    if (idx === null) {
+      setEditingIdx(-1);
+      setDraft({ code: '', device_category: (filterCat as DeviceCategory | 'ALL') || 'ALL', question: '', optionsText: '', answer_index: 0, explanation: '' });
+    } else {
+      const q = questions[idx];
+      setEditingIdx(idx);
+      setDraft({ code: q.code, device_category: q.device_category, question: q.question, optionsText: q.options.join('\n'), answer_index: q.answer_index, explanation: q.explanation ?? '' });
+    }
+  };
+
+  const persistAll = async (next: QuizQuestion[]) => {
+    setBusy(true);
+    try {
+      const saved = await api.saveQuizQuestions(next);
+      setQuestions(saved);
+      setEditingIdx(null);
+      setDraft(null);
+      toast.success('随堂考核题库已保存');
+    } catch (e) {
+      toast.error(errMsg(e, '保存题库失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyDraft = () => {
+    if (!draft) return;
+    const options = draft.optionsText.split(/\r?\n/).map((o) => o.trim()).filter(Boolean);
+    if (!draft.question.trim()) return toast.error('请填写题目内容');
+    if (options.length < 2 || options.length > 6) return toast.error('每题请填写 2～6 个选项（每行一个选项）');
+    if (draft.answer_index < 0 || draft.answer_index >= options.length) return toast.error('请选择正确的标准答案序号');
+    const item: QuizQuestion = {
+      code: draft.code,
+      device_category: draft.device_category,
+      question: draft.question.trim(),
+      options,
+      answer_index: draft.answer_index,
+      explanation: draft.explanation.trim() || null,
+    };
+    const next = editingIdx === -1 ? [...questions, item] : questions.map((q, i) => (i === editingIdx ? item : q));
+    void persistAll(next);
+  };
+
+  const removeAt = (idx: number) => {
+    if (questions.length <= 1) return toast.error('至少保留 1 道考题');
+    if (!window.confirm('确认删除这道随堂考题？')) return;
+    void persistAll(questions.filter((_, i) => i !== idx));
+  };
+
+  const visible = questions.map((q, idx) => ({ q, idx })).filter(({ q }) => !filterCat || q.device_category === filterCat);
+  const draftOptions = draft ? draft.optionsText.split(/\r?\n/).map((o) => o.trim()).filter(Boolean) : [];
+
+  return (
     <div className="ew-card space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="ew-section-title">操作考核评分项</h3>
-        {canManage && (
-          <div className="flex gap-2">
-            <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => setItems((prev) => [...prev, { code: '', name: '', full_score: 10, is_key: false }])}><Plus size={14} />新增评分项</button>
-            <button type="button" className="ew-btn-primary ew-btn-sm" disabled={busy} onClick={() => void save()}><Save size={14} />保存</button>
-          </div>
-        )}
+        <h3 className="ew-section-title">扫码随堂 SOP 考核题库（参训人手机签到后可选作答，自动判分留存答卷）</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <select className="ew-input w-44" value={filterCat} onChange={(e) => setFilterCat(e.target.value)}>
+            <option value="">全部类别（{questions.length} 题）</option>
+            <option value="ALL">通用安全与应急</option>
+            {CATEGORY_KEYS.map((k) => <option key={k} value={k}>{DEVICE_CATEGORY_LABELS[k]}</option>)}
+          </select>
+          {canManage && <button type="button" className="ew-btn-outline ew-btn-sm" onClick={() => openEdit(null)}><Plus size={14} />新增考题</button>}
+        </div>
       </div>
-      <div className="ew-hint">合格 = 总分 ≥ 80 且关键项全部通过（单项得分 ≥ 该项满分的 60%）。各项满分合计须为 100。</div>
-      <table className="ew-table w-full text-sm">
-        <thead>
-          <tr><th className="text-left">编码</th><th className="text-left">项目</th><th className="text-right">满分</th><th className="text-left">关键项</th><th /></tr>
-        </thead>
-        <tbody>
-          {items.map((it, i) => (
-            <tr key={i}>
-              <td><input className="ew-input w-36 font-mono" disabled={!canManage} value={it.code} onChange={(e) => update(i, { code: e.target.value.toUpperCase() })} /></td>
-              <td><input className="ew-input" disabled={!canManage} value={it.name} onChange={(e) => update(i, { name: e.target.value })} /></td>
-              <td className="text-right"><input type="number" min={1} className="ew-input w-24 text-right" disabled={!canManage} value={it.full_score} onChange={(e) => update(i, { full_score: Number(e.target.value) })} /></td>
-              <td><input type="checkbox" disabled={!canManage} checked={it.is_key} onChange={(e) => update(i, { is_key: e.target.checked })} /></td>
-              <td className="text-right">{canManage && <button type="button" className="ew-btn-icon-sm" title="删除" onClick={() => setItems((prev) => prev.filter((_, idx) => idx !== i))}><Trash2 size={14} /></button>}</td>
+      <div className="ew-hint">新建培训时系统按培训勾选的“设备类别”自动匹配专项题 + 通用题（每次最多抽取 8 题，约 1 分钟答完）；参训人也可由讲师现场实操考核打分，两者不冲突。</div>
+      <div className="overflow-x-auto">
+        <table className="ew-table w-full text-sm">
+          <thead>
+            <tr>
+              <th className="text-left">适用类别</th>
+              <th className="text-left">题目与选项（绿标为正确答案）</th>
+              <th className="text-left">SOP 要点解析</th>
+              <th />
             </tr>
-          ))}
-        </tbody>
-        <tfoot>
-          <tr>
-            <td colSpan={2} className="text-right font-medium">合计</td>
-            <td className="text-right font-mono" style={{ color: total === 100 ? 'var(--ew-text-primary)' : 'var(--ew-error)' }}>{total}</td>
-            <td colSpan={2} />
-          </tr>
-        </tfoot>
-      </table>
+          </thead>
+          <tbody>
+            {visible.length === 0 ? (
+              <EmptyRow colSpan={4} text="该类别暂无随堂考题" />
+            ) : (
+              visible.map(({ q, idx }) => (
+                <tr key={q.code || idx}>
+                  <td className="whitespace-nowrap text-xs">
+                    <Pill tone={q.device_category === 'ALL' ? 'info' : 'neutral'}>
+                      {q.device_category === 'ALL' ? '通用必知' : DEVICE_CATEGORY_LABELS[q.device_category as DeviceCategory] ?? q.device_category}
+                    </Pill>
+                  </td>
+                  <td className="space-y-1">
+                    <div className="font-medium" style={{ color: 'var(--ew-text-primary)' }}>{q.question}</div>
+                    <div className="space-y-0.5 text-xs" style={{ color: 'var(--ew-text-secondary)' }}>
+                      {q.options.map((opt, oi) => (
+                        <div key={oi} style={oi === q.answer_index ? { color: 'var(--ew-success, #16a34a)', fontWeight: 600 } : undefined}>
+                          {String.fromCharCode(65 + oi)}. {opt}{oi === q.answer_index ? ' ✓' : ''}
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+                  <td className="max-w-xs text-xs" style={{ color: 'var(--ew-text-muted)' }}>{q.explanation || '—'}</td>
+                  <td className="whitespace-nowrap text-right">
+                    {canManage && (
+                      <>
+                        <button type="button" className="ew-btn-icon-sm" title="编辑" disabled={busy} onClick={() => openEdit(idx)}><Pencil size={14} /></button>
+                        <button type="button" className="ew-btn-icon-sm ml-1" title="删除" disabled={busy} onClick={() => removeAt(idx)}><Trash2 size={14} /></button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {draft && (
+        <Dialog
+          isOpen
+          wide
+          onClose={() => !busy && setDraft(null)}
+          title={editingIdx === -1 ? '新增随堂 SOP 考题' : '编辑随堂 SOP 考题'}
+          footer={
+            <>
+              <button type="button" className="ew-btn-outline" onClick={() => setDraft(null)} disabled={busy}>取消</button>
+              <button type="button" className="ew-btn-primary" onClick={applyDraft} disabled={busy}>{busy ? '保存中…' : '保存考题'}</button>
+            </>
+          }
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="适用设备类别">
+              <select className="ew-input" value={draft.device_category} onChange={(e) => setDraft({ ...draft, device_category: e.target.value as DeviceCategory | 'ALL' })}>
+                <option value="ALL">通用安全与应急（所有设备培训通用）</option>
+                {CATEGORY_KEYS.map((k) => <option key={k} value={k}>{DEVICE_CATEGORY_LABELS[k]}</option>)}
+              </select>
+            </Field>
+            <Field label="标准答案">
+              <select className="ew-input" value={draft.answer_index} onChange={(e) => setDraft({ ...draft, answer_index: Number(e.target.value) })}>
+                {(draftOptions.length ? draftOptions : ['选项 A', '选项 B']).map((o, i) => (
+                  <option key={i} value={i}>{String.fromCharCode(65 + i)}. {o.slice(0, 28)}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="题干" required className="sm:col-span-2">
+              <input className="ew-input" value={draft.question} onChange={(e) => setDraft({ ...draft, question: e.target.value })} placeholder="如：诊断试剂智能柜发出超温报警时，首要处置是什么？" />
+            </Field>
+            <Field label="选项（每行一个选项，2～6 项）" required className="sm:col-span-2">
+              <textarea className="ew-input ew-textarea" rows={4} value={draft.optionsText} onChange={(e) => setDraft({ ...draft, optionsText: e.target.value })} placeholder={'先按静音继续使用\n确认持续超温后立即将试剂转移至合格备用冷藏设备并扫码报修\n自行调高温度报警上限'} />
+            </Field>
+            <Field label="SOP 要点解析（交卷后展示给参训人巩固记忆）" className="sm:col-span-2">
+              <input className="ew-input" value={draft.explanation} onChange={(e) => setDraft({ ...draft, explanation: e.target.value })} />
+            </Field>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 };

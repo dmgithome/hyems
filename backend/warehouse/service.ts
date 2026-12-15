@@ -6,7 +6,9 @@ import type Database from 'better-sqlite3';
 import {
   ARRIVAL_CHECK_ITEMS,
   BIN_MANAGEMENT_SETTING,
+  ZONE_MANAGEMENT_SETTING,
   binManagementOffWarning,
+  isSystemWarehouseType,
   issueStatusOf,
   pickReservationSerials,
   SCRAP_EDITABLE,
@@ -26,6 +28,8 @@ import {
   validateTransferReceive,
   validateWarehouseDisable,
   validateWarehouseInput,
+  zoneManagementEnabled,
+  zoneManagementOffWarning,
   countsAvailableOf,
   type WarehouseType,
 } from '../../shared/domain/inventory';
@@ -33,6 +37,8 @@ import { localDate } from '../../shared/domain/workCalendar';
 import { actorCan, actorId, canViewAmounts, currentUser } from '../auth';
 import type { ConfirmEngine } from '../confirm/engine';
 import { emitEvent, FlowError, nowIso, userName } from '../flow/common';
+import { allocateCode, registerCode } from '../codeGen';
+import { applyContractWarrantyOnAcceptance } from '../warranty';
 import { Ledger, type LedgerLine, type Place, type WarehouseRow } from './ledger';
 
 export interface WarehouseDeps {
@@ -104,6 +110,33 @@ export class WarehouseService {
     return { enabled: on, stock_in_bins: stockInBins, warning: on ? null : binManagementOffWarning(stockInBins) };
   }
 
+  /** 记在系统功能区（待检 / 不合格 / 维修 / 在途）上的库存件数 */
+  private stockInZones(): number {
+    return Number((this.db.prepare(`
+      SELECT (SELECT COUNT(*) FROM devices d JOIN warehouses w ON w.id = d.warehouse_id WHERE d.status_id = 'STOCK' AND w.counts_available = 0)
+        + (SELECT COALESCE(SUM(sb.quantity), 0) FROM stock_balances sb JOIN warehouses w ON w.id = sb.warehouse_id WHERE w.counts_available = 0) AS c
+    `).get() as any).c);
+  }
+
+  zoneManagementOn(): boolean {
+    return zoneManagementEnabled(this.setting(ZONE_MANAGEMENT_SETTING, '0'));
+  }
+
+  /** 功能区管理开关（默认不启用：仓库与库存视图聚焦常规仓和现场备件仓） */
+  zoneManagementSetting() {
+    const enabled = this.zoneManagementOn();
+    const stockInZones = this.stockInZones();
+    return { enabled, stock_in_zones: stockInZones, warning: enabled ? zoneManagementOffWarning(stockInZones) : null };
+  }
+
+  /** 开关功能区管理：关闭时不删除底层系统仓记录，不影响在途调拨/退货/维修平账 */
+  setZoneManagement(on: boolean) {
+    const stockInZones = this.stockInZones();
+    this.db.prepare(`INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`).run(ZONE_MANAGEMENT_SETTING, on ? '1' : '0', actorId(), nowIso());
+    return { enabled: on, stock_in_zones: stockInZones, warning: on ? null : zoneManagementOffWarning(stockInZones) };
+  }
+
   /** 有某权限的在职用户 */
   usersWithPermission(permission: string): number[] {
     return (this.db.prepare(`
@@ -133,7 +166,7 @@ export class WarehouseService {
       terminal_customer_name: terminal,
       bin_count: Number((this.db.prepare(`SELECT COUNT(*) AS c FROM warehouse_bins WHERE warehouse_id = ? AND status = 'ACTIVE'`).get(w.id) as any).c),
       stock_quantity: stock,
-      system: ['IN_TRANSIT', 'INSPECTION', 'NONCONFORMING', 'REPAIR'].includes(w.type),
+      system: isSystemWarehouseType(w.type),
     };
   }
 
@@ -168,13 +201,17 @@ export class WarehouseService {
   createWarehouse(input: any) {
     const v = validateWarehouseInput(input, { creating: true });
     if (v.length) throw new FlowError(400, v[0].message, v);
-    const code = String(input.code).trim();
-    if (this.db.prepare('SELECT 1 FROM warehouses WHERE code = ?').get(code)) throw new FlowError(409, `仓库编码 ${code} 已存在`);
+    const rawCode = typeof input.code === 'string' ? input.code.trim() : '';
+    if (rawCode && this.db.prepare('SELECT 1 FROM warehouses WHERE code = ?').get(rawCode)) {
+      throw new FlowError(409, `仓库编码 ${rawCode} 已存在`);
+    }
     if (input.type === 'SITE_SPARE') {
       const t = this.db.prepare(`SELECT id FROM companies WHERE id = ?`).get(Number(input.terminal_customer_id));
       if (!t) throw new FlowError(400, '所属终端客户不存在');
     }
     const id = this.tx(() => {
+      const code = rawCode || allocateCode(this.db, 'WAREHOUSE', input.type);
+      if (rawCode) registerCode(this.db, code, 'WAREHOUSE');
       const newId = Number(this.db.prepare(`
         INSERT INTO warehouses (code, name, type, counts_available, terminal_customer_id, address, status) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE')
       `).run(code, String(input.name).trim(), input.type, countsAvailableOf(input.type as WarehouseType) ? 1 : 0, input.type === 'SITE_SPARE' ? Number(input.terminal_customer_id) : null, input.address ?? null).lastInsertRowid);
@@ -214,10 +251,15 @@ export class WarehouseService {
   addBin(warehouseId: number, input: { code?: unknown; remark?: unknown }) {
     const w = this.ledger.requireWarehouse(warehouseId);
     if (w.type === 'IN_TRANSIT') throw new FlowError(400, '在途仓不设库位');
-    const code = String(input.code ?? '').trim();
-    if (!code) throw new FlowError(400, '请填写库位编码');
-    if (this.db.prepare('SELECT 1 FROM warehouse_bins WHERE warehouse_id = ? AND code = ?').get(warehouseId, code)) throw new FlowError(409, `库位 ${code} 已存在`);
-    this.db.prepare('INSERT INTO warehouse_bins (warehouse_id, code, remark) VALUES (?, ?, ?)').run(warehouseId, code, input.remark ?? null);
+    const rawCode = typeof input.code === 'string' ? input.code.trim() : '';
+    if (rawCode && this.db.prepare('SELECT 1 FROM warehouse_bins WHERE warehouse_id = ? AND code = ?').get(warehouseId, rawCode)) {
+      throw new FlowError(409, `库位 ${rawCode} 已存在`);
+    }
+    this.tx(() => {
+      const code = rawCode || allocateCode(this.db, 'WAREHOUSE_BIN');
+      if (rawCode) registerCode(this.db, code, 'WAREHOUSE_BIN');
+      this.db.prepare('INSERT INTO warehouse_bins (warehouse_id, code, remark) VALUES (?, ?, ?)').run(warehouseId, code, input.remark ?? null);
+    });
     return this.getWarehouse(warehouseId);
   }
 
@@ -445,6 +487,9 @@ export class WarehouseService {
           .run(r.result, r.checks ? JSON.stringify(r.checks) : null, r.reason ?? null, r.photo_attachment_ids ? JSON.stringify(r.photo_attachment_ids) : null,
             r.result === 'PASS' ? toPlace.warehouse_id : null, r.result === 'PASS' ? toPlace.bin_id ?? 0 : null, actorId(), nowIso(), posted.id, line.id);
         this.deps.logContract('PURCHASE', line.contract_id, `到货验收${r.result === 'PASS' ? '合格' : '不合格'}：${line.serial_number || `${product.model_name} × ${qty}`}（${posted.doc_no}）`);
+        if (r.result === 'PASS' && line.contract_id) {
+          applyContractWarrantyOnAcceptance(this.db, 'PURCHASE', Number(line.contract_id), localDate(Date.now()));
+        }
       }
     });
     const contractIds = new Set((this.db.prepare('SELECT DISTINCT contract_id FROM inspection_lines WHERE arrival_doc_id = ?').all(arrivalDocId) as any[]).map((r) => r.contract_id));

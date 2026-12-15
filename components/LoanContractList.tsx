@@ -20,6 +20,9 @@ import {
   validateLoanContractDates,
   validateOptionalNonNegativeAmount,
 } from '../shared/domain/business';
+import { localDate } from '../shared/domain/workCalendar';
+import { calculateWarrantyEndDate } from '../shared/domain/siteOps';
+import { CompanyComboSelect } from './CompanyComboSelect';
 
 // 状态徽章组件
 const StatusBadge: React.FC<{ status: LoanContractStatus }> = ({ status }) => {
@@ -135,17 +138,26 @@ export const LoanContractList: React.FC = () => {
     }
     setTerminalCustomersLoading(true);
     api.getTerminalCustomers(createForm.customerId)
-      .then(list => setTerminalCustomers(list))
+      .then((list) => {
+        setTerminalCustomers(list);
+        if (list.length === 1) {
+          setCreateForm((prev) => (prev.customerId === createForm.customerId && !prev.terminalCustomerId ? { ...prev, terminalCustomerId: list[0].id } : prev));
+        }
+      })
       .catch(() => setTerminalCustomers([]))
       .finally(() => setTerminalCustomersLoading(false));
   }, [createModalOpen, createForm.customerId]);
 
+  const applyLoanMonths = (months: number) => {
+    const base = createForm.startDate || localDate(Date.now());
+    const end = calculateWarrantyEndDate(base, months / 12) || base;
+    setCreateForm((prev) => ({ ...prev, startDate: base, endDate: end }));
+  };
+
   // 打开创建弹窗
   const openCreate = () => {
-    const today = new Date().toISOString().split('T')[0];
-    const nextMonth = new Date();
-    nextMonth.setMonth(nextMonth.getMonth() + 1);
-    const defaultEndDate = nextMonth.toISOString().split('T')[0];
+    const today = localDate(Date.now());
+    const defaultEndDate = calculateWarrantyEndDate(today, 1 / 12) || today;
     
     setCreateForm({
       customerId: 0,
@@ -323,7 +335,7 @@ export const LoanContractList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="ew-kicker">loan contracts</div>
+          <div className="ew-kicker">出借管理</div>
           <h1 className="ew-page-title">出借合同管理</h1>
           <p className="ew-page-subtitle">管理设备借用协议，跟踪押金和借出单。</p>
         </div>
@@ -467,19 +479,16 @@ export const LoanContractList: React.FC = () => {
         <form id="createLoanContract" onSubmit={handleCreate} className="space-y-4">
           <div>
             <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">客户 *</label>
-            <select 
-              required 
-              className="ew-input"
-              value={createForm.customerId} 
-              onChange={e => setCreateForm({...createForm, customerId: Number(e.target.value), terminalCustomerId: 0})}
-            >
-              <option value={0}>选择客户...</option>
-              {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            <CompanyComboSelect
+              companies={customers}
+              value={createForm.customerId}
+              placeholder="输入客户名称搜索选择…"
+              onChange={(id) => setCreateForm({ ...createForm, customerId: id, terminalCustomerId: 0 })}
+            />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户 *</label>
+            <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">终端客户 <span className="text-[var(--ew-error)]">*</span></label>
             <select
               required
               className="ew-input"
@@ -494,9 +503,9 @@ export const LoanContractList: React.FC = () => {
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">开始日期 *</label>
+              <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">开始日期 <span className="text-[var(--ew-error)]">*</span></label>
               <input 
                 type="date" 
                 required 
@@ -506,7 +515,21 @@ export const LoanContractList: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">结束日期 *</label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="text-sm font-medium text-[var(--ew-text-secondary)]">结束日期 <span className="text-[var(--ew-error)]">*</span></label>
+                <div className="flex items-center gap-1">
+                  {[
+                    { m: 1, label: '1个月' },
+                    { m: 3, label: '3个月' },
+                    { m: 6, label: '6个月' },
+                    { m: 12, label: '1年' },
+                  ].map((opt) => (
+                    <button key={opt.m} type="button" onClick={() => applyLoanMonths(opt.m)} className="ew-btn-outline ew-btn-sm px-1.5 py-0.5 text-xs">
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <input 
                 type="date" 
                 required 

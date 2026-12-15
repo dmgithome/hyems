@@ -66,7 +66,7 @@ export const AssessmentPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="assessment board"
+        kicker="考核看板"
         title="考核看板"
         subtitle="《SPD 运营质量评价体系》第 29～38 项：只取系统中真实发生的记录，缺口如实显示。默认期间为截至上月的最近 12 个月。"
       />

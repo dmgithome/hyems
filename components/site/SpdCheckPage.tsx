@@ -58,7 +58,7 @@ export const SpdCheckPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="spd check"
+        kicker="SPD 核查"
         title="SPD 核查"
         subtitle="每月 5 日系统为有在用设备的医院生成上月核查待办，由驻场人员填写日清月结与三类预警推送情况并附截图；提交后不可修改。"
       />

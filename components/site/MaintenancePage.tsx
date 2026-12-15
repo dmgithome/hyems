@@ -7,11 +7,11 @@ import { useFocusTarget } from '../../store/navFocus';
 import { Modal } from '../Modal';
 import { UserPicker } from '../UserPicker';
 import { CHECK_KIND_LABELS, evaluateCheckItem, type CheckKind, type CheckResultInput } from '../../shared/domain/siteOps';
-import type { BatchCompleteResult, BatchPlanBrief, Device, InspectionItemResult, InspectionRecord, InspectionRecordRow, MaintenancePlan, SiteConfirmRequest } from '../../types';
+import type { AttachmentItem, BatchCompleteResult, BatchPlanBrief, Device, InspectionItemResult, InspectionRecord, InspectionRecordRow, MaintenancePlan, SiteAttachmentBrief, SiteConfirmRequest } from '../../types';
 import { DeviceSiteLookup } from './DeviceSitePanel';
 import {
   cleanConfirm, ConfirmationList, ConfirmRequestFields, Dialog, EmptyRow, ENTRY_MODE_TEXT, errMsg, Field, FilterChips, fmtDate, fmtTime, InfoGrid, PageHeader, PhotoField, Pill,
-  PLAN_STATUS_LABELS, PromptModal, RECORD_OUTCOME_LABELS, RECORD_STATUS_LABELS, Section, StatusPill, TerminalSelect, todayStr, usePrompt, useSiteVersion, useTerminals,
+  PLAN_STATUS_LABELS, PromptModal, RECORD_OUTCOME_LABELS, RECORD_STATUS_LABELS, Section, SiteAttachmentList, SopCardBox, StatusPill, TerminalSelect, todayStr, UploadButton, usePrompt, useSiteVersion, useTerminals,
   validateConfirmRequest,
 } from './common';
 
@@ -39,7 +39,7 @@ export const MaintenancePage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="inspection & maintenance"
+        kicker="巡查养护"
         title="巡查养护"
         subtitle="计划按设备类别自动生成（每天 0:30），执行人优先为运维档案的驻场人员，没有驻场时为默认运维工程师；本院驻场都可以执行。可勾选一批计划“全部正常完成”（数值项、传感器比对需逐台执行）；有异常的在手机端扫码逐项填写。默认提交即完成，不需要院方确认。"
       />
@@ -250,15 +250,17 @@ const PlansPanel: React.FC<{ onOpenRecord: (id: number) => void; preset?: PanelP
   );
 };
 
-/** 一键批量完成：检查项全部按正常生成记录并提交 */
+/** 一键批量完成：检查项全部按正常生成记录并提交（可选附带共用现场照片或汇总附件） */
 const BatchCompleteDialog: React.FC<{ plans: MaintenancePlan[]; onClose: () => void; onDone: (r: BatchCompleteResult) => void }> = ({ plans, onClose, onDone }) => {
   const [note, setNote] = useState('');
+  const [photoIds, setPhotoIds] = useState<number[]>([]);
+  const [photoMeta, setPhotoMeta] = useState<SiteAttachmentBrief[]>([]);
   const [busy, setBusy] = useState(false);
   const hospitals = new Set(plans.map((p) => p.terminal_customer_name ?? '未关联医院')).size;
   const submit = async () => {
     setBusy(true);
     try {
-      const r = await api.batchCompleteInspections(plans.map((p) => p.id), note.trim() || undefined);
+      const r = await api.batchCompleteInspections(plans.map((p) => p.id), note.trim() || undefined, photoIds.length ? photoIds : undefined);
       if (r.completed.length) toast.success(`已完成 ${r.completed.length} 项${r.skipped.length ? `，跳过 ${r.skipped.length} 项` : ''}`);
       else toast.error('没有可以一键完成的计划');
       onDone(r);
@@ -277,6 +279,32 @@ const BatchCompleteDialog: React.FC<{ plans: MaintenancePlan[]; onClose: () => v
           有异常的设备请不要勾选，在手机端扫码逐项填写。有数值项、传感器比对（参考仪器与证书）、已有执行中记录的计划会自动跳过，提交后列出原因。
         </div>
         <Field label="说明（可选）" hint="写入每条记录，如：例行巡查，现场逐台检查无异常"><input className="ew-input" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} /></Field>
+        {plans.length > 0 && (
+          <Field label="现场照片 / 汇总留痕附件（可选）" hint="如科室设备巡查现场照、纸质巡查签字表或后台截图，自动关联到本批每条记录">
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <SiteAttachmentList
+                entityType="MAINTENANCE_PLAN"
+                entityId={plans[0].id}
+                value={photoIds}
+                meta={photoMeta}
+                onChange={(ids) => setPhotoIds(ids)}
+                disabled
+              />
+              <UploadButton
+                entityType="MAINTENANCE_PLAN"
+                entityId={plans[0].id}
+                kind="SITE_PHOTO"
+                label="上传照片 / 附件"
+                multiple
+                onUploaded={(items: AttachmentItem[]) => {
+                  setPhotoIds((prev) => Array.from(new Set([...prev, ...items.map((x) => x.id)])));
+                  setPhotoMeta((prev) => [...prev, ...items.map((x) => ({ id: x.id, file_name: x.file_name, mime: x.mime, size: x.size, kind: x.kind, kind_label: x.kind_label ?? x.kind, uploaded_at: x.uploaded_at }))]);
+                }}
+              />
+              {photoIds.length > 0 && <button type="button" className="text-xs underline" style={{ color: 'var(--ew-tertiary)' }} onClick={() => setPhotoIds([])}>清空</button>}
+            </div>
+          </Field>
+        )}
       </div>
     </Dialog>
   );
@@ -634,7 +662,7 @@ const RecordsPanel: React.FC<{ onOpenRecord: (id: number) => void; preset?: Pane
               <th className="text-left">设备</th>
               <th className="text-left">执行人</th>
               <th className="text-left">提交时间</th>
-              <th className="text-left">结果</th>
+              <th className="text-left">结果 / 留痕</th>
               <th className="text-left">状态</th>
             </tr>
           </thead>
@@ -654,12 +682,20 @@ const RecordsPanel: React.FC<{ onOpenRecord: (id: number) => void; preset?: Pane
                     {r.entry_mode === 'BATCH' && <span className="ml-1"><Pill tone="neutral" title="一键批量完成：检查项全部正常">{ENTRY_MODE_TEXT.BATCH}</Pill></span>}
                     {r.corrects_record_id ? <div style={{ color: 'var(--ew-text-muted)' }}>更正 #{r.corrects_record_id}</div> : null}
                   </td>
-                  <td>{r.kind_label}</td>
+                  <td>
+                    {r.kind_label}
+                    {r.sop_code && <div className="font-mono text-xs" style={{ color: 'var(--ew-text-muted)' }}>{r.sop_code}</div>}
+                  </td>
                   <td>{r.terminal_customer_name ?? '—'}</td>
                   <td className="font-mono text-xs">{r.device_sn}<div style={{ color: 'var(--ew-text-muted)' }}>{r.model_name ?? ''}</div></td>
                   <td>{r.engineer_name ?? '—'}</td>
                   <td className="text-xs">{fmtTime(r.submitted_at ?? r.started_at)}</td>
-                  <td>{r.outcome ? <StatusPill status={r.outcome} labels={RECORD_OUTCOME_LABELS} /> : '—'}</td>
+                  <td>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {r.outcome ? <StatusPill status={r.outcome} labels={RECORD_OUTCOME_LABELS} /> : '—'}
+                      {(r.trace_count ?? 0) > 0 && <Pill tone="info">留痕 {r.trace_count}</Pill>}
+                    </div>
+                  </td>
                   <td>{r.status === 'CONFIRMED' && r.confirm_mode === 'NONE' ? <StatusPill status="CONFIRMED" text="已完成" /> : <StatusPill status={r.status} labels={RECORD_STATUS_LABELS} />}</td>
                 </tr>
               ))
@@ -739,22 +775,42 @@ const RecordDetailModal: React.FC<{ id: number; onClose: () => void; onOpen: (id
               ...(r.void_reason ? [['作废原因', r.void_reason] as [string, React.ReactNode]] : []),
             ]}
           />
-          {r.photo_ids.length > 0 && <PhotoField entityType="SITE_RECORD" entityId={r.id} value={r.photo_ids} onChange={() => undefined} disabled />}
+          {r.sop && <SopCardBox sop={r.sop} />}
+
+          <Section
+            title={`现场照片与留痕附件（${r.photo_ids.length} 份）`}
+            actions={canInspect && r.status !== 'VOID' ? (
+              <UploadButton
+                entityType="SITE_RECORD"
+                entityId={r.id}
+                kind="SITE_PHOTO"
+                label="补充照片 / 附件"
+                multiple
+                onUploaded={(list) => void api.addInspectionRecordAttachments(r.id, list.map((x) => x.id)).then((next) => { setR(next); toast.success('已补充留痕附件'); }).catch((e) => toast.error(errMsg(e)))}
+              />
+            ) : undefined}
+          >
+            {r.photo_ids.length > 0 ? (
+              <SiteAttachmentList entityType="SITE_RECORD" entityId={r.id} value={r.photo_ids} meta={r.attachments} disabled />
+            ) : (
+              <span className="text-xs" style={{ color: 'var(--ew-text-muted)' }}>暂无整单照片或附件（支持上传现场照片、截图、PDF、签字巡查单）</span>
+            )}
+          </Section>
 
           {r.items.length > 0 && (
             <Section title={`检查项（${r.items.length} 项，异常 ${r.items.filter((i) => i.result === 'NG').length} 项）`}>
               <table className="ew-table w-full text-xs">
                 <thead>
-                  <tr><th className="text-left">项目</th><th className="text-left">标准</th><th className="text-left">结果</th><th className="text-left">说明 / 处置</th><th className="text-left">照片</th><th className="text-left">去向</th></tr>
+                  <tr><th className="text-left">项目</th><th className="text-left">SOP 操作与合格标准</th><th className="text-left">结果</th><th className="text-left">留痕备注 / 异常说明与处置</th><th className="text-left">照片 / 附件</th><th className="text-left">去向</th></tr>
                 </thead>
                 <tbody>
                   {r.items.map((it) => (
                     <tr key={it.id} style={it.result === 'NG' ? { background: 'color-mix(in srgb, var(--ew-error) 6%, transparent)' } : undefined}>
                       <td>{it.item_group ? <span style={{ color: 'var(--ew-text-muted)' }}>{it.item_group} · </span> : null}{it.name}{it.is_key ? <span className="ml-1 ew-pill ew-pill-warning">关键</span> : null}</td>
                       <td className="max-w-xs">{it.standard ?? ''}</td>
-                      <td><StatusPill status={it.result === 'NA' ? 'NEUTRAL' : it.result === 'OK' ? 'OK' : 'NG'} text={RESULT_TEXT[it.result]} /> {itemValue(it)}</td>
-                      <td>{[it.description, it.action].filter(Boolean).join('；')}</td>
-                      <td>{it.photo_ids.length ? <PhotoField entityType="SITE_RECORD" entityId={r.id} value={it.photo_ids} onChange={() => undefined} disabled /> : ''}</td>
+                      <td className="whitespace-nowrap"><StatusPill status={it.result === 'NA' ? 'NEUTRAL' : it.result === 'OK' ? 'OK' : 'NG'} text={RESULT_TEXT[it.result]} /> {it.result_type === 'NUMBER' ? itemValue(it) : ''}</td>
+                      <td>{[it.text_value, it.description, it.action].filter(Boolean).join('；')}</td>
+                      <td>{it.photo_ids.length ? <SiteAttachmentList entityType="SITE_RECORD" entityId={r.id} value={it.photo_ids} meta={r.attachments} disabled /> : ''}</td>
                       <td>{it.transfer_to !== 'NONE' ? `${TRANSFER_TEXT[it.transfer_to]}${it.transfer_ref_id ? ` #${it.transfer_ref_id}` : ''}` : ''}</td>
                     </tr>
                   ))}

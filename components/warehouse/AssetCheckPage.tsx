@@ -83,7 +83,7 @@ export const AssetCheckPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="asset check"
+        kicker="年度核对"
         title="在用设备核对"
         subtitle="放在医院的设备每年核对一次：巡查、养护、维修中扫到的设备自动记为当年已见；每年 12 月 1 日把全年未扫到的设备按终端客户分给运维工程师核对。"
         actions={

@@ -155,7 +155,7 @@ export const FinancialRecordsPanel: React.FC<FinancialRecordsPanelProps> = ({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <div className="ew-card">
           <div className="mb-4">
-            <div className="ew-kicker">financial progress</div>
+            <div className="ew-kicker">收付款进度</div>
             <h4 className="mt-1 text-sm font-semibold" style={{ color: 'var(--ew-text-primary)' }}>
               {isPurchase ? '付款进度' : '收款进度'}
             </h4>
@@ -164,7 +164,7 @@ export const FinancialRecordsPanel: React.FC<FinancialRecordsPanelProps> = ({
         </div>
         <div className="ew-card">
           <div className="mb-4">
-            <div className="ew-kicker">invoice progress</div>
+            <div className="ew-kicker">发票进度</div>
             <h4 className="mt-1 text-sm font-semibold" style={{ color: 'var(--ew-text-primary)' }}>
               {isPurchase ? '到票进度' : '开票进度'}
             </h4>

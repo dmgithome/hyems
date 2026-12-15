@@ -4,6 +4,7 @@ import { Lock, Plus, Shield, Trash2 } from 'lucide-react';
 import { api } from '../services/api';
 import { useStore } from '../store/useStore';
 import { Modal } from './Modal';
+import { AUTO_CODE_PLACEHOLDER } from '../shared/domain/codeRules';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DATA_SCOPE_LABELS } from '../types';
 import type { Role } from '../types';
@@ -15,7 +16,7 @@ export const RoleAdmin: React.FC = () => {
   const [permissions, setPermissions] = useState<PermissionDef[]>([]);
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ name: string; description: string; permissions: Set<string> } | null>(null);
-  const [createForm, setCreateForm] = useState<{ code: string; name: string; description: string; copy_from: string } | null>(null);
+  const [createForm, setCreateForm] = useState<{ name: string; description: string; copy_from: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Role | null>(null);
 
   useEffect(() => {
@@ -71,7 +72,6 @@ export const RoleAdmin: React.FC = () => {
     try {
       const source = roles.find((r) => r.code === createForm.copy_from);
       const role = await api.createRole({
-        code: createForm.code.trim().toUpperCase(),
         name: createForm.name,
         description: createForm.description,
         permissions: source?.permissions ?? [],
@@ -91,7 +91,7 @@ export const RoleAdmin: React.FC = () => {
           <div className="flex items-center gap-2 font-semibold" style={{ color: 'var(--ew-text-secondary)' }}>
             <Shield size={16} /> 角色
           </div>
-          <button onClick={() => setCreateForm({ code: '', name: '', description: '', copy_from: roles.find((r) => r.code !== 'ADMIN')?.code ?? '' })} className="ew-btn-primary ew-btn-icon" title="新建角色"><Plus size={18} /></button>
+          <button onClick={() => setCreateForm({ name: '', description: '', copy_from: roles.find((r) => r.code !== 'ADMIN')?.code ?? '' })} className="ew-btn-primary ew-btn-icon" title="新建角色"><Plus size={18} /></button>
         </div>
         <div className="custom-scrollbar flex-1 overflow-y-auto">
           {roles.map((r) => (
@@ -180,8 +180,8 @@ export const RoleAdmin: React.FC = () => {
           <form id="roleForm" onSubmit={create} className="space-y-4">
             <label className="block">
               <span className="ew-label">角色编码</span>
-              <input className="ew-input font-mono" required placeholder="如 PROJECT_MANAGER" value={createForm.code} onChange={(e) => setCreateForm({ ...createForm, code: e.target.value.toUpperCase() })} />
-              <span className="ew-hint">大写字母、数字、下划线，创建后不可修改</span>
+              <input className="ew-input ew-input-readonly font-mono" readOnly disabled value="" placeholder={`${AUTO_CODE_PLACEHOLDER}（如 ROLE_0001）`} />
+              <span className="ew-hint">系统按资料类型自动生成全局唯一编码，创建后不可修改</span>
             </label>
             <label className="block">
               <span className="ew-label">角色名称</span>

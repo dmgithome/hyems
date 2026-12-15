@@ -202,7 +202,7 @@ export const Dashboard: React.FC<{ onNavigate?: (tab: string, params?: any) => v
     <div className="space-y-6">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="ew-kicker">dashboard overview</div>
+          <div className="ew-kicker">运营总览</div>
           <h1 className="ew-page-title">仪表盘</h1>
           <p className="ew-page-subtitle">设备资产、库存、合同执行、售后状态一体化概览。</p>
         </div>

@@ -3,6 +3,7 @@
 // --------------------------------------------
 import type Database from 'better-sqlite3';
 import type { FlowStepConfig } from '../../shared/domain/contractFlow';
+import { CHINA_HOLIDAY_YEARS, chinaHolidaysForYear } from '../../shared/domain/chinaHolidays';
 import { DEFAULT_WORK_CALENDAR } from '../../shared/domain/workCalendar';
 
 const addColumn = (db: Database.Database, table: string, column: string, type: string) => {
@@ -142,6 +143,9 @@ export function initFlowSchema(db: Database.Database) {
     CREATE TABLE IF NOT EXISTS work_calendar_days (
       date TEXT PRIMARY KEY, is_workday INTEGER NOT NULL, remark TEXT
     );
+    CREATE TABLE IF NOT EXISTS work_calendar_seeded_years (
+      year INTEGER PRIMARY KEY, seeded_at TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS domain_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -181,7 +185,26 @@ export function initFlowSchema(db: Database.Database) {
     JSON.stringify(DEFAULT_WORK_CALENDAR.segments),
     JSON.stringify(DEFAULT_WORK_CALENDAR.workdays)
   );
+  seedStatutoryHolidays(db);
   seedSampleFlows(db);
+}
+
+/** 幂等预置中国法定节假日与调休上班日：每个年份仅自动写入一次，不覆盖管理员手工修改或删除的记录 */
+function seedStatutoryHolidays(db: Database.Database) {
+  const checkYear = db.prepare('SELECT 1 FROM work_calendar_seeded_years WHERE year = ?');
+  const markYear = db.prepare('INSERT INTO work_calendar_seeded_years (year, seeded_at) VALUES (?, ?)');
+  const insDay = db.prepare('INSERT OR IGNORE INTO work_calendar_days (date, is_workday, remark) VALUES (?, ?, ?)');
+  const now = new Date().toISOString();
+
+  db.transaction(() => {
+    for (const year of CHINA_HOLIDAY_YEARS) {
+      if (checkYear.get(year)) continue;
+      for (const item of chinaHolidaysForYear(year)) {
+        insDay.run(item.date, item.is_workday ? 1 : 0, item.remark);
+      }
+      markYear.run(year, now);
+    }
+  })();
 }
 
 type SeedStep = Partial<FlowStepConfig> & Pick<FlowStepConfig, 'name' | 'kind' | 'handler_type'>;

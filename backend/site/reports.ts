@@ -286,7 +286,11 @@ export class ReportService extends SiteCore {
       const target = r.kind === 'MONTHLY' && r.month === latestMonth ? [folder(33), folder(36)] : [folder(36)];
       for (const f of target) entries.push({ name: `${f}/${r.month}/${r.record_no}.html`, data: html });
       for (const c of this.db.prepare(`SELECT signature_attachment_id FROM site_confirmations WHERE biz_type = 'INSPECTION' AND biz_id = ? AND signature_attachment_id IS NOT NULL`).all(r.id) as any[]) push(this.attachmentEntry(c.signature_attachment_id, `${folder(36)}/${r.month}/${r.record_no}_签字`));
-      for (const x of this.ngResults(r)) for (const pid of parseJson<number[]>(x.photo_ids, [])) push(this.attachmentEntry(pid, `${folder(36)}/${r.month}/${r.record_no}_照片`));
+      const recPhotos = new Set<number>([
+        ...parseJson<number[]>(r.photo_ids, []),
+        ...r.results.flatMap((x: any) => parseJson<number[]>(x.photo_ids, [])),
+      ]);
+      for (const pid of recPhotos) push(this.attachmentEntry(pid, `${folder(36)}/${r.month}/${r.record_no}_照片与附件`));
     }
     entries.push({ name: `${folder(36)}/HW-TZ-01 巡查记录.csv`, data: sheet(ledger01, '巡查记录') });
     entries.push({ name: `${folder(36)}/HW-TZ-01 维护记录.csv`, data: sheet(ledger01, '维护记录') });
@@ -307,7 +311,25 @@ export class ReportService extends SiteCore {
     for (const s of ledger03) entries.push({ name: `${folder(38)}/HW-TZ-03 ${s.name}.csv`, data: s.csv });
     for (const t of (this.db.prepare('SELECT * FROM trainings WHERE terminal_customer_id = ?').all(tid) as any[]).filter((t) => this.localMonth(t.start_at) >= p.from && this.localMonth(t.start_at) <= p.to)) {
       entries.push({ name: `${folder(38)}/${t.training_no}.html`, data: this.training.printSignin(t.id) });
-      for (const pid of parseJson<number[]>(t.photo_ids, [])) push(this.attachmentEntry(pid, `${folder(38)}/${t.training_no}_照片`));
+      for (const pid of parseJson<number[]>(t.photo_ids, [])) push(this.attachmentEntry(pid, `${folder(38)}/${t.training_no}_现场照片`));
+      for (const aid of parseJson<number[]>(t.attachment_ids, [])) push(this.attachmentEntry(aid, `${folder(38)}/${t.training_no}_课件与考核附件`));
+      const attRows = this.db.prepare('SELECT name, exam_photo_ids, quiz_answers_json FROM training_attendees WHERE training_id = ? AND void_reason IS NULL').all(t.id) as any[];
+      for (const a of attRows) {
+        for (const eid of parseJson<number[]>(a.exam_photo_ids, [])) push(this.attachmentEntry(eid, `${folder(38)}/${t.training_no}_实操考核留痕`));
+      }
+      const quizRows = attRows.filter((a) => a.quiz_answers_json);
+      if (quizRows.length > 0) {
+        const qCsv = toCsv(
+          ['姓名', '总分', '答对题数', '总题数', '结论', '答题明细'],
+          quizRows.map((a) => {
+            const q = parseJson<any>(a.quiz_answers_json, {});
+            const detail = (q.details ?? []).map((d: any, idx: number) => `Q${idx + 1}:${d.correct ? '✓' : '✗'}(${d.chosen_text ?? ''})`).join(' | ');
+            return [a.name, q.total_score ?? '', q.correct_count ?? '', q.question_count ?? '', q.passed ? '合格' : '不合格', detail];
+          }),
+          `${t.training_no} 随堂扫码答题留痕汇总`,
+        );
+        entries.push({ name: `${folder(38)}/${t.training_no}_随堂考核答卷留痕.csv`, data: qCsv });
+      }
     }
     entries.push({ name: `${root}/缺口说明.txt`, data: cells.filter((c) => c.status !== 'OK').map((c) => `${c.item} ${ASSESSMENT_ITEMS.find((i) => i.no === c.item)?.name}【${CELL_STATUS_LABELS[c.status]}】\r\n${c.missing.map((m) => `  - ${m}`).join('\r\n')}`).join('\r\n\r\n') || '全部证据齐全\r\n' });
     return { file_name: `${root}.zip`, buffer: buildZip(entries) };
@@ -362,7 +384,9 @@ export class ReportService extends SiteCore {
         if (c?.mode === 'NONE') return c.closed_note || '按设置无需院方确认';
         return c ? `${c.signer_name ?? '院方'} ${c.mode === 'SMS' ? '短信确认' : '签字'} ${fmtTime(c.confirmed_at)}` : RECORD_STATUS[r.status] ?? r.status;
       };
-      const evidence = (r: any) => `${r.record_no}.html${this.ngResults(r).some((x) => parseJson<number[]>(x.photo_ids, []).length) ? ` / ${r.record_no}_照片` : ''}`;
+      const hasAnyPhoto = (r: any) =>
+        parseJson<number[]>(r.photo_ids, []).length > 0 || r.results.some((x: any) => parseJson<number[]>(x.photo_ids, []).length > 0);
+      const evidence = (r: any) => `${r.record_no}.html${hasAnyPhoto(r) ? ` / ${r.record_no}_照片与附件` : ''}`;
       const patrolRows = records.filter((r) => r.kind === 'MONTHLY').map((r) => {
         const { category, place } = this.deviceRow(r.device_id);
         const byCol = new Map<string, string[]>();
@@ -439,8 +463,9 @@ export class ReportService extends SiteCore {
       for (const t of trainings) {
         const cats = parseJson<string[]>(t.device_categories, []).map((c) => DEVICE_CATEGORY_LABELS[c as DeviceCategory] ?? c).join('、');
         const attendees = this.db.prepare('SELECT * FROM training_attendees WHERE training_id = ? AND void_reason IS NULL ORDER BY id').all(t.id) as any[];
+        const hasTrainFiles = parseJson<number[]>(t.photo_ids, []).length > 0 || parseJson<number[]>(t.attachment_ids, []).length > 0;
         recRows.push([t.training_no, this.localDay(t.start_at), this.terminalName(t.terminal_customer_id), [t.dept_name, t.place].filter(Boolean).join(' / '), cats, t.topic, t.topic, this.userName(t.trainer_id), t.minutes, attendees.length,
-          attendees.some((a) => a.is_new) ? '是' : '否', t.material_version ?? '', parseJson<number[]>(t.photo_ids, []).length ? `${t.training_no}_照片` : '', '']);
+          attendees.some((a) => a.is_new) ? '是' : '否', t.material_version ?? '', hasTrainFiles ? `${t.training_no}_照片与附件` : '', '']);
         for (const a of attendees) {
           signRows.push([t.training_no, this.localDay(t.start_at), this.terminalName(t.terminal_customer_id), a.dept_name, a.name, a.post ?? '', mask(a.phone), a.source === 'TRAINER_ADDED' ? '讲师补录' : `扫码 ${fmtTime(a.signed_at).slice(11)}`, a.is_new ? '新进使用者' : '']);
           if (!a.exam_round) continue;

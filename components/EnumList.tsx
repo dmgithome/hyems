@@ -5,6 +5,7 @@ import { EnumType, EnumItem } from '../types';
 import { getColorMap } from './colorUtils';
 import { Database, Plus, ChevronRight, Edit2, Trash2, Lock } from 'lucide-react';
 import { Modal } from './Modal';
+import { AUTO_CODE_PLACEHOLDER } from '../shared/domain/codeRules';
 import { ConfirmDialog } from './ConfirmDialog';
 import { toast } from 'sonner';
 
@@ -51,7 +52,7 @@ export const EnumList: React.FC = () => {
   // --- TYPE Handlers ---
   const openCreateType = () => {
       setEditingType(null);
-      setTypeForm({ code: generateCode('DICT'), name: '' });
+      setTypeForm({ code: '', name: '' });
       setIsTypeModalOpen(true);
   };
 
@@ -68,7 +69,7 @@ export const EnumList: React.FC = () => {
           if (editingType) {
               await api.updateEnumType(editingType.code, typeForm);
           } else {
-              await api.createEnumType(typeForm);
+              await api.createEnumType({ name: typeForm.name });
           }
           setIsTypeModalOpen(false);
           loadData();
@@ -91,7 +92,7 @@ export const EnumList: React.FC = () => {
 
   const openCreateItem = () => {
       setEditingItem(null);
-      setItemForm({ id: generateCode('VAL'), label: '', color: 'neutral' });
+      setItemForm({ id: '', label: '', color: 'neutral' });
       setIsItemModalOpen(true);
   };
 
@@ -114,7 +115,6 @@ export const EnumList: React.FC = () => {
               });
           } else {
               await api.addEnumItem(selectedEnum.code, {
-                  id: itemForm.id.toUpperCase(),
                   label: itemForm.label,
                   color: itemForm.color
               });
@@ -269,10 +269,11 @@ export const EnumList: React.FC = () => {
                     <label className="ew-label">字典代码 (Code)</label>
                     <div className="relative">
                         <input
-                            required
                             type="text"
-                            value={typeForm.code}
+                            value={editingType ? typeForm.code : ''}
                             readOnly
+                            disabled
+                            placeholder={`${AUTO_CODE_PLACEHOLDER}（如 DICT_0001）`}
                             className="w-full ew-input font-mono bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
                         />
                         <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>
@@ -304,10 +305,11 @@ export const EnumList: React.FC = () => {
                     <label className="ew-label">枚举代码 (Value)</label>
                     <div className="relative">
                         <input 
-                            required
                             type="text" 
-                            value={itemForm.id}
+                            value={editingItem ? itemForm.id : ''}
                             readOnly
+                            disabled
+                            placeholder={`${AUTO_CODE_PLACEHOLDER}（如 ENUM_0001）`}
                             className="w-full ew-input font-mono bg-[var(--ew-surface-container)] text-[var(--ew-text-muted)] cursor-not-allowed"
                         />
                         <Lock size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ew-text-muted)]"/>

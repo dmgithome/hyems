@@ -6,23 +6,29 @@ import {
   evaluateCheckItem,
   examResult,
   generateDateInPeriod,
+  gradeQuiz,
   nextOperationStatus,
   periodKey,
   planKey,
   PLANNABLE_STATUSES,
   resolveDueDate,
   ruleGeneratesOn,
+  scoresFromQuizRatio,
+  selectQuizQuestions,
   signinOpen,
   tokenUsable,
+  trainingTraceSummary,
   validateCheckResults,
   validateConclusion,
+  validateQuizQuestions,
+  validateSopGuide,
   validateSpdCheck,
   validateTrial,
   type OperationStatus,
 } from '../shared/domain/siteOps';
 import { DEFAULT_SLA, escalationStage, LEVEL1_KEYWORDS, predictLevel, repairSlaState } from '../shared/domain/repairSla';
 import { assessCustomer, CELL_RANK, monthlyMetrics, type AssessmentFacts, type MonthlyInput } from '../shared/domain/assessment';
-import { CHECK_ITEM_SEEDS, EXAM_ITEM_SEEDS, LEVEL_RULE_SEEDS } from '../shared/domain/siteSeeds';
+import { CHECK_ITEM_SEEDS, EXAM_ITEM_SEEDS, LEVEL_RULE_SEEDS, QUIZ_QUESTION_SEEDS, SOP_GUIDE_SEEDS } from '../shared/domain/siteSeeds';
 
 const cal = DEFAULT_WORK_CALENDAR;
 const dateArb = fc.date({ min: new Date('2026-01-01T00:00:00Z'), max: new Date('2027-12-31T00:00:00Z'), noInvalidDate: true }).map((d) => d.toISOString().slice(0, 10));
@@ -285,6 +291,9 @@ describe('Property 8 及其他规则', () => {
     expect(validateConclusion('CONDITIONAL', [{ content: '补贴标识', owner_id: 1, due_date: '2026-11-10' }])).toEqual([]);
     expect(deviceWarrantyEnd('2026-11-15', { warranty_start_date: '2026-10-01', warranty_end_date: '2029-10-01' })).toBe('2029-11-15');
     expect(deviceWarrantyEnd('2026-11-15', { warranty_end_date: '2027-12-31' })).toBe('2027-12-31');
+    // 优先按合同维保年限（年）自验收合格日起算
+    expect(deviceWarrantyEnd('2026-12-14', { warranty_years: 2 })).toBe('2028-12-14');
+    expect(deviceWarrantyEnd('2026-08-31', { warranty_years: 0.5 })).toBe('2027-02-28');
   });
 
   it('签到时间窗与 SPD 核查', () => {
@@ -297,12 +306,53 @@ describe('Property 8 及其他规则', () => {
     expect(validateSpdCheck({ daily_diff_total: 3, daily_diff_same_day: 3, monthly_reconciled: true }, true)[0].message).toContain('三方确认附件');
   });
 
-  it('种子检查项：每个类别都有月度巡查、季度养护、年度检查；试剂柜有传感器比对；操作卡项可识别', () => {
+  it('精简检查项与 SOP 种子：每类 5～6 项核心必查、内嵌标准与处置指引、按设备真实形态区分、操作卡项可识别', () => {
     for (const cat of ['GZ', 'GW', 'DW', 'HJ', 'SJ', 'JQ', 'OTHER'] as const) {
-      for (const kind of ['MONTHLY', 'QUARTERLY', 'ANNUAL', 'SPECIAL'] as const) expect(CHECK_ITEM_SEEDS[kind]?.[cat]?.length).toBeGreaterThan(0);
+      for (const kind of ['MONTHLY', 'QUARTERLY', 'ANNUAL', 'SPECIAL'] as const) {
+        const list = CHECK_ITEM_SEEDS[kind]?.[cat] ?? [];
+        expect(list.length).toBeGreaterThanOrEqual(5);
+        expect(list.length).toBeLessThanOrEqual(7);
+        for (const it of list) {
+          expect(it.standard.trim().length).toBeGreaterThan(5);
+          expect(it.abnormal_guide.trim().length).toBeGreaterThan(5);
+          expect(it.name).not.toContain('____');
+        }
+        const sop = SOP_GUIDE_SEEDS.find((g) => g.device_category === cat && g.kind === kind);
+        expect(sop).toBeTruthy();
+        expect(validateSopGuide(sop!).violations).toEqual([]);
+      }
       expect(CHECK_ITEM_SEEDS.MONTHLY![cat]!.some((i) => i.code === 'OP_CARD')).toBe(true);
     }
+    // 开放式智能货架与转运机器人不应混入柜门、门封等错配检查项
+    for (const kind of ['MONTHLY', 'QUARTERLY', 'ANNUAL', 'SPECIAL'] as const) {
+      for (const it of CHECK_ITEM_SEEDS[kind]!.HJ!) expect(it.name).not.toMatch(/柜门|门封/);
+      for (const it of CHECK_ITEM_SEEDS[kind]!.JQ!) expect(it.name).not.toMatch(/柜门|门封|脚轮/);
+    }
     expect(CHECK_ITEM_SEEDS.SENSOR!.SJ!.filter((i) => i.result_type === 'NUMBER')).toHaveLength(2);
-    expect(CHECK_ITEM_SEEDS.MONTHLY!.GZ).toHaveLength(19);
+    expect(CHECK_ITEM_SEEDS.MONTHLY!.GZ).toHaveLength(6);
+  });
+
+  it('培训随堂考题与评分折算不变量：判分结论与 examResult 一致，总分精确相等', () => {
+    expect(validateQuizQuestions(QUIZ_QUESTION_SEEDS)).toEqual([]);
+    const qs = selectQuizQuestions(QUIZ_QUESTION_SEEDS, ['GZ', 'SJ']);
+    expect(qs.length).toBeGreaterThanOrEqual(4);
+    expect(qs.length).toBeLessThanOrEqual(8);
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: 0, max: 2 }), { minLength: qs.length, maxLength: qs.length }),
+        (choices) => {
+          const answers = Object.fromEntries(qs.map((q, idx) => [q.code, Math.min(choices[idx], q.options.length - 1)]));
+          const g = gradeQuiz(qs, answers);
+          expect(g.violations).toEqual([]);
+          const itemScores = scoresFromQuizRatio(EXAM_ITEM_SEEDS, g.correct_count, g.question_count);
+          const ex = examResult(EXAM_ITEM_SEEDS, itemScores);
+          expect(ex.violations).toEqual([]);
+          expect(ex.total).toBe(g.total_score);
+          expect(ex.passed).toBe(g.passed);
+        },
+      ),
+    );
+    expect(trainingTraceSummary({ signed: 3, examined: 3, photo_count: 1, attachment_count: 0 }).ready).toBe(true);
+    expect(trainingTraceSummary({ signed: 3, examined: 2, photo_count: 0, attachment_count: 0 }).gaps).toEqual(['待考核 1 人', '待传现场照片或附件']);
   });
 });

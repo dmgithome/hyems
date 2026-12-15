@@ -224,7 +224,7 @@ export const OpeningImportPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="opening data"
+        kicker="期初初始化"
         title="期初数据导入"
         subtitle="新系统上线时录入现有数据：物料、合作伙伴与医院、在库设备、数量库存、未执行完的合同、医院在用设备。每类先预览、逐行检查，全部无误才一次导入（整批成功或整批不写）。"
       />

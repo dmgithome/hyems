@@ -243,7 +243,7 @@ export const ProductList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="ew-kicker">material dictionary</div>
+          <div className="ew-kicker">物料字典</div>
           <h1 className="ew-page-title">物料字典 (Material)</h1>
           <p className="ew-page-subtitle">维护系统所有成品、原材料及 BOM 子件的标准化定义。</p>
         </div>
@@ -382,7 +382,7 @@ export const ProductList: React.FC = () => {
                     />
                 </div>
                 <div>
-                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">型号编码 (SKU)</label>
+                    <label className="block text-sm font-medium text-[var(--ew-text-secondary)] mb-1">型号编码 (SKU) <span className="text-[var(--ew-error)]">*</span></label>
                     <input 
                         required
                         type="text" 

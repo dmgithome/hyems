@@ -109,11 +109,58 @@ export type ResultType = 'OK_NG' | 'NUMBER' | 'TEXT';
 export interface CheckItemLike {
   id: number;
   name: string;
+  standard?: string | null;
+  abnormal_guide?: string | null;
+  evidence_hint?: string | null;
   is_key: boolean | number;
   result_type: ResultType;
   range_min?: number | null;
   range_max?: number | null;
   unit?: string | null;
+}
+
+// --------------------------------------------
+// 巡查养护模板级 SOP 作业指导卡（按设备类别 × 检查类别配置，开始记录时快照）
+// --------------------------------------------
+export interface SopGuide {
+  device_category: DeviceCategory;
+  kind: CheckKind;
+  sop_code: string;
+  title: string;
+  version: string;
+  prep_notes: string | null;
+  steps: string[];
+  attachment_id: number | null;
+  attachment_name?: string | null;
+  updated_at?: string | null;
+}
+
+export function validateSopGuide(input: {
+  device_category?: unknown;
+  kind?: unknown;
+  sop_code?: unknown;
+  title?: unknown;
+  version?: unknown;
+  steps?: unknown;
+}): { steps: string[]; violations: RuleViolation[] } {
+  const v: RuleViolation[] = [];
+  if (!Object.keys(DEVICE_CATEGORY_LABELS).includes(String(input.device_category))) {
+    v.push({ field: 'device_category', message: '设备类别不合法' });
+  }
+  if (!Object.keys(CHECK_KIND_LABELS).includes(String(input.kind))) {
+    v.push({ field: 'kind', message: '检查类别不合法' });
+  }
+  if (!String(input.sop_code ?? '').trim()) v.push({ field: 'sop_code', message: '请填写 SOP 编号' });
+  if (!String(input.title ?? '').trim()) v.push({ field: 'title', message: '请填写 SOP 标题' });
+  const rawSteps = Array.isArray(input.steps)
+    ? input.steps
+    : typeof input.steps === 'string'
+      ? input.steps.split(/\r?\n/)
+      : [];
+  const steps = rawSteps.map((s) => String(s ?? '').trim()).filter(Boolean);
+  if (steps.length === 0) v.push({ field: 'steps', message: '请至少填写 1 条标准作业步骤' });
+  if (steps.length > 12) v.push({ field: 'steps', message: 'SOP 作业步骤最多 12 条，请保持简明扼要' });
+  return { steps, violations: v };
 }
 
 export interface CheckResultInput {
@@ -465,7 +512,30 @@ export function validateConclusion(conclusion: unknown, openItems: OpenItem[] | 
 }
 
 /** 设备维保截止：投用日 + 合同维保月数；合同未设起止时用合同截止日 */
-export function deviceWarrantyEnd(commissioned: string, contract: { warranty_start_date?: string | null; warranty_end_date?: string | null }): string | null {
+/** 根据验收合格起算日期与维保年限（年，支持小数如 0.5/1.5）计算维保截止日期 */
+export function calculateWarrantyEndDate(startDate: string, warrantyYears: number | null | undefined): string | null {
+  const s = String(startDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const years = Number(warrantyYears);
+  if (!Number.isFinite(years) || years <= 0) return null;
+  const months = Math.round(years * 12);
+  if (months <= 0) return null;
+  const [cy, cm, cd] = s.split('-').map(Number);
+  const total = cm - 1 + months;
+  const y = cy + Math.floor(total / 12);
+  const m = (total % 12) + 1;
+  const d = Math.min(cd, lastDayOfMonth(y, m));
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+export function deviceWarrantyEnd(
+  commissioned: string,
+  contract: { warranty_years?: number | null; warranty_start_date?: string | null; warranty_end_date?: string | null }
+): string | null {
+  // 优先按合同约定的维保年限（年）自验收合格日起算
+  if (contract.warranty_years != null && Number(contract.warranty_years) > 0) {
+    return calculateWarrantyEndDate(commissioned, Number(contract.warranty_years));
+  }
   const s = contract.warranty_start_date ? String(contract.warranty_start_date).slice(0, 10) : null;
   const e = contract.warranty_end_date ? String(contract.warranty_end_date).slice(0, 10) : null;
   if (!s || !e) return e;
@@ -510,6 +580,137 @@ export function signinOpen(training: { start_at: string; minutes: number }, now:
   const end = start + Number(training.minutes || 0) * 60_000;
   const t = Date.parse(now);
   return t >= start - 30 * 60_000 && t <= end + 2 * 3_600_000;
+}
+
+/** 随堂考核题（按设备类别或通用 ALL 配置；参训人扫码签到后可选作答自动判分并留存答卷） */
+export interface QuizQuestion {
+  code: string;
+  device_category: DeviceCategory | 'ALL';
+  question: string;
+  options: string[];
+  answer_index: number;
+  explanation?: string | null;
+}
+
+export interface QuizAnswerDetail {
+  code: string;
+  question: string;
+  chosen_index: number;
+  chosen_text: string;
+  answer_index: number;
+  answer_text: string;
+  correct: boolean;
+  explanation: string | null;
+}
+
+export function selectQuizQuestions(all: ReadonlyArray<QuizQuestion>, categories: ReadonlyArray<string>): QuizQuestion[] {
+  const cats = new Set((categories ?? []).filter(Boolean));
+  const matched = all.filter((q) => cats.has(q.device_category));
+  const general = all.filter((q) => q.device_category === 'ALL');
+  if (matched.length > 0) {
+    // 设备专项题优先，不足 5 题时用通用题补齐，上限 8 题避免现场负担过重
+    const extra = general.slice(0, Math.max(0, 5 - matched.length));
+    return [...matched, ...extra].slice(0, 8);
+  }
+  return general.slice(0, 8);
+}
+
+export function validateQuizQuestions(questions: ReadonlyArray<Partial<QuizQuestion>>): RuleViolation[] {
+  const v: RuleViolation[] = [];
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return [{ field: 'questions', message: '请至少保留 1 道随堂考题' }];
+  }
+  const validCats = new Set(['ALL', ...Object.keys(DEVICE_CATEGORY_LABELS)]);
+  questions.forEach((q, idx) => {
+    const label = `第 ${idx + 1} 题`;
+    if (!validCats.has(String(q.device_category ?? 'ALL'))) v.push({ field: `questions[${idx}].device_category`, message: `${label}设备类别不合法` });
+    if (!String(q.question ?? '').trim()) v.push({ field: `questions[${idx}].question`, message: `${label}请填写题干` });
+    const opts = (q.options ?? []).map((o) => String(o ?? '').trim()).filter(Boolean);
+    if (opts.length < 2 || opts.length > 6) v.push({ field: `questions[${idx}].options`, message: `${label}需设置 2～6 个有效选项` });
+    const ans = Number(q.answer_index);
+    if (!Number.isInteger(ans) || ans < 0 || ans >= opts.length) {
+      v.push({ field: `questions[${idx}].answer_index`, message: `${label}请选择正确的标准答案` });
+    }
+  });
+  return v;
+}
+
+export function gradeQuiz(
+  questions: ReadonlyArray<QuizQuestion>,
+  answers: Record<string, number>,
+): { total_score: number; correct_count: number; question_count: number; passed: boolean; details: QuizAnswerDetail[]; violations: RuleViolation[] } {
+  if (questions.length === 0) {
+    return { total_score: 0, correct_count: 0, question_count: 0, passed: false, details: [], violations: [{ field: 'questions', message: '当前培训没有配置随堂考题' }] };
+  }
+  const violations: RuleViolation[] = [];
+  const details: QuizAnswerDetail[] = [];
+  let correctCount = 0;
+  questions.forEach((q, i) => {
+    const chosen = answers?.[q.code];
+    if (chosen == null || !Number.isInteger(Number(chosen)) || Number(chosen) < 0 || Number(chosen) >= q.options.length) {
+      violations.push({ field: q.code, message: `请作答第 ${i + 1} 题` });
+      return;
+    }
+    const idx = Number(chosen);
+    const ok = idx === q.answer_index;
+    if (ok) correctCount++;
+    details.push({
+      code: q.code,
+      question: q.question,
+      chosen_index: idx,
+      chosen_text: q.options[idx] ?? '',
+      answer_index: q.answer_index,
+      answer_text: q.options[q.answer_index] ?? '',
+      correct: ok,
+      explanation: q.explanation ?? null,
+    });
+  });
+  const totalScore = Math.round((correctCount / questions.length) * 1000) / 10;
+  return {
+    total_score: totalScore,
+    correct_count: correctCount,
+    question_count: questions.length,
+    passed: violations.length === 0 && totalScore >= 80,
+    details,
+    violations,
+  };
+}
+
+/** 将随堂答题正确率折算为各考核评分项得分，使总分与 examResult、HW-TZ-03 台账完全一致 */
+export function scoresFromQuizRatio(items: ReadonlyArray<ExamItem>, correctCount: number, questionCount: number): Record<string, number> {
+  if (items.length === 0 || questionCount <= 0) return {};
+  const ratio = Math.max(0, Math.min(1, correctCount / questionCount));
+  const targetTotal = Math.round(ratio * 1000) / 10;
+  const out: Record<string, number> = {};
+  let sum = 0;
+  for (const it of items) {
+    const s = Math.round(it.full_score * ratio * 10) / 10;
+    out[it.code] = s;
+    sum = Math.round((sum + s) * 10) / 10;
+  }
+  const diff = Math.round((targetTotal - sum) * 10) / 10;
+  if (diff !== 0) {
+    const adjustItem = [...items].sort((a, b) => b.full_score - a.full_score)[0];
+    if (adjustItem) {
+      const next = Math.round((out[adjustItem.code] + diff) * 10) / 10;
+      out[adjustItem.code] = Math.max(0, Math.min(adjustItem.full_score, next));
+    }
+  }
+  return out;
+}
+
+/** 培训留痕状态（非强制阻断，仅用于列表/详情清晰提示留痕完整度） */
+export function trainingTraceSummary(input: {
+  signed: number;
+  examined: number;
+  photo_count: number;
+  attachment_count: number;
+}): { ready: boolean; gaps: string[] } {
+  const gaps: string[] = [];
+  if (input.signed === 0) gaps.push('暂无签到');
+  else if (input.examined < input.signed) gaps.push(`待考核 ${input.signed - input.examined} 人`);
+  if (input.photo_count === 0 && input.attachment_count === 0) gaps.push('待传现场照片或附件');
+  return { ready: input.signed > 0 && input.examined > 0 && (input.photo_count > 0 || input.attachment_count > 0), gaps };
 }
 
 // --------------------------------------------

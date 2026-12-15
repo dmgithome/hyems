@@ -28,6 +28,8 @@ interface DynamicFieldRendererProps {
     showValidationErrors?: boolean;
     /** 验证错误回调 */
     onValidationChange?: (result: FieldValidationResult) => void;
+    /** 当前可见字段数量变化回调（便于父容器在无字段时隐藏空卡片） */
+    onVisibleCountChange?: (count: number) => void;
 }
 
 /** 暴露给父组件的方法 */
@@ -37,7 +39,7 @@ export interface DynamicFieldRendererRef {
 }
 
 export const DynamicFieldRenderer = forwardRef<DynamicFieldRendererRef, DynamicFieldRendererProps>(({ 
-    entityType, values, onChange, readOnly = false, record, location, showValidationErrors = false, onValidationChange 
+    entityType, values, onChange, readOnly = false, record, location, showValidationErrors = false, onValidationChange, onVisibleCountChange
 }, ref) => {
     const [fields, setFields] = useState<CustomFieldDefinition[]>([]);
     const [loading, setLoading] = useState(true);
@@ -81,6 +83,12 @@ export const DynamicFieldRenderer = forwardRef<DynamicFieldRendererRef, DynamicF
             );
         });
     }, [locationFilteredFields, values, record]);
+
+    useEffect(() => {
+        if (!loading) {
+            onVisibleCountChange?.(visibleFields.length);
+        }
+    }, [loading, visibleFields.length, onVisibleCountChange]);
 
     // 计算字段的自动计算值 - Requirements: 5.4
     const computedValues = useMemo(() => {

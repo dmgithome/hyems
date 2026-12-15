@@ -48,16 +48,20 @@ function Routes({ route }: { route: Route }) {
     case undefined: return <HomePage />;
     case 'messages': return <MessagesPage />;
     case 'scan': return <ScanPage />;
-    case 'task': return <TaskPage taskId={Number(b)} />;
+    case 'task': return <React.Fragment key={`task-${b ?? ''}`}><TaskPage taskId={Number(b)} /></React.Fragment>;
     case 'contracts': return <ContractsPage stuckOnly={route.query.get('stuck') === '1'} />;
-    case 'contract': return <ContractPage type={String(b).toUpperCase() as 'PURCHASE' | 'SALES'} id={Number(c)} />;
-    case 'receipt': return <ReceiptPage contractId={Number(route.query.get('contract')) || null} />;
-    case 'followup': return <FollowupPage type={(route.query.get('type') || '').toUpperCase() || null} contractId={Number(route.query.get('contract')) || null} />;
-    case 'd': return <DevicePage sn={b} k={route.query.get('k')} />;
-    case 'repair': return b === 'new' ? <RepairNewPage sn={route.query.get('sn')} /> : <RepairPage id={Number(b)} />;
-    case 'stock': return c ? <StockScanPage direction={b === 'OUT' ? 'OUT' : 'IN'} contractType={c} contractId={Number(d)} /> : <StockListPage direction={b === 'OUT' ? 'OUT' : 'IN'} />;
-    case 'loan': return <LoanPage sn={route.query.get('sn')} />;
-    case 'return-receive': return <ReturnReceivePage id={Number(b)} sn={route.query.get('sn')} />;
+    case 'contract': return <React.Fragment key={`contract-${b ?? ''}-${c ?? ''}`}><ContractPage type={String(b).toUpperCase() as 'PURCHASE' | 'SALES'} id={Number(c)} /></React.Fragment>;
+    case 'receipt': return <React.Fragment key={`receipt-${route.query.get('contract') ?? ''}`}><ReceiptPage contractId={Number(route.query.get('contract')) || null} /></React.Fragment>;
+    case 'followup': return <React.Fragment key={`followup-${route.query.get('type') ?? ''}-${route.query.get('contract') ?? ''}`}><FollowupPage type={(route.query.get('type') || '').toUpperCase() || null} contractId={Number(route.query.get('contract')) || null} /></React.Fragment>;
+    case 'd': return <React.Fragment key={`d-${b ?? ''}-${route.query.get('k') ?? ''}`}><DevicePage sn={b} k={route.query.get('k')} /></React.Fragment>;
+    case 'repair': return b === 'new'
+      ? <React.Fragment key={`repair-new-${route.query.get('sn') ?? ''}`}><RepairNewPage sn={route.query.get('sn')} /></React.Fragment>
+      : <React.Fragment key={`repair-${b ?? ''}`}><RepairPage id={Number(b)} /></React.Fragment>;
+    case 'stock': return c
+      ? <React.Fragment key={`stock-scan-${b ?? ''}-${c}-${d ?? ''}`}><StockScanPage direction={b === 'OUT' ? 'OUT' : 'IN'} contractType={c} contractId={Number(d)} /></React.Fragment>
+      : <React.Fragment key={`stock-list-${b ?? ''}`}><StockListPage direction={b === 'OUT' ? 'OUT' : 'IN'} /></React.Fragment>;
+    case 'loan': return <React.Fragment key={`loan-${route.query.get('sn') ?? ''}`}><LoanPage sn={route.query.get('sn')} /></React.Fragment>;
+    case 'return-receive': return <React.Fragment key={`return-${b ?? ''}-${route.query.get('sn') ?? ''}`}><ReturnReceivePage id={Number(b)} sn={route.query.get('sn')} /></React.Fragment>;
     case 'me': return <MePage />;
     // 仓储作业（S5）
     case 'stocktake': return b ? <React.Fragment key={b}><StocktakePage id={Number(b)} /></React.Fragment> : <StocktakeListPage />;

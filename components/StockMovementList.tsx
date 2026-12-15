@@ -38,7 +38,7 @@ export const StockMovementList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex justify-between items-center">
         <div>
-          <div className="ew-kicker">stock movements</div>
+          <div className="ew-kicker">库存流水</div>
           <h1 className="ew-page-title">库存流水</h1>
           <p className="ew-page-subtitle">查看所有物资的入库、出库、退货及调拨记录。</p>
         </div>
@@ -46,7 +46,7 @@ export const StockMovementList: React.FC = () => {
 
       <div className="ew-card p-0 overflow-hidden">
         <div className="p-4 border-b" style={{ borderColor: 'var(--ew-outline-soft)', background: 'var(--ew-surface-low)' }}>
-          <div className="ew-kicker">timeline</div>
+          <div className="ew-kicker">时间线</div>
         </div>
         <table className="ew-table w-full text-sm text-left">
           <thead>

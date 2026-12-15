@@ -9,6 +9,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { SerialInput, serialEntryBlockMessage, type SerialEntryState } from '../SerialInput';
 import { DevicePickerDialog } from '../DevicePickerDialog';
 import { SCRAP_EDITABLE, SCRAP_REASON_LABELS, SCRAP_STATUS_LABELS, type ScrapReason, type ScrapStatus } from '../../shared/domain/inventory';
+import { localDate } from '../../shared/domain/workCalendar';
 import type { ScrapInput, ScrapOrder } from '../../types';
 import {
   BinSelect, ConfirmProgress, EmptyRow, errMsg, FilterChips, fmtAmount, fmtDate, fmtQty, fmtTime, PageHeader, Pill,
@@ -68,7 +69,7 @@ export const ScrapPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        kicker="scrap"
+        kicker="报废管理"
         title="报废"
         subtitle="报废申请经确认环节（在“仓储设置”中配置，可全部关闭）同意后自动报废出库，设备状态改为“已报废”；处置方式与凭证可稍后补登。"
         actions={canScrap && <button type="button" className="ew-btn-primary" onClick={() => setEditing('NEW')}><Plus size={16} />新建报废</button>}
@@ -286,7 +287,7 @@ const ScrapDetailModal: React.FC<{ id: number; onClose: () => void; onEdit: (s: 
   const [prompt, ask] = usePrompt();
   const [executeOpen, setExecuteOpen] = useState(false);
   const [disposalOpen, setDisposalOpen] = useState(false);
-  const [disposal, setDisposal] = useState({ disposal_mode: '', disposal_date: new Date().toISOString().slice(0, 10), note: '' });
+  const [disposal, setDisposal] = useState({ disposal_mode: '', disposal_date: localDate(Date.now()), note: '' });
   const canScrap = useCan('stock.scrap');
   const version = useStore((st) => st.refreshVersions.warehouse);
   const confirmVersion = useStore((st) => st.refreshVersions.confirm);
@@ -446,7 +447,7 @@ const ScrapDetailModal: React.FC<{ id: number; onClose: () => void; onEdit: (s: 
             )}
             {s.status === 'DONE' && canScrap && !disposalOpen && (
               <button type="button" className="ew-btn-outline" disabled={busy} onClick={() => {
-                setDisposal({ disposal_mode: s.disposal_mode ?? '', disposal_date: s.disposal_date ?? new Date().toISOString().slice(0, 10), note: s.disposal_note ?? '' });
+                setDisposal({ disposal_mode: s.disposal_mode ?? '', disposal_date: s.disposal_date ?? localDate(Date.now()), note: s.disposal_note ?? '' });
                 setDisposalOpen(true);
               }}>{s.disposal_mode ? '修改处置' : '处置登记'}</button>
             )}

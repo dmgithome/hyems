@@ -308,7 +308,7 @@ body {
     min-width: 0;
     border: 1px solid var(--input);
     border-radius: calc(var(--radius) - 2px);
-    background: transparent;
+    background-color: transparent;
     color: var(--foreground);
     padding: 0.375rem 0.75rem;
     min-height: 2.25rem;
@@ -320,7 +320,7 @@ body {
 
   [data-theme="dark"] .ew-input,
   [data-theme="dark"] .ew-textarea {
-    background: color-mix(in oklab, var(--input) 30%, transparent);
+    background-color: color-mix(in oklab, var(--input) 30%, transparent);
   }
 
   .ew-input::placeholder,
@@ -343,7 +343,7 @@ body {
 
   .ew-input-readonly,
   .ew-readonly-input {
-    background: var(--muted);
+    background-color: var(--muted);
     color: var(--muted-foreground);
   }
 
@@ -721,6 +721,26 @@ body {
   .ew-row-accent-success {
     box-shadow: inset 3px 0 0 var(--success);
   }
+}
+
+/* 统一原生单选下拉框箭头位置（距右边框 0.75rem，与左内边距对称），避免 Chrome/Safari 贴边 */
+select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 2.25rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 1rem 1rem;
+}
+
+[data-theme="dark"] select:not([multiple]):not([size]) {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+select:not([multiple]):not([size]) option {
+  background-color: var(--popover);
+  color: var(--popover-foreground);
 }
 
 @keyframes ewFadeInUp {

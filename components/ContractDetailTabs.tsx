@@ -575,12 +575,22 @@ const BasicInfoPanel: React.FC<BasicInfoPanelProps> = ({ contract, type }) => {
         </div>
       </div>}
 
-      {!isPurchase && (sc.warranty_start_date || sc.warranty_end_date || sc.operation_start_date || sc.operation_end_date) && (
+      {(contract.warranty_years != null || contract.warranty_start_date || contract.warranty_end_date || (!isPurchase && (sc.operation_start_date || sc.operation_end_date))) && (
         <div className="ew-card" style={{ background: 'var(--ew-tertiary-tint)' }}>
           <h4 className="mb-3 text-sm font-bold" style={{ color: 'var(--ew-tertiary)' }}>维保信息</h4>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-sm">
-            <InfoField label="维保开始" value={<span className="font-medium">{sc.warranty_start_date || sc.operation_start_date || '-'}</span>} />
-            <InfoField label="维保结束" value={<span className="font-medium">{sc.warranty_end_date || sc.operation_end_date || '-'}</span>} />
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3 text-sm">
+            <InfoField
+              label="维保期限"
+              value={<span className="font-medium">{contract.warranty_years != null && Number(contract.warranty_years) > 0 ? `${contract.warranty_years} 年（自验收合格起算）` : '—'}</span>}
+            />
+            <InfoField
+              label="维保开始"
+              value={<span className="font-medium font-mono">{contract.warranty_start_date || (!isPurchase ? sc.operation_start_date : null) || '待验收合格后自动起算'}</span>}
+            />
+            <InfoField
+              label="维保结束"
+              value={<span className="font-medium font-mono">{contract.warranty_end_date || (!isPurchase ? sc.operation_end_date : null) || '待验收合格后自动起算'}</span>}
+            />
           </div>
         </div>
       )}

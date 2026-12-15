@@ -34,4 +34,11 @@ describe('ContractDraftLinesEditor patch validation', () => {
       amount: 37.5,
     });
   });
+
+  it('ignores blank placeholder rows when calculating total draft amount', () => {
+    const emptyRow = DraftLinesEditor.createEmptyDraftLine('purchase');
+    const total = DraftLinesEditor.calculateDraftLinesAmount([baseLine, { ...emptyRow, unit_price: 999, amount: 999 }]);
+
+    expect(total).toBe(20);
+  });
 });

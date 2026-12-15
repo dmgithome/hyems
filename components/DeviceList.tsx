@@ -296,7 +296,7 @@ export const DeviceList: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="ew-kicker">device registry</div>
+          <div className="ew-kicker">设备台账</div>
           <h1 className="ew-page-title">设备台账</h1>
           <p className="ew-page-subtitle">管理所有单品级设备的生命周期、维保与状态。</p>
         </div>

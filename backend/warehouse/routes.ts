@@ -75,6 +75,10 @@ export function registerWarehouseRoutes(app: Express, svc: { wh: WarehouseServic
   app.get('/api/system-settings/bin-management', (_req, res) => handle(res, () => wh.binManagementSetting()));
   app.put('/api/system-settings/bin-management', (req, res) => handle(res, () => wh.setBinManagement(req.body?.enabled === true || req.body?.enabled === 1 || req.body?.enabled === '1')));
 
+  // ---------------- 功能区管理开关（默认不启用：界面聚焦多仓管理）----------------
+  app.get('/api/system-settings/zone-management', (_req, res) => handle(res, () => wh.zoneManagementSetting()));
+  app.put('/api/system-settings/zone-management', (req, res) => handle(res, () => wh.setZoneManagement(req.body?.enabled === true || req.body?.enabled === 1 || req.body?.enabled === '1')));
+
   // ---------------- 到货验收 ----------------
   app.get('/api/system-settings/arrival-inspection', (_req, res) => handle(res, () => ({ enabled: wh.arrivalInspectionOn(), check_items: wh.checkItems() })));
   app.put('/api/system-settings/arrival-inspection', (req, res) => handle(res, () => wh.setArrivalInspection(Boolean(req.body?.enabled))));

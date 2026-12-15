@@ -56,7 +56,7 @@ export const userDisableSchema = z.object({
 });
 
 export const roleCreateSchema = z.object({
-  code: z.string().trim().min(1, '请填写角色编码'),
+  code: z.string().trim().optional(),
   name: z.string().trim().min(1, '请填写角色名称'),
   description: optionalText,
   permissions: z.array(z.string()).min(1, '至少勾选一个权限点'),

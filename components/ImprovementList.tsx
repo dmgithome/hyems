@@ -94,7 +94,7 @@ export const ImprovementList: React.FC = () => {
         <div className="space-y-6">
             <div className="flex justify-between items-center">
                 <div>
-                    <div className="ew-kicker">improvement suggestions</div>
+                    <div className="ew-kicker">产品改进</div>
                     <h1 className="ew-page-title">产品优化建议</h1>
                     <p className="ew-page-subtitle">收集客户对产品型号的缺陷反馈与改进建议。</p>
                 </div>

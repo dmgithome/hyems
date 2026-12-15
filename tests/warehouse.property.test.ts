@@ -5,6 +5,7 @@ import {
   availableQuantity,
   binManagementEnabled,
   effectiveBinId,
+  filterVisibleWarehouses,
   pickReservationSerials,
   planWarehouseDeduction,
   transferAutoReceives,
@@ -14,6 +15,10 @@ import {
   validateReservation,
   validateTrackModeChange,
   validateTransferReceive,
+  visibleZoneColumns,
+  WAREHOUSE_TYPE_LABELS,
+  zoneManagementEnabled,
+  zoneManagementOffWarning,
 } from '../shared/domain/inventory';
 import {
   allowedDiffActions,
@@ -582,5 +587,58 @@ describe('库位管理未启用：只分仓库', () => {
       }),
       { numRuns: 300 }
     );
+  });
+});
+
+describe('功能区管理默认关闭：聚焦多仓管理', () => {
+  it('开关解析与 HQ 标签：只有 "1" 为启用，HQ 显示为常规仓', () => {
+    expect([
+      zoneManagementEnabled('1'),
+      zoneManagementEnabled(' 1 '),
+      zoneManagementEnabled('0'),
+      zoneManagementEnabled(undefined),
+      zoneManagementEnabled(null),
+      zoneManagementEnabled('true'),
+    ]).toEqual([true, true, false, false, false, false]);
+    expect(WAREHOUSE_TYPE_LABELS.HQ).toBe('常规仓');
+    expect(zoneManagementOffWarning(0)).toBeNull();
+    expect(zoneManagementOffWarning(3)).toContain('3 件库存');
+  });
+
+  it('仓库列表过滤：功能区关闭时隐藏 0 库存系统功能区，勾选后仅展开非零系统区，开启后全展示', () => {
+    const sample = [
+      { id: 1, status: 'ACTIVE', type: 'HQ' as const, system: false, stock_quantity: 25 },
+      { id: 2, status: 'ACTIVE', type: 'SITE_SPARE' as const, system: false, stock_quantity: 0 },
+      { id: 3, status: 'DISABLED', type: 'HQ' as const, system: false, stock_quantity: 0 },
+      { id: 4, status: 'ACTIVE', type: 'IN_TRANSIT' as const, system: true, stock_quantity: 2 },
+      { id: 5, status: 'ACTIVE', type: 'INSPECTION' as const, system: true, stock_quantity: 0 },
+      { id: 6, status: 'ACTIVE', type: 'NONCONFORMING' as const, system: true, stock_quantity: 0 },
+      { id: 7, status: 'ACTIVE', type: 'REPAIR' as const, system: true, stock_quantity: 0 },
+    ];
+    expect(filterVisibleWarehouses(sample, { showDisabled: false, zonesOn: false }).map((w) => w.id)).toEqual([1, 2]);
+    expect(filterVisibleWarehouses(sample, { showDisabled: true, zonesOn: false }).map((w) => w.id)).toEqual([1, 2, 3]);
+    expect(filterVisibleWarehouses(sample, { showDisabled: false, zonesOn: false, showNonZeroZones: true }).map((w) => w.id)).toEqual([1, 2, 4]);
+    expect(filterVisibleWarehouses(sample, { showDisabled: false, zonesOn: true }).map((w) => w.id)).toEqual([1, 2, 4, 5, 6, 7]);
+  });
+
+  it('库存总览功能区列显隐：关闭时全 0 隐藏，有非零库存自动显示对应列；开启时全部显示', () => {
+    expect(visibleZoneColumns({ inspecting: 0, nonconforming: 0, inRepair: 0, inTransit: 0 }, false)).toEqual({
+      inspecting: false,
+      nonconforming: false,
+      inRepair: false,
+      inTransit: false,
+    });
+    expect(visibleZoneColumns({ inspecting: 0, nonconforming: 0, inRepair: 1, inTransit: 2 }, false)).toEqual({
+      inspecting: false,
+      nonconforming: false,
+      inRepair: true,
+      inTransit: true,
+    });
+    expect(visibleZoneColumns({ inspecting: 0, nonconforming: 0, inRepair: 0, inTransit: 0 }, true)).toEqual({
+      inspecting: true,
+      nonconforming: true,
+      inRepair: true,
+      inTransit: true,
+    });
   });
 });

@@ -39,6 +39,7 @@ import { clearSessionCookie, readSessionToken, setSessionCookie } from './middle
 import { generateInitialPassword, hashPassword, hashToken, verifyPassword } from './password';
 import { isAuthOff } from './schema';
 import { transferAllPending, transferOwnerTasks } from '../flow/common';
+import { allocateCode, registerCode } from '../codeGen';
 import {
   createSession,
   loadAuthUser,
@@ -671,15 +672,19 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
   app.post('/api/roles', (req, res) => {
     const data = parseBody(roleCreateSchema, req, res);
     if (!data) return;
-    const violations = [...validateRoleCode(data.code), ...validatePermissionCodes(data.permissions)];
-    if (db.prepare('SELECT 1 FROM roles WHERE code = ?').get(data.code)) violations.push({ field: 'code', message: '角色编码已存在' });
+    const rawCode = (data.code ?? '').trim();
+    const violations = [...(rawCode ? validateRoleCode(rawCode) : []), ...validatePermissionCodes(data.permissions)];
+    if (rawCode && db.prepare('SELECT 1 FROM roles WHERE code = ?').get(rawCode)) violations.push({ field: 'code', message: '角色编码已存在' });
     if (violations.length) return rejectViolations(res, violations);
-    db.transaction(() => {
-      db.prepare('INSERT INTO roles (code, name, description, builtin) VALUES (?, ?, ?, 0)').run(data.code, data.name, data.description ?? null);
-      replaceRolePermissions(data.code, data.permissions);
-      writeOrgLog(db, 'ROLE', 0, 'CREATE', `新建角色：${data.name}（${data.code}）`);
+    const code = db.transaction(() => {
+      const assigned = rawCode || allocateCode(db, 'ROLE');
+      if (rawCode) registerCode(db, assigned, 'ROLE');
+      db.prepare('INSERT INTO roles (code, name, description, builtin) VALUES (?, ?, ?, 0)').run(assigned, data.name, data.description ?? null);
+      replaceRolePermissions(assigned, data.permissions);
+      writeOrgLog(db, 'ROLE', 0, 'CREATE', `新建角色：${data.name}（${assigned}）`);
+      return assigned;
     })();
-    res.json(roleDetail(data.code));
+    res.json(roleDetail(code));
   });
 
   app.put('/api/roles/:code', (req, res) => {
