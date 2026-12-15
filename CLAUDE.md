@@ -29,7 +29,12 @@ pnpm vitest --run -t "sales flow" "tests/contracts.api.test.ts"
 
 # TypeScript 类型检查（仓库未提供 lint 脚本）
 pnpm tsc -p "tsconfig.json" --noEmit
+
+# 生产环境一键发布（RackNerd: racknerd-107-175-76-239 -> https://hyems.synv.fun，详见 docs/deployment.md）
+bash scripts/deploy-prod.sh
 ```
+
+> 若开发机宿主机未安装 Node.js / pnpm，可用本机 Docker 容器 + 命名卷 `hyems_node_modules` 运行：`docker run --rm -w /app -v "$PWD":/app -v hyems_node_modules:/app/node_modules node:22-bookworm-slim sh -c './node_modules/.bin/vite build && ./node_modules/.bin/vitest run'`。
 
 ## 环境变量（本地开发常用）
 

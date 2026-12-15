@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "migrate:terminal-customers": "tsx backend/migrate-terminal-customers.ts",
+    "deploy:prod": "bash scripts/deploy-prod.sh",
     "test": "vitest --run",
     "test:watch": "vitest"
   },

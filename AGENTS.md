@@ -481,3 +481,25 @@ setInterval(() => {
 6. **维护与备份**：启用 WAL 后会生成 `db-wal`/`db-shm`，备份时一定要 checkpoint 再复制这些文件，未 checkpoint 的 WAL 会阻止复制；删除大量数据后用 `VACUUM` 回收空间。
 
 掌握这些问题，才能在开发或调试时更快发现瓶颈。
+
+---
+
+## 生产部署与本地容器化验证规范
+
+完整部署拓扑、目录说明与回滚步骤见 `docs/deployment.md`，一键上线脚本见 `scripts/deploy-prod.sh`。
+
+### 1. 生产服务器关键信息（无敏感凭据）
+- **线上域名**：`https://hyems.synv.fun`（PC 端 `/`、手机端 `/mobile` → `/mobile.html`、后端接口 `/api/`）
+- **服务器 SSH 别名**：`racknerd-107-175-76-239`（RackNerd 服务器，登录用户 `bald`，具备免密 `sudo -n systemctl`）
+- **远端目录与服务**：
+  - 代码目录：`/opt/hyems/app`（前端构建产物 `/opt/hyems/app/dist` 由 Nginx `/etc/nginx/sites-available/hyems.synv.fun.conf` 托管）
+  - 持久化数据：`/opt/hyems/data/ems.db`（WAL 模式）与 `/opt/hyems/data/uploads/`；在线备份目录 `/opt/hyems/backups/`
+  - 环境密钥文件：`/opt/hyems/env`（权限 `0600`，**严禁读取打印、覆盖或提交到 Git**）
+  - Systemd 服务：`hyems.service`（`tsx /opt/hyems/app/backend/server.ts`，监听 `127.0.0.1:18994`，健康检查 `/api/health`）
+
+### 2. 本地验证与发布流程
+- **本地验证**：若宿主机未全局安装 Node.js / pnpm，使用本机 Docker 容器与命名卷 `hyems_node_modules` 执行构建与测试：
+  `docker run --rm -w /app -v "$PWD":/app -v hyems_node_modules:/app/node_modules node:22-bookworm-slim sh -c './node_modules/.bin/vite build && ./node_modules/.bin/vitest run'`
+- **上线发布**（仅在用户明确要求上线/部署时执行）：
+  1. 先完成测试与构建验证，提交并推送到 `origin/main`（`https://github.com/dmgithome/hyems.git`）；
+  2. 执行 `bash scripts/deploy-prod.sh`（自动完成 SQLite `.backup` 热备 → `rsync` 同步代码 → 远端 `pnpm install --frozen-lockfile && pnpm build` → `sudo -n systemctl restart hyems.service` → 本机与公网 `/api/health` 核验）。
