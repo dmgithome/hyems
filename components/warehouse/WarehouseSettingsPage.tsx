@@ -22,9 +22,9 @@ import { PageHeader, UserMultiPicker, errMsg } from './common';
 const BIZ_TYPES: ConfirmBizType[] = ['SCRAP', 'CONCESSION', 'STOCKTAKE'];
 
 const DEFAULT_HINTS: Record<ConfirmBizType, string> = {
-  SCRAP: '默认示例：运维负责人鉴定 → 申请人的直属上级（部门负责人）审批。',
-  CONCESSION: '默认示例：发起人的直属上级（部门负责人）审批。',
-  STOCKTAKE: '默认示例：复核人的直属上级（部门负责人）审批；差异金额达到 1 万元时加“财务确认”（选好财务人员后启用）。只有选了“调整库存”或“报损”的差异才需要确认。',
+  SCRAP: '默认示例：鉴定（选好具体人员后启用）→ 申请人的直属上级审批。',
+  CONCESSION: '默认示例：发起人的直属上级审批。',
+  STOCKTAKE: '默认示例：复核人的直属上级审批；差异金额达到 1 万元时加“财务确认”（选好财务人员后启用）。只有选了“调整库存”或“报损”的差异才需要确认。',
 };
 
 /** 全部关闭时提交后的效果 */
@@ -287,7 +287,7 @@ export const WarehouseSettingsPage: React.FC = () => {
         </div>
         <div className="text-sm" style={{ color: 'var(--ew-text-secondary)' }}>
           {DEFAULT_HINTS[bizType]} 按顺序依次确认，每个环节任一确认人同意即通过；确认人是发起人本人、或与上一环节同一人时自动通过。
-          “运维负责人”在「提醒规则」页设置；“仓库负责人”为单据所在仓库的负责人。
+          “仓库负责人”为单据所在仓库的负责人；其余环节可直接指定到具体人员。
         </div>
 
         {errors.length > 0 && <div className="rounded-xl p-3 text-sm" style={{ background: 'var(--ew-error-tint)', color: 'var(--ew-error)' }}>{errors.map((e, i) => <div key={i}>{e}</div>)}</div>}

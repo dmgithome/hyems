@@ -287,7 +287,7 @@ export class SiteConfirmService extends SiteCore {
           h.objected?.(r.biz_id, objection);
         }
         this.emit('SITE_CONFIRM_OBJECTED', {
-          bizType: `SITE_${c.biz_type}`, bizId: rows[0].biz_id, receivers: [...s.engineer_ids, this.deps.opsLeadId() ?? 0],
+          bizType: `SITE_${c.biz_type}`, bizId: rows[0].biz_id, receivers: [...s.engineer_ids, ...this.deps.siteManagerIds()],
           payload: { biz_type: c.biz_type, biz_id: rows[0].biz_id, biz_ids: rows.map((r) => r.biz_id), count: rows.length, title: s.title, device: s.device, objection },
         });
       });

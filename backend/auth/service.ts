@@ -66,9 +66,10 @@ export function loadAuthUser(
       rolePermissions.set(r.role_code, set);
     }
   }
-  const scopes = (db.prepare('SELECT scope_type, ref_id FROM user_data_scopes WHERE user_id = ? ORDER BY id').all(userId) as any[]).map(
+  const rawScopes = (db.prepare('SELECT scope_type, ref_id FROM user_data_scopes WHERE user_id = ? ORDER BY id').all(userId) as any[]).map(
     (s) => ({ scope_type: s.scope_type, ref_id: s.ref_id ?? null }) as ScopeRule
   );
+  const scopes = mergeScopes(rawScopes, [{ scope_type: 'SELF', ref_id: null }, ...loadAssignedSiteScopes(db, userId)]);
 
   return {
     id: row.id,
@@ -139,11 +140,47 @@ export function revokeUserSessions(db: Database.Database, userId: number, except
   db.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND token_hash != ?').run(nowIso(), userId, exceptTokenHash ?? '');
 }
 
-// --------------------------------------------
-// 数据范围
-// --------------------------------------------
 const tableExists = (db: Database.Database, name: string) =>
   Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+
+function parseStaffIds(raw: unknown): number[] {
+  if (typeof raw !== 'string' || !raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 医院运维档案（site_profiles）中指派的默认工程师、派单人、驻场人员自动获得该医院 TERMINAL_CUSTOMER 数据范围 */
+export function loadAssignedSiteScopes(db: Database.Database, userId: number): ScopeRule[] {
+  if (userId <= 0 || !tableExists(db, 'site_profiles')) return [];
+  const rows = db.prepare('SELECT terminal_customer_id, engineer_id, dispatcher_id, site_staff_ids FROM site_profiles').all() as any[];
+  const result: ScopeRule[] = [];
+  for (const r of rows) {
+    const tid = Number(r.terminal_customer_id);
+    if (!tid) continue;
+    if (r.engineer_id === userId || r.dispatcher_id === userId || parseStaffIds(r.site_staff_ids).includes(userId)) {
+      result.push({ scope_type: 'TERMINAL_CUSTOMER', ref_id: tid });
+    }
+  }
+  return result;
+}
+
+function mergeScopes(base: ScopeRule[], extra: ScopeRule[]): ScopeRule[] {
+  if (base.some((s) => s.scope_type === 'ALL')) return base;
+  const seen = new Set<string>();
+  const out: ScopeRule[] = [];
+  for (const s of [...base, ...extra]) {
+    const refId = s.scope_type === 'CUSTOMER' || s.scope_type === 'TERMINAL_CUSTOMER' ? (s.ref_id ?? null) : null;
+    const key = `${s.scope_type}:${refId ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ scope_type: s.scope_type, ref_id: refId });
+  }
+  return out;
+}
 
 /** 我经办过的合同：S2 流程任务的处理人（含代理前的原处理人） */
 function loadHandledContracts(db: Database.Database, userId: number): Set<string> {
@@ -161,9 +198,12 @@ export function buildScopeContext(db: Database.Database, user: AuthUser): ScopeC
   );
   const deptTree = user.department_id ? collectDepartmentTree(user.department_id, parentOf) : new Set<number>();
   const users = db.prepare('SELECT id, department_id FROM users').all() as any[];
+  const effectiveScopes = user.id > 0
+    ? mergeScopes(user.scopes, [{ scope_type: 'SELF', ref_id: null }, ...loadAssignedSiteScopes(db, user.id)])
+    : user.scopes;
   return {
     userId: user.id,
-    scopes: user.scopes,
+    scopes: effectiveScopes,
     deptUserIds: new Set(users.filter((u) => u.department_id === user.department_id).map((u) => u.id)),
     deptTreeUserIds: new Set(users.filter((u) => deptTree.has(u.department_id)).map((u) => u.id)),
     handledContracts: user.id > 0 ? loadHandledContracts(db, user.id) : new Set(),
@@ -226,10 +266,11 @@ export class RequestScope {
     return { customer_id: customer?.customer_id ?? null, terminal_customer_id: Number(loc.terminal_customer_id) };
   }
 
-  /** 按客户 / 终端客户授权可见的医院 */
+  /** 按客户 / 终端客户授权（含 site_profiles 指派）可见的医院 */
   private scopedTerminalIds(): number[] {
-    const ids = new Set(this.user.scopes.filter((s) => s.scope_type === 'TERMINAL_CUSTOMER' && s.ref_id).map((s) => Number(s.ref_id)));
-    const customers = this.user.scopes.filter((s) => s.scope_type === 'CUSTOMER' && s.ref_id).map((s) => Number(s.ref_id));
+    const scopes = this.context().scopes;
+    const ids = new Set(scopes.filter((s) => s.scope_type === 'TERMINAL_CUSTOMER' && s.ref_id).map((s) => Number(s.ref_id)));
+    const customers = scopes.filter((s) => s.scope_type === 'CUSTOMER' && s.ref_id).map((s) => Number(s.ref_id));
     if (customers.length) {
       const rows = this.db.prepare(`SELECT terminal_customer_id FROM terminal_customer_links WHERE customer_id IN (${customers.map(() => '?').join(',')})`).all(...customers) as any[];
       rows.forEach((r) => ids.add(Number(r.terminal_customer_id)));

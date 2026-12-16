@@ -12,8 +12,8 @@ import type { WarehouseSetup } from '../warehouse';
 
 export interface SiteDeps {
   calendar(): WorkCalendar;
-  opsLeadId(): number | null;
-  usersOfRole(role: string): number[];
+  /** 具备 site.manage 权限的在职运维主管（无非管理员主管时兜底系统管理员） */
+  siteManagerIds(): number[];
   /** 给非用户手机号发短信（院方确认、报修回执） */
   sms(phone: string, title: string, content: string, link: string): void;
   publicBaseUrl(): string;
@@ -49,10 +49,10 @@ export class SiteCore {
     return localDate(Date.now());
   }
 
-  /** 当前用户是运维负责人（或系统管理员 / 有现场运维管理权限） */
+  /** 当前用户是否具备现场运维管理权限（site.manage，不再依赖单点用户设置） */
   isOpsLead() {
     const me = this.me();
-    return me.id === 0 || me.id === this.deps.opsLeadId() || me.roles.includes('ADMIN') || actorCan('site.manage');
+    return me.id === 0 || me.roles.includes('ADMIN') || actorCan('site.manage');
   }
 
   /** 按日序号的编号：{prefix}-YYYYMMDD-NN */
@@ -75,20 +75,20 @@ export class SiteCore {
     return this.profile(terminalId)?.site_staff_ids ?? [];
   }
 
-  /** 默认运维工程师；档案未填时为运维负责人 */
+  /** 默认运维工程师；档案未填时兜底取首位在职运维主管 */
   engineerOf(terminalId: number | null | undefined): number | null {
     const p = this.profile(terminalId);
     if (p?.engineer_id && this.activeUser(p.engineer_id)) return p.engineer_id;
-    return this.deps.opsLeadId();
+    return this.deps.siteManagerIds()[0] ?? null;
   }
 
   activeUser(id: number | null | undefined) {
     return Boolean(id && this.db.prepare(`SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'`).get(id));
   }
 
-  /** 巡查养护计划派给谁：驻场优先 → 默认运维工程师 → 运维负责人（规则见 shared/domain/siteOps.ts planExecutor） */
+  /** 巡查养护计划派给谁：驻场优先 → 默认运维工程师 → 首位在职运维主管（规则见 shared/domain/siteOps.ts planExecutor） */
   planExecutorOf(terminalId: number | null | undefined) {
-    return planExecutor(this.profile(terminalId), (id) => this.activeUser(id), this.deps.opsLeadId());
+    return planExecutor(this.profile(terminalId), (id) => this.activeUser(id), this.deps.siteManagerIds()[0] ?? null);
   }
 
   /** 用户驻场的医院 */

@@ -14,7 +14,7 @@ import {
 } from '../../shared/domain/repairFlow';
 import { localDate } from '../../shared/domain/workCalendar';
 import { predictLevel, type RepairMode } from '../../shared/domain/repairSla';
-import { actorId, actorName, currentUser } from '../auth';
+import { actorId, actorName, currentUser, isAuthOff } from '../auth';
 import { emitEvent, FlowError, nowIso } from '../flow/common';
 
 export interface RepairDeps {
@@ -26,7 +26,7 @@ export interface RepairDeps {
   log(entityId: number, action: string, description: string, fieldName?: string, oldValue?: string, newValue?: string): void;
   customerCompany(id: number): { id: number; name: string } | null;
   terminalOfCompany(companyId: number, terminalId: number): { id: number; name: string } | null;
-  opsLeadId(): number | null;
+  siteManagerIds(): number[];
 }
 
 export interface RepairCreateInput {
@@ -86,19 +86,25 @@ export class RepairService {
     return no;
   }
 
-  /** 负责该终端客户的运维工程师：运维档案的默认工程师（S6）；否则数据范围含该终端客户或其客户的工程师；都没有则为运维负责人 */
+  /**
+   * 负责该终端客户的运维处理人：
+   * 1) 运维档案直接指定的默认工程师（在职）；
+   * 2) 数据范围含该医院或客户、且具备 repair.edit 权限的在职人员（不硬编码 ENGINEER 角色编码）；
+   * 3) 具备 site.manage 权限的在职运维主管兜底。
+   */
   engineersFor(customerId: number | null, terminalId: number | null): number[] {
     const profile = terminalId ? (this.db.prepare(`SELECT p.engineer_id FROM site_profiles p JOIN users u ON u.id = p.engineer_id AND u.status = 'ACTIVE' WHERE p.terminal_customer_id = ?`).get(terminalId) as any) : null;
     if (profile?.engineer_id) return [profile.engineer_id];
     const ids = (this.db.prepare(`
       SELECT DISTINCT s.user_id FROM user_data_scopes s
-      JOIN user_roles r ON r.user_id = s.user_id AND r.role_code = 'ENGINEER'
       JOIN users u ON u.id = s.user_id AND u.status = 'ACTIVE'
-      WHERE (s.scope_type = 'TERMINAL_CUSTOMER' AND s.ref_id = ?) OR (s.scope_type = 'CUSTOMER' AND s.ref_id = ?)
+      JOIN user_roles ur ON ur.user_id = u.id
+      LEFT JOIN role_permissions rp ON rp.role_code = ur.role_code
+      WHERE ((s.scope_type = 'TERMINAL_CUSTOMER' AND s.ref_id = ?) OR (s.scope_type = 'CUSTOMER' AND s.ref_id = ?))
+        AND (ur.role_code = 'ADMIN' OR rp.permission_code = 'repair.edit')
     `).all(terminalId ?? -1, customerId ?? -1) as any[]).map((r) => r.user_id as number);
     if (ids.length) return ids;
-    const lead = this.deps.opsLeadId();
-    return lead ? [lead] : [];
+    return this.deps.siteManagerIds();
   }
 
   /** 驻场人员（S6 运维档案） */
@@ -184,12 +190,12 @@ export class RepairService {
         urgent: false,
         payload: { repair_id: id, ticket_no: ticketNo, model_name: device.model_name, sn, terminal_customer_name: terminal?.name ?? device.current_company_name ?? '', issue, source, level, repair_mode: mode },
       });
-      // 一级故障：立即推送工程师、运维负责人、驻场人员，必达（S6 需求 11.7）
+      // 一级故障：立即推送工程师、运维主管、驻场人员，必达（S6 需求 11.7）
       if (level === 1) {
         const staff = terminalOf ? this.siteStaff(terminalOf) : [];
         emitEvent(this.db, 'REPAIR_LEVEL1', {
           bizType: 'REPAIR', bizId: id, urgent: true,
-          receivers: [...this.engineersFor(customer?.id ?? null, terminalOf), this.deps.opsLeadId() ?? 0, ...staff],
+          receivers: [...this.engineersFor(customer?.id ?? null, terminalOf), ...this.deps.siteManagerIds(), ...staff],
           payload: { repair_id: id, ticket_no: ticketNo, model_name: device.model_name, sn, terminal_customer_name: terminal?.name ?? device.current_company_name ?? '', issue, sms: true },
         });
       }
@@ -210,12 +216,29 @@ export class RepairService {
     this.deps.log(id, 'STATUS_CHANGE', `状态变更: ${from} → ${REPAIR_STATUS_LABEL[status]}${sourceTag()}`, 'status', from, REPAIR_STATUS_LABEL[status]);
   }
 
-  /** 接单：维修中，处理人为本人 */
-  accept(id: number, technicianName?: string | null) {
+  /** 接单：维修中，处理人绑定真实在职用户（默认当前登录人） */
+  accept(id: number, technicianInput?: string | number | null) {
     const { ticket, status } = this.transition(id, 'ACCEPT');
+    let techId: number | null = actorId() || null;
+    let techName: string = actorName();
+    if (typeof technicianInput === 'number' && technicianInput > 0) {
+      const u = this.db.prepare("SELECT id, display_name FROM users WHERE id = ? AND status = 'ACTIVE'").get(technicianInput) as { id: number; display_name: string } | undefined;
+      if (!u) throw new FlowError(400, '技术员需为在职用户');
+      techId = u.id;
+      techName = u.display_name;
+    } else if (isAuthOff()) {
+      const legacyName = typeof technicianInput === 'string' ? technicianInput.trim() : '';
+      if (legacyName) techName = legacyName;
+    } else if (!techId && ticket.technician_id) {
+      const existing = this.db.prepare("SELECT id, display_name FROM users WHERE id = ? AND status = 'ACTIVE'").get(ticket.technician_id) as { id: number; display_name: string } | undefined;
+      if (existing) {
+        techId = existing.id;
+        techName = existing.display_name;
+      }
+    }
     this.db.transaction(() => {
-      this.db.prepare('UPDATE repair_tickets SET technician = ?, technician_id = ?, accepted_at = ? WHERE id = ?')
-        .run(technicianName || actorName(), actorId() || null, nowIso(), id);
+      this.db.prepare('UPDATE repair_tickets SET technician = ?, technician_id = ?, owner_id = COALESCE(?, owner_id), accepted_at = ? WHERE id = ?')
+        .run(techName, techId, techId, nowIso(), id);
       this.setStatus(id, ticket.status_name || '待处理', status, '');
     })();
     return this.get(id);
@@ -313,7 +336,7 @@ export class RepairService {
         this.db.prepare(`UPDATE repair_tickets SET repair_mode = 'ONSITE' WHERE id = ?`).run(id);
       }
       emitEvent(this.db, 'REPAIR_REOPENED', {
-        bizType: 'REPAIR', bizId: id, receivers: [ticket.technician_id ?? 0, this.deps.opsLeadId() ?? 0],
+        bizType: 'REPAIR', bizId: id, receivers: [ticket.technician_id ?? 0, ...this.deps.siteManagerIds()],
         payload: { repair_id: id, ticket_no: ticket.ticket_no, reason: String(reason).trim(), handler_id: ticket.technician_id },
       });
     })();

@@ -8,8 +8,8 @@ import type { ForwardToType, OverdueAction } from './contractFlow';
 import type { TimeUnit } from './workCalendar';
 
 export type ConfirmBizType = 'SCRAP' | 'CONCESSION' | 'STOCKTAKE';
-/** 指定人员 / 发起人上级 / 单据所在仓库负责人 / 运维负责人（提醒设置中的运维负责人） */
-export type ConfirmHandlerType = 'USERS' | 'SUBMITTER_MANAGER' | 'WAREHOUSE_MANAGER' | 'OPS_LEAD';
+/** 指定人员 / 发起人的直属上级 / 单据所在仓库负责人 */
+export type ConfirmHandlerType = 'USERS' | 'SUBMITTER_MANAGER' | 'WAREHOUSE_MANAGER';
 
 export const CONFIRM_BIZ_LABELS: Record<ConfirmBizType, string> = {
   SCRAP: '报废',
@@ -21,7 +21,6 @@ export const CONFIRM_HANDLER_LABELS: Record<ConfirmHandlerType, string> = {
   USERS: '指定人员',
   SUBMITTER_MANAGER: '发起人的直属上级',
   WAREHOUSE_MANAGER: '仓库负责人',
-  OPS_LEAD: '运维负责人',
 };
 
 export interface ConfirmStepConfig {
@@ -54,7 +53,8 @@ export const CONFIRM_STATUS_LABELS: Record<ConfirmStatus, string> = {
 /** 默认配置（示例，可在“仓储设置”中修改环节名称、处理人、时限、超时转交） */
 export const DEFAULT_CONFIRM_STEPS: Record<ConfirmBizType, ConfirmStepConfig[]> = {
   SCRAP: [
-    { seq: 1, name: '鉴定', handler_type: 'OPS_LEAD', handler_user_ids: [], time_limit: 2, time_unit: 'WORK_DAY', overdue_action: 'REMIND', enabled: true },
+    // 选好鉴定人员后启用；默认先走发起人直属上级审批
+    { seq: 1, name: '鉴定', handler_type: 'USERS', handler_user_ids: [], time_limit: 2, time_unit: 'WORK_DAY', overdue_action: 'REMIND', enabled: false },
     { seq: 2, name: '审批', handler_type: 'SUBMITTER_MANAGER', handler_user_ids: [], time_limit: 2, time_unit: 'WORK_DAY', overdue_action: 'REMIND', enabled: true },
   ],
   CONCESSION: [
@@ -108,7 +108,7 @@ export function activeConfirmSteps(steps: ConfirmStepConfig[], amount: number | 
 /** 原始处理人（解析代理、停用前） */
 export function rawConfirmHandlers(
   step: Pick<ConfirmStepConfig, 'handler_type' | 'handler_user_ids'>,
-  ctx: { submitterId: number; managerOf: ReadonlyMap<number, number | null | undefined>; warehouseManagerIds: number[]; opsLeadId: number | null }
+  ctx: { submitterId: number; managerOf: ReadonlyMap<number, number | null | undefined>; warehouseManagerIds: number[] }
 ): number[] {
   switch (step.handler_type) {
     case 'USERS':
@@ -119,8 +119,6 @@ export function rawConfirmHandlers(
     }
     case 'WAREHOUSE_MANAGER':
       return ctx.warehouseManagerIds;
-    case 'OPS_LEAD':
-      return ctx.opsLeadId ? [ctx.opsLeadId] : [];
     default:
       return [];
   }

@@ -37,7 +37,6 @@ export interface ConfirmHooks {
 export interface ConfirmDeps {
   calendar(): WorkCalendar;
   userContext(at: string): { activeUserIds: Set<number>; managerOf: Map<number, number | null>; delegations: any[]; adminIds: number[] };
-  opsLeadId(): number | null;
   warehouseManagers(warehouseId: number): number[];
 }
 
@@ -234,7 +233,6 @@ export class ConfirmEngine {
     const raw = rawConfirmHandlers(step, {
       submitterId: flow.submitter_id, managerOf: uc.managerOf,
       warehouseManagerIds: flow.warehouse_id ? this.deps.warehouseManagers(flow.warehouse_id) : [],
-      opsLeadId: this.deps.opsLeadId(),
     });
     const { handlers, noHandler } = resolveHandlers(raw, ctx);
     flow.current_seq = step.seq;
@@ -382,7 +380,7 @@ export class ConfirmEngine {
     const flow = this.flow(bizType, bizId);
     if (!flow || flow.status !== 'RUNNING') throw new FlowError(409, '当前不在确认中');
     const me = currentUser();
-    if (!me || (me.id !== flow.submitter_id && !me.roles.includes(ADMIN_ROLE))) throw new FlowError(403, '只有发起人可以撤回');
+    if (!me || (me.id !== flow.submitter_id && !me.permissions.has('flow.intervene'))) throw new FlowError(403, '只有发起人可以撤回');
     this.cancelPending(flow);
     flow.status = 'WITHDRAWN';
     flow.finished_at = nowIso();

@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { OLD_PART_DISPOSAL_LABELS, ISSUE_STATUS_LABELS } from '../shared/domain/inventory';
 import type { MaterialIssue } from '../types';
 import { RepairSiteSection } from './site/RepairSiteSection';
+import { UserPicker } from './UserPicker';
 
 // 问题分类选项
 const PROBLEM_CATEGORIES: { value: RepairCategory; label: string; icon: React.ElementType }[] = [
@@ -126,7 +127,7 @@ interface RepairDetailModalProps {
 }
 
 interface RepairFormData {
-  technician: string;
+  technician_id: number | null;
   issue_description: string;
   problem_category: RepairCategory | '';
   fault_reason: string;
@@ -144,7 +145,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
 }) => {
   const [currentTicket, setCurrentTicket] = useState<RepairTicketExtended | null>(null);
   const [formData, setFormData] = useState<RepairFormData>({
-    technician: '',
+    technician_id: null,
     issue_description: '',
     problem_category: '',
     fault_reason: '',
@@ -172,7 +173,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
   useEffect(() => {
     if (activeTicket) {
       setFormData({
-        technician: activeTicket.technician || '',
+        technician_id: activeTicket.technician_id ?? null,
         issue_description: activeTicket.issue_description || '',
         problem_category: activeTicket.problem_category || '',
         fault_reason: activeTicket.fault_reason || '',
@@ -202,7 +203,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
     try {
       const updated = await api.updateRepair(activeTicket.id, {
         issue_description: issueDescription,
-        technician: formData.technician.trim() || undefined,
+        ...(formData.technician_id !== (activeTicket.technician_id ?? null) ? { technician_id: formData.technician_id } : {}),
         problem_category: formData.problem_category,
         fault_reason: formData.fault_reason || undefined,
         solution: formData.solution || undefined,
@@ -231,10 +232,9 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
 
     setIsUpdatingStatus(true);
     try {
-      const technician = formData.technician.trim() || activeTicket.technician || 'CurrentUser';
       const updated = await api.updateRepair(activeTicket.id, {
         status_name: '维修中',
-        technician,
+        ...(formData.technician_id ? { technician_id: formData.technician_id } : {}),
         issue_description: issueDescription,
       } as any);
       setCurrentTicket(updated);
@@ -287,7 +287,7 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
         <RepairSiteSection
           ticketId={activeTicket.id}
           onChanged={(site) => {
-            setCurrentTicket((prev) => (prev ? { ...prev, status_id: site.status_id, status_name: site.status_name ?? prev.status_name, technician: site.technician ?? prev.technician, repair_mode: site.repair_mode ?? prev.repair_mode } : prev));
+            setCurrentTicket((prev) => (prev ? { ...prev, status_id: site.status_id, status_name: site.status_name ?? prev.status_name, technician: site.technician ?? prev.technician, technician_id: site.technician_id ?? prev.technician_id, repair_mode: site.repair_mode ?? prev.repair_mode } : prev));
             onUpdate();
           }}
         />
@@ -307,12 +307,10 @@ export const RepairDetailModal: React.FC<RepairDetailModalProps> = ({
           {/* 技术员 */}
           <div>
             <label className="ew-label">技术员</label>
-            <input
-              type="text"
-              value={formData.technician}
-              onChange={e => setFormData({ ...formData, technician: e.target.value })}
-              className="ew-input"
-              placeholder="例如：张三"
+            <UserPicker
+              value={formData.technician_id}
+              onChange={(id) => setFormData({ ...formData, technician_id: id })}
+              placeholder={activeTicket.technician && !activeTicket.technician_id ? `历史登记：${activeTicket.technician}（选择在职人员改绑）` : '未指派（接单默认本人）'}
             />
           </div>
 

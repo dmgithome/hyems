@@ -147,7 +147,7 @@ export const OPENING_IMPORT_KINDS: ImportKindDef[] = [
   {
     kind: 'contracts', label: '未执行完的合同', sheet: '合同', order: 5,
     summary: '执行中的采购 / 销售合同：每行一条明细，合同信息按合同编号分组（同一合同各行须一致）。导入后直接为已审核，带已执行数量与已收付金额。',
-    depends: '物料、合作伙伴与医院；合同负责人须为系统用户（合同发起人或部门负责人角色）',
+    depends: '物料、合作伙伴与医院；合同负责人须为在职系统用户',
     columns: [
       { key: 'contract_no', header: '合同编号', required: true, type: 'text', asText: true, contractHeader: true, note: '同一合同的多行明细填相同编号', example: 'XS-2024-001' },
       { key: 'contract_type', header: '类型', required: true, type: 'enum', options: CONTRACT_TYPE_OPTIONS, contractHeader: true, aliases: ['合同类型'], note: '采购 / 销售', example: '销售' },

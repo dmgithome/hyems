@@ -99,8 +99,8 @@ export function escalationStage(t: TicketTimes, cfg: SlaConfig, now: Date | stri
   return n > due + 2 * 3_600_000 ? 2 : 1;
 }
 
-export function escalationTargets(stage: 0 | 1 | 2, ctx: { engineer_id: number | null; ops_lead_id: number | null; dept_head_ids: number[] }): number[] {
-  const ids = stage === 0 ? [ctx.engineer_id] : stage === 1 ? [ctx.ops_lead_id, ctx.engineer_id] : [...ctx.dept_head_ids, ctx.ops_lead_id];
+export function escalationTargets(stage: 0 | 1 | 2, ctx: { engineer_id: number | null; site_manager_ids: number[]; escalate_manager_ids: number[] }): number[] {
+  const ids = stage === 0 ? [ctx.engineer_id] : stage === 1 ? [...ctx.site_manager_ids, ctx.engineer_id] : [...ctx.escalate_manager_ids, ...ctx.site_manager_ids];
   return Array.from(new Set(ids.filter((x): x is number => x != null && x > 0)));
 }
 

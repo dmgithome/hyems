@@ -314,7 +314,7 @@ describe('期初数据导入（WP3）', () => {
       { contract_no: PO, contract_type: '采购', partner: SUPPLIER, signed_date: '2024-01-10', model_code: P_CAB, quantity: '10', unit_price: '1000', executed_quantity: '11' },
       { contract_no: PO, contract_type: '采购', partner: '别的供应商', model_code: P_PART, quantity: '2', unit_price: '50' },
       { contract_no: SO, contract_type: '销售', partner: CUSTOMER, signed_date: '2024-02-01', model_code: 'NOPE', quantity: '1', unit_price: '1' },
-      { contract_no: `${SO}-2`, contract_type: '销售', partner: CUSTOMER, hospital: `${HOSPITAL}-不存在`, project_name: 'P', signed_date: '2024-02-01', warranty_start_date: '2024-03-01', warranty_end_date: '2027-02-28', model_code: P_CAB, quantity: '1', unit_price: '1', owner: U.E.mobile },
+      { contract_no: `${SO}-2`, contract_type: '销售', partner: CUSTOMER, hospital: `${HOSPITAL}-不存在`, project_name: 'P', signed_date: '2024-02-01', warranty_start_date: '2024-03-01', warranty_end_date: '2027-02-28', model_code: P_CAB, quantity: '1', unit_price: '1', owner: '13999999999' },
     ]);
     const e = errorsOf(pv);
     expect(e[0]).toContain('已执行数量 11 超过数量 10');
@@ -322,7 +322,7 @@ describe('期初数据导入（WP3）', () => {
     expect(e[2]).toContain('销售合同医院必填');
     expect(e[2]).toContain('物料“NOPE”不存在');
     expect(e[3]).toContain('医院“' + `${HOSPITAL}-不存在` + '”不存在');
-    expect(e[3]).toContain('合同负责人需具有合同发起人或部门负责人角色');
+    expect(e[3]).toContain('合同负责人');
   });
 
   it('合同：执行一半的采购合同直接为已审核，带已入库、已付款、已到票；剩余可正常入库，不能超出；冲红不低于期初', async () => {

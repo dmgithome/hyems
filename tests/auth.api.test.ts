@@ -252,11 +252,12 @@ describe('用户体系（EMS_AUTH_MODE=on）', () => {
     expect((await users.A.client.call('/delegations', { method: 'POST', body: { user_id: users.B.id, delegate_user_id: users.W.id, start_at: start, end_at: end } })).status).toBe(403);
   });
 
-  it('移交合同负责人：需移交权限，接收人需为合同发起人或部门负责人', async () => {
+  it('移交合同负责人：需移交权限，可直接指定任意在职用户，非在职用户拒绝', async () => {
     const contract = await createPurchase(users.A.client);
     expect((await users.A.client.call(`/purchase-contracts/${contract.id}/owner`, { method: 'PUT', body: { owner_id: users.B.id } })).status).toBe(403);
-    const wrong = await admin.call(`/purchase-contracts/${contract.id}/owner`, { method: 'PUT', body: { owner_id: users.W.id } });
-    expect(wrong.status).toBe(400);
+    expect((await admin.call(`/purchase-contracts/${contract.id}/owner`, { method: 'PUT', body: { owner_id: 999999 } })).status).toBe(400);
+    // 直接指定任意在职人员（如库管 W）均可成功，不再强制绑定特定角色
+    await admin.ok(`/purchase-contracts/${contract.id}/owner`, { method: 'PUT', body: { owner_id: users.W.id, reason: '临时跟进' } });
     await admin.ok(`/purchase-contracts/${contract.id}/owner`, { method: 'PUT', body: { owner_id: users.B.id, reason: '分工调整' } });
     const listB = await users.B.client.ok<any[]>('/purchase-contracts');
     expect(listB.some((c) => c.id === contract.id)).toBe(true);
@@ -342,6 +343,168 @@ describe('用户体系（EMS_AUTH_MODE=on）', () => {
   it('不能停用自己', async () => {
     const me = await admin.ok<any>('/auth/me');
     expect((await admin.call(`/users/${me.id}/disable`, { method: 'POST', body: {} })).status).toBe(400);
+  });
+
+  it('指派即放行：仅只读/无合同查看权限的人员被直接指定为审批人时，可只读查看该合同明细与金额并完成审批', async () => {
+    await admin.ok('/roles', {
+      method: 'POST',
+      body: { code: 'PURE_EMPTY', name: '纯空白权限包', permissions: ['product.view'], default_scope: 'SELF' },
+    });
+    const reviewer = await createUser('R', ['PURE_EMPTY']);
+    const product = await admin.ok<{ id: number }>('/products', {
+      method: 'POST',
+      body: { model_code: `M-ASSIGN-${randomUUID().slice(0, 6)}`, model_name: '指派放行测试型号', bom: [], standard_price: 80 },
+    });
+    const otherContract = await createPurchase(users.B.client, { total_amount: 80 });
+    await users.B.client.ok(`/purchase-contracts/${otherContract.id}/lines`, {
+      method: 'POST', body: { product_model_id: product.id, quantity: 1, unit_price: 80 },
+    });
+    // 未被指派时：列表 403，单据子表 403
+    expect((await reviewer.client.call('/purchase-contracts')).status).toBe(403);
+    expect((await reviewer.client.call(`/purchase-contracts/${otherContract.id}/lines`)).status).toBe(403);
+
+    // 直接指定 reviewer 为审批人
+    await admin.ok('/contract-flows/config/PURCHASE', {
+      method: 'PUT',
+      body: {
+        steps: [{ name: '直接指定人审批', kind: 'APPROVE', handler_type: 'USERS', handler_user_ids: [reviewer.id], pass_mode: 'ANY', overdue_action: 'REMIND', enabled: true }],
+        settings: { change_step_seqs: 'ALL' },
+      },
+    });
+    const assigned = await createPurchase(users.B.client, { total_amount: 160 });
+    await users.B.client.ok(`/purchase-contracts/${assigned.id}/lines`, {
+      method: 'POST', body: { product_model_id: product.id, quantity: 2, unit_price: 80 },
+    });
+    await users.B.client.ok(`/contracts/purchase/${assigned.id}/flow/submit`, { method: 'POST', body: {} });
+
+    // 被指派后：整表列表仍 403，但所经办单据的明细、款项、流程、手机摘要均可正常读取且审批人可见金额
+    expect((await reviewer.client.call('/purchase-contracts')).status).toBe(403);
+    expect((await reviewer.client.call(`/purchase-contracts/${otherContract.id}/lines`)).status).toBe(403);
+    const lines = await reviewer.client.ok<any[]>(`/purchase-contracts/${assigned.id}/lines`);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].unit_price).toBe(80);
+    expect((await reviewer.client.call(`/contracts/purchase/${assigned.id}/payment-terms`)).status).toBe(200);
+    const summary = await reviewer.client.ok<any>(`/mobile/contracts/purchase/${assigned.id}/summary`);
+    expect(summary.contract.total_amount).toBe(160);
+
+    const flow = await reviewer.client.ok<any>(`/contracts/purchase/${assigned.id}/flow`);
+    expect(flow.my_tasks).toHaveLength(1);
+    await reviewer.client.ok(`/flow-tasks/${flow.my_tasks[0].id}/approve`, { method: 'POST', body: { comment: '指派即放行通过' } });
+  });
+
+  it('医院运维档案指派自动映射数据范围 + 维修技术员绑定真实用户 + 离职全量交接', async () => {
+    const customer = await admin.ok<{ id: number }>('/companies', { method: 'POST', body: { name: '直派客户', type_code: 'CUSTOMER' } });
+    const h1 = await admin.ok<{ id: number }>('/companies', {
+      method: 'POST',
+      body: { name: '直派一院', type_code: 'TERMINAL_CUSTOMER', linked_customer_ids: [customer.id], primary_customer_id: customer.id },
+    });
+    const h2 = await admin.ok<{ id: number }>('/companies', {
+      method: 'POST',
+      body: { name: '直派二院', type_code: 'TERMINAL_CUSTOMER', linked_customer_ids: [customer.id], primary_customer_id: customer.id },
+    });
+    const prod = await admin.ok<{ id: number }>('/products', {
+      method: 'POST',
+      body: { model_code: `M-SITE-${randomUUID().slice(0, 6)}`, model_name: '医院档案联动柜', bom: [], standard_price: 100 },
+    });
+    // 创建两位仅 SELF 范围的工程师（不手工在 user_data_scopes 勾选医院）
+    const eng1 = await createUser('E1', ['ENGINEER'], { data_scopes: [{ scope_type: 'SELF' }] });
+    const eng2 = await createUser('E2', ['ENGINEER'], { data_scopes: [{ scope_type: 'SELF' }] });
+
+    // 入库 2 台设备并分别销售出库到一院、二院
+    const po = await createPurchase(admin, { total_amount: 200 });
+    const poLine = await admin.ok<{ id: number }>(`/purchase-contracts/${po.id}/lines`, {
+      method: 'POST', body: { product_model_id: prod.id, quantity: 2, unit_price: 100 },
+    });
+    await admin.ok('/contract-flows/config/PURCHASE', {
+      method: 'PUT',
+      body: { steps: [{ name: '审批', kind: 'APPROVE', handler_type: 'USERS', handler_user_ids: [eng1.id], pass_mode: 'ANY', overdue_action: 'REMIND', enabled: true }], settings: { change_step_seqs: 'ALL' } },
+    });
+    await admin.ok(`/contracts/purchase/${po.id}/flow/submit`, { method: 'POST', body: {} });
+    const poFlow = await eng1.client.ok<any>(`/contracts/purchase/${po.id}/flow`);
+    await eng1.client.ok(`/flow-tasks/${poFlow.my_tasks[0].id}/approve`, { method: 'POST', body: {} });
+    const sn1 = `SN-H1-${randomUUID().slice(0, 6)}`;
+    const sn2 = `SN-H2-${randomUUID().slice(0, 6)}`;
+    await admin.ok(`/purchase-contracts/${po.id}/inbound`, { method: 'POST', body: { contract_line_id: poLine.id, warehouse: '主仓', serial_numbers: [sn1, sn2] } });
+
+    const makeSalesAndShip = async (hid: number, sn: string) => {
+      const sc = await admin.ok<{ id: number }>('/sales-contracts', {
+        method: 'POST',
+        body: {
+          contract_no: `SO-SITE-${randomUUID().slice(0, 6)}`, customer_id: customer.id, terminal_customer_id: hid,
+          project_name: '直派测试', total_amount: 100, signed_date: today, warranty_start_date: today, warranty_end_date: today,
+          lines: [{ product_model_id: prod.id, quantity: 1, unit_price: 100 }],
+        },
+      });
+      await admin.ok('/contract-flows/config/SALES', {
+        method: 'PUT',
+        body: { steps: [{ name: '销售审批', kind: 'APPROVE', handler_type: 'USERS', handler_user_ids: [eng1.id], pass_mode: 'ANY', overdue_action: 'REMIND', enabled: true }], settings: { change_step_seqs: 'ALL' } },
+      });
+      await admin.ok(`/contracts/sales/${sc.id}/flow/submit`, { method: 'POST', body: {} });
+      const sf = await eng1.client.ok<any>(`/contracts/sales/${sc.id}/flow`);
+      await eng1.client.ok(`/flow-tasks/${sf.my_tasks[0].id}/approve`, { method: 'POST', body: {} });
+      const sLines = await admin.ok<any[]>(`/sales-contracts/${sc.id}/lines`);
+      await admin.ok(`/sales-contracts/${sc.id}/outbound`, { method: 'POST', body: { contract_line_id: sLines[0].id, serial_numbers: [sn] } });
+      return sc.id;
+    };
+    await makeSalesAndShip(h1.id, sn1);
+    await makeSalesAndShip(h2.id, sn2);
+
+    const r1 = await admin.ok<{ id: number }>('/repairs', { method: 'POST', body: { deviceSn: sn1, issue: '一院报修', problem_category: 'HARDWARE', customerId: customer.id, terminalCustomerId: h1.id } });
+    const r2 = await admin.ok<{ id: number }>('/repairs', { method: 'POST', body: { deviceSn: sn2, issue: '二院报修', problem_category: 'HARDWARE', customerId: customer.id, terminalCustomerId: h2.id } });
+
+    // 指派医院档案前：eng2（仅 SELF）看不到任何一院/二院报修
+    expect(await eng2.client.ok<any[]>('/repairs')).toHaveLength(0);
+
+    // 在一院运维档案将 eng1 设为默认工程师、eng2 设为驻场人员 -> 自动获得一院可见范围，仍看不到二院
+    await admin.ok(`/site-profiles/${h1.id}`, {
+      method: 'PUT',
+      body: { hospital_owner_name: '李主任', hospital_owner_phone: '13900008888', engineer_id: eng1.id, site_staff_ids: [eng2.id] },
+    });
+    const eng2Repairs = await eng2.client.ok<any[]>('/repairs');
+    expect(eng2Repairs.map((x) => x.id)).toEqual([r1.id]);
+    expect((await eng2.client.call(`/repairs/${r2.id}`)).status).toBe(404);
+
+    // 维修技术员绑定真实在职用户：拒绝不存在的用户与乱填假名，成功绑定同步 technician_id / technician / owner_id
+    expect((await admin.call(`/repairs/${r1.id}`, { method: 'PUT', body: { technician_id: 999999 } })).status).toBe(400);
+    expect((await admin.call(`/repairs/${r1.id}`, { method: 'PUT', body: { technician: '不存在的张三' } })).status).toBe(400);
+    const bound = await admin.ok<any>(`/repairs/${r1.id}`, { method: 'PUT', body: { technician_id: eng1.id } });
+    expect(bound).toMatchObject({ technician_id: eng1.id, technician: eng1.name, owner_id: eng1.id });
+
+    // 再把 eng1 配置到仓储确认、仓库负责人、提醒规则指定人员中，验证离职全量扫描与一键原子交接
+    await admin.ok('/confirm-configs/SCRAP', {
+      method: 'PUT',
+      body: { steps: [{ name: '鉴定', handler_type: 'USERS', handler_user_ids: [eng1.id], time_limit: 1, time_unit: 'WORK_DAY', overdue_action: 'REMIND', enabled: true }] },
+    });
+    const whs = await admin.ok<any[]>('/warehouses');
+    const mainWh = whs.find((w) => !w.system)!;
+    await admin.ok(`/warehouses/${mainWh.id}`, { method: 'PUT', body: { name: mainWh.name, manager_ids: [eng1.id] } });
+    await admin.ok('/reminder-rules/LOW_STOCK', {
+      method: 'PUT',
+      body: { enabled: true, params: {}, receivers: ['EVENT_RECEIVERS', { user: eng1.id }], must_reach: false, sms_receipt: false },
+    });
+
+    const preview = await admin.ok<any>(`/users/${eng1.id}/handover-preview`);
+    expect(preview.pending_task_count).toBeGreaterThanOrEqual(1); // 未结维修工单 r1
+    expect(preview.assignment_count).toBeGreaterThanOrEqual(5); // 采购流程 + 销售流程 + 报废确认 + 一院档案 + 主仓负责人 + 提醒规则
+    expect((await admin.call(`/users/${eng1.id}/disable`, { method: 'POST', body: {} })).status).toBe(409);
+
+    await admin.ok(`/users/${eng1.id}/disable`, {
+      method: 'POST',
+      body: { task_receiver_id: eng2.id, assignment_receiver_id: eng2.id },
+    });
+
+    // 验证未结工单与全部 5 类长期直接指派配置已原子替换为 eng2（且 site_staff_ids 自动去重）
+    expect(await admin.ok<any>(`/repairs/${r1.id}`)).toMatchObject({ technician_id: eng2.id, technician: eng2.name, owner_id: eng2.id });
+    expect((await admin.ok<any>('/contract-flows/config/PURCHASE')).steps[0].handler_user_ids).toEqual([eng2.id]);
+    expect((await admin.ok<any[]>('/confirm-configs/SCRAP'))[0].handler_user_ids).toEqual([eng2.id]);
+    const h1Profile = await admin.ok<any>(`/site-profiles/${h1.id}`);
+    expect(h1Profile.engineer_id).toBe(eng2.id);
+    expect(h1Profile.site_staff_ids).toEqual([eng2.id]);
+    const updatedMainWh = (await admin.ok<any[]>('/warehouses')).find((w) => w.id === mainWh.id)!;
+    expect(updatedMainWh.manager_ids).toEqual([eng2.id]);
+    const lowStockRule = (await admin.ok<any>('/reminder-rules')).rules.find((r: any) => r.code === 'LOW_STOCK');
+    expect(lowStockRule.receivers).toContainEqual({ user: eng2.id });
+    expect(lowStockRule.receivers).not.toContainEqual({ user: eng1.id });
   });
 
   it('路由权限表覆盖全部 /api 接口', async () => {

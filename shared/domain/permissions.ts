@@ -107,22 +107,22 @@ const codesByPrefix = (...prefixes: string[]) =>
 const viewCodes = () => PERMISSIONS.filter((p) => p.code.endsWith('.view')).map((p) => p.code);
 
 export const ADMIN_ROLE = 'ADMIN';
-/** 可担任合同负责人的角色（需求 5.4） */
-export const CONTRACT_OWNER_ROLES = ['CONTRACT_OWNER', 'DEPT_HEAD'];
+/** 已废弃的流程动作伪角色（启动时自动清理并迁移存量绑定至只读） */
+export const LEGACY_PSEUDO_ROLES = ['APPROVER', 'SEAL_KEEPER'] as const;
 
 export const BUILTIN_ROLES: BuiltinRoleDef[] = [
   { code: ADMIN_ROLE, name: '系统管理员', description: '全部权限，不可修改', permissions: 'ALL', defaultScope: 'ALL' },
   {
     code: 'DEPT_HEAD',
-    name: '部门负责人',
-    description: '全部业务查看与编辑、干预在途合同、移交负责人、冲红、报表',
+    name: '部门主管',
+    description: '全部业务查看与编辑、干预在途流程、移交负责人、冲红、报表与月报',
     permissions: PERMISSIONS.map((p) => p.code).filter((c) => !c.startsWith('system.') && c !== 'flow.config.manage'),
     defaultScope: 'DEPT_TREE',
   },
   {
     code: 'CONTRACT_OWNER',
-    name: '合同发起人',
-    description: '发起与跟进采购、销售合同',
+    name: '商务 / 销售',
+    description: '采购与销售合同创建跟进、合作伙伴、收款登记',
     permissions: [
       ...codesByPrefix('purchase_contract.', 'sales_contract.', 'partner.'),
       'contract.amount.view', 'finance.receipt.register', 'product.view', 'stock.view', 'device.view',
@@ -144,20 +144,6 @@ export const BUILTIN_ROLES: BuiltinRoleDef[] = [
     defaultScope: 'ALL',
   },
   {
-    code: 'APPROVER',
-    name: '审批人',
-    description: '处理分配给自己的审批',
-    permissions: ['purchase_contract.view', 'sales_contract.view'],
-    defaultScope: 'SELF',
-  },
-  {
-    code: 'SEAL_KEEPER',
-    name: '印章管理员',
-    description: '处理用印环节',
-    permissions: ['purchase_contract.view', 'sales_contract.view'],
-    defaultScope: 'SELF',
-  },
-  {
     code: 'WAREHOUSE',
     name: '库管',
     description: '入库、出库、冲红、仓储作业、退货处理、借出',
@@ -168,9 +154,19 @@ export const BUILTIN_ROLES: BuiltinRoleDef[] = [
     defaultScope: 'ALL',
   },
   {
+    code: 'OPS_MANAGER',
+    name: '运维主管',
+    description: '运维档案与计划规则管理、设备与维修管理、特权处置、运维月报与看板',
+    permissions: [
+      ...codesByPrefix('device.', 'repair.', 'site.'),
+      'stock.view', 'stock.issue', 'loan.view', 'product.view', 'report.view',
+    ],
+    defaultScope: 'ALL',
+  },
+  {
     code: 'ENGINEER',
     name: '运维工程师',
-    description: '设备、维修、现场运维、领用',
+    description: '设备、维修、现场运维执行、领用',
     permissions: [
       ...codesByPrefix('device.', 'repair.'), 'stock.view', 'stock.issue', 'loan.view', 'product.view',
       'site.view', 'site.acceptance', 'site.inspect', 'site.training',

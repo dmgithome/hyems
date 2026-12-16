@@ -98,9 +98,8 @@ describe('巡查养护一键批量（WP2）', () => {
     customerId = (await admin.ok<{ id: number }>('/companies', { method: 'POST', body: { name: '客户-WP2', type_code: 'CUSTOMER' } })).id;
     await createUser('E', ['ENGINEER']);
     await createUser('E2', ['ENGINEER']);
-    await createUser('L', ['ENGINEER']);
+    await createUser('L', ['OPS_MANAGER']);
     await createUser('S', ['SITE_STAFF']);
-    await admin.ok('/notify-settings', { method: 'PUT', body: { ops_lead_user_id: U.L.id } });
     for (const cat of ['GZ', 'GW', 'SJ']) {
       products[cat] = (await admin.ok<{ id: number }>('/products', { method: 'POST', body: { model_code: `WP2-${cat}-${randomUUID().slice(0, 4)}`, model_name: `${cat} 柜`, bom: [], standard_price: 1000 } })).id;
       await admin.ok(`/products/${products[cat]}/device-category`, { method: 'PUT', body: { device_category: cat } });

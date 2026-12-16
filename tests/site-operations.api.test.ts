@@ -114,9 +114,8 @@ describe('现场运维（S6）', () => {
     await createUser('W', ['WAREHOUSE'], 'H');
     await createUser('E', ['ENGINEER'], 'H');
     await createUser('E2', ['ENGINEER'], 'H');
-    await createUser('L', ['ENGINEER'], 'H');
+    await createUser('L', ['OPS_MANAGER'], 'H');
     await createUser('S', ['SITE_STAFF'], 'H');
-    await admin.ok('/notify-settings', { method: 'PUT', body: { ops_lead_user_id: U.L.id } });
     // 默认不需要院方确认；本文件覆盖巡查记录的院方确认（短信、异议、未确认关闭），改为需要
     await admin.ok('/system-settings/inspection-confirm-mode', { method: 'PUT', body: { value: 'BATCH' } });
     await admin.ok('/contract-flows/config/PURCHASE', { method: 'PUT', body: { steps: [step({ name: '审批', kind: 'APPROVE' }), step({ name: '全部入库', kind: 'AUTO', auto_condition: 'INBOUND_ALL' })], settings: { change_step_seqs: 'ALL' } } });

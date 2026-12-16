@@ -522,7 +522,7 @@
 - 当前状态：`已落地`
 
 ### `PUT /api/repairs/:id`
-- 必须校验：工单存在；`problem_category`、`status_name` 值有效；`repair_cost` 不能为负；已完成工单只改字段时 409
+- 必须校验：工单存在；`problem_category`、`status_name` 值有效；`repair_cost` 不能为负；已完成工单只改字段时 409；`technician_id` 非空时须为在职用户（派生同步 `technician` 与 `owner_id`）
 - 权限：`repair.edit`；操作人取自登录会话
 - 当前状态：`已落地`
 
@@ -802,7 +802,7 @@
 - 权限：统一由 `backend/auth/routePermissions.ts` 路由权限表拦截，无权限返回 403 并提示缺少的权限名称；未登记的写接口仅系统管理员可用；`tests/auth.api.test.ts` 校验路由表覆盖全部接口
 - 读接口补充：合作伙伴、产品、枚举、自定义字段的列表供各业务下拉选择，登录即可读（金额按下条脱敏）；`/api/stats*` 需 `report.view`；`/api/operation-logs` 需 `system.log.view`，按实体查询时需该实体的查看权限
 - 操作人：一律取会话用户写 `operator` / `operator_id`（`operation_logs`、`contract_logs`、`contract_versions`、收付款与发票、押金、库存流水），忽略请求体 `operator`；合同写 `created_by_id`、`owner_id`、审核通过写 `approved_by` / `approved_by_id`；售后与其他单据写 `created_by_id`、`owner_id`；出入库单写 `created_by_id`、`operator`
-- 数据范围：合同、设备、出入库单、维修、退货、借出、出借合同、一次性采购、优化建议的列表按数据范围过滤；详情与子资源范围外返回 404（`backend/auth/middleware.ts` 的 `SCOPE_GUARDS`）；设备、出入库单按关联合同是否可见判定
+- 数据范围：合同、设备、出入库单、维修、退货、借出、出借合同、一次性采购、优化建议的列表按数据范围过滤；详情与子资源范围外返回 404（`backend/auth/middleware.ts` 的 `SCOPE_GUARDS`）；设备、出入库单按关联合同是否可见判定；被直接指派到合同/报废确认任务的用户对所经办单据具备只读“指派即放行”；医院运维档案（`site_profiles`）指派的默认工程师、调度、驻场人员自动获得对应医院 `TERMINAL_CUSTOMER` 数据范围
 - 金额：无 `contract.amount.view` 时整份响应中的金额字段置空（含版本快照、字段变更记录、描述中的“¥金额”、标记为金额的自定义字段）；写请求含非空金额字段返回 403
 - 当前状态：`已落地`（S2 上线后补“流程审批人可见金额”和“经办可见”的数据来源）
 
@@ -837,9 +837,9 @@
 
 ### `POST /api/users/:id/disable`
 - 权限：`system.user.manage`
-- 规则：不能停用自己；不能停用最后一位系统管理员；有未完成待办或负责中合同时必须指定接手人（合同接手人需具有合同发起人或部门负责人角色），有下属时必须指定新上级（不成环），否则返回 409 并附交接清单
-- 派生：同一事务内转交待办（S2 表存在时）、移交合同负责人（逐份写日志）、更换下属上级、取消相关代理、停用、撤销全部会话
-- 刷新域：审批待办、合同跟踪、用户列表
+- 规则：不能停用自己；不能停用最后一位系统管理员；有未完成待办/未结现场工单（合同流程待办、仓储确认待办、巡查计划、维修工单、现场异常、安装验收、未交盘点）、负责中合同或长期直接指派配置（`contract_flow_steps`、`confirm_flow_configs`、`site_profiles`、`warehouse_managers`、`stocktake_schedules`、`reminder_rules`）时必须指定其他在职接手人，有下属时必须指定新上级（不成环），否则返回 409 并附交接清单
+- 派生：同一事务内全量转交待办与未结工单、替换全部长期直接指派配置中的用户 ID（自动去重）、移交合同负责人（逐份写日志）、更换下属上级、取消相关代理、停用、撤销全部会话
+- 刷新域：审批待办、合同跟踪、用户列表、现场运维、仓储配置
 - 当前状态：`已落地`
 
 ### `POST /api/users/:id/enable`
@@ -855,8 +855,8 @@
 
 ### `POST/PUT/DELETE /api/roles/:code`
 - 权限：`system.role.manage`
-- 规则：编码为大写字母、数字、下划线且唯一；至少一个权限点；权限点必须在代码清单内；`ADMIN` 不可修改；内置角色不可删除；有用户使用时不可删除
-- 派生：内置角色启动时只补新版本新增的默认权限（`role_permission_seeds`），不覆盖管理员的调整（例：“项目驻场”新增 `site.inspect`，巡查养护由驻场完成；已有库补一次，管理员删掉后不再补回）
+- 规则：编码为大写字母、数字、下划线且唯一；至少一个权限点；权限点必须在代码清单内；`default_scope` 在数据范围枚举内（默认 `SELF`）；`ADMIN` 不可修改；内置角色不可删除；有用户使用时不可删除；角色仅作为菜单与操作权限包，不参与流程路由与选人过滤
+- 派生：内置角色启动时只补新版本新增的默认权限（`role_permission_seeds`），不覆盖管理员的调整；历史伪角色 `APPROVER` / `SEAL_KEEPER` 启动时幂等迁移清理
 - 当前状态：`已落地`
 
 ### `POST /api/delegations`、`POST /api/delegations/:id/cancel`
@@ -868,7 +868,7 @@
 
 ### `PUT /api/{purchase|sales}-contracts/:id/owner`
 - 权限：`contract.owner.transfer`
-- 规则：新负责人在职，且具有合同发起人或部门负责人角色
+- 规则：新负责人为任意在职用户（直接指定到人，不限角色）
 - 派生：`owner_id`、变更日志（原负责人 → 新负责人、原因）
 - 当前状态：`已落地`
 
@@ -935,7 +935,7 @@
 - 当前状态：`已落地`
 
 ### `POST /api/contracts/:type/:id/followups`、`/api/followups/:id/done`、`POST /api/contracts/owner-transfer`
-- 规则：跟进内容必填、只增不改；移交需 `contract.owner.transfer`，新负责人在职且具备合同发起人或部门负责人角色
+- 规则：跟进内容必填、只增不改；移交需 `contract.owner.transfer`，新负责人在职（直接指定到人，不限角色）
 - 派生：移交时“合同负责人”环节同步转交，到达时间不变
 - 当前状态：`已落地`
 
@@ -1025,8 +1025,8 @@
 
 ### `GET|PUT /api/me/notify-prefs`、`GET /api/reminder-rules`、`PUT /api/reminder-rules/:code`、`PUT /api/notify-settings`
 - 个人：类别微信 / 短信开关；免打扰时间格式 `HH:MM`（400）
-- 规则：`system.config.manage`；参数为不小于 0 的数字（400）；接收人格式合法且不为空；规则只控制提醒，不改变业务
-- 设置：售后电话、运维负责人（须为在职用户）
+- 规则：`system.config.manage`；参数为不小于 0 的数字（400）；接收人格式合法且不为空（支持直接指定具体在职人员 `{ user: id }` 及 `SITE_MANAGERS`）；规则只控制提醒，不改变业务
+- 设置：售后电话（已移除单点隐藏设置 `ops_lead_user_id`，启动时自动迁移为 `OPS_MANAGER` 角色与 `SITE_MANAGERS` 接收组）
 - 当前状态：`已落地`
 
 ### 微信：`GET /api/wechat/oauth/start | callback`（免登录）、`POST /api/wechat/bind | unbind`、`GET /api/wechat/jssdk-config`
@@ -1162,7 +1162,7 @@
 - 当前状态：`已落地`
 
 ### 确认环节 `GET/PUT /api/confirm-configs/:bizType`、`GET /api/confirm-tasks`、`POST /api/confirm-tasks/:id/approve | return | reject | transfer | intervene`
-- 配置：报废、让步接收、盘点差异各一条环节清单；每环节只配名称、处理人（指定人员 / 发起人上级 / 仓库负责人 / 运维负责人）、时限、超时（提醒 / 转交）、金额门槛；启用的“指定人员”环节须选人且在职；允许一个环节都不启用或清空（WP4，小仓库常用）
+- 配置：报废、让步接收、盘点差异各一条环节清单；每环节只配名称、处理人（指定人员 / 发起人上级 / 仓库负责人）、时限、超时（提醒 / 转交）、金额门槛；启用的“指定人员”环节须选人且在职；允许一个环节都不启用或清空（WP4，小仓库常用）
 - 全部关闭时（`confirmStepsOff`）：发起时照样建确认记录，日志记 `SUBMIT`、`DIRECT`（“未配置确认环节，直接生效”）、`APPROVED`，业务在同一事务内直接生效——报废直接报废出库、让步接收直接移入目标仓库、盘点差异直接生成调整单
 - 规则：只有当前处理人能处理；退回、不同意、转交原因必填；处理人仅为发起人、或与上一环节同一人时自动通过；找不到处理人交系统管理员并提醒；代理期内转给代理人；超时提醒、超时转交（截止时间从转交时刻重算）；管理员（`flow.intervene`）可换人、跳过；发起人可撤回；业务金额低于门槛的环节跳过；停用交接时待办一并转给接手人
 - 派生：日志 `confirm_logs`；事件 到达 / 快到期 / 超时 / 转交 / 结果 / 找不到处理人
@@ -1306,9 +1306,9 @@
 - 当前状态：`已落地`
 
 ### 运维月报 `GET /api/monthly-reports`、`GET/PUT /:month`、`POST /:month/regenerate | finalize | reopen`、`GET /:month/print`；台账 `GET /api/ledgers/hw-tz-01 | hw-tz-02 | hw-tz-03`
-- 规则：编辑仅运维负责人或部门负责人；定稿仅部门负责人，未达标指标须填原因；定稿后只读（409），撤回定稿须原因并留痕；人工补充条目须有内容
+- 规则：编辑、重新计算、定稿、撤回定稿需具备 `site.manage` 现场运维管理权限；未达标指标定稿须填原因；定稿后只读（409），撤回定稿须原因并留痕；人工补充条目须有内容
 - 派生：每月 1 日生成上月草稿；13 项指标按 HW-TZ-04 口径计算，分母为 0 显示“—”（Property 7）；第 1、2、8 项分母不含当月 / 当季计划为“返厂免检”且没做的设备（WP5）；台账计划状态含“返厂免检”，备注列写原因；本月完成工作取工单、验收、培训、巡查养护，下月计划取未完成计划、年度计划、补考；重新计算保留人工条目与原因；台账按 HW-TZ-01～03 列导出（CSV 打包 ZIP，手机号脱敏）
-- 权限：`report.view`
+- 权限：查看 `report.view`；写操作 `site.manage`
 - 当前状态：`已落地`
 
 ---
@@ -1340,7 +1340,7 @@
 - 派生：经 `postStockDocument` 生成一张“期初入库”单（`business_type = 'OPENING'`，`ref_type = 'IMPORT_BATCH'`）；序列号新建设备档案（`source = 'OPENING'`），按入库日期写库龄（`inbound_at`）；备注写设备操作日志
 
 ### 未执行完的合同 `contracts`
-- 规则：每行一条明细，按合同编号分组；同一合同的表头列（类型、签约对象、医院、项目、日期、负责人、已收付、已开票、备注）可只填第一行，填写的须一致（`groupContractRows`）；类型、签约对象、签订日期必填，销售另须医院、项目名称、质保起止（`contractGroupErrors`）；签约对象为供应商 / 客户且不重名；医院须属于该客户；合同负责人为在职且具有合同发起人或部门负责人角色（`validateContractOwner`）；合同编号在该类合同中不存在；物料存在，序列号物料数量与已执行数量为整数；已执行数量 ≤ 数量；合同金额 = Σ 数量 × 单价 > 0；已付款 / 已收款、已到票 / 已开票 ≤ 合同金额；入参再过一遍 `purchaseContractCreateSchema` / `salesContractCreateSchema`
+- 规则：每行一条明细，按合同编号分组；同一合同的表头列（类型、签约对象、医院、项目、日期、负责人、已收付、已开票、备注）可只填第一行，填写的须一致（`groupContractRows`）；类型、签约对象、签订日期必填，销售另须医院、项目名称、质保起止（`contractGroupErrors`）；签约对象为供应商 / 客户且不重名；医院须属于该客户；合同负责人为任意在职系统用户（`validateContractOwner`）；合同编号在该类合同中不存在；物料存在，序列号物料数量与已执行数量为整数；已执行数量 ≤ 数量；合同金额 = Σ 数量 × 单价 > 0；已付款 / 已收款、已到票 / 已开票 ≤ 合同金额；入参再过一遍 `purchaseContractCreateSchema` / `salesContractCreateSchema`
 - 派生：经新建合同接口同一套逻辑（`createPurchaseContract` / `createSalesContract`）建草稿；明细已执行数量写 `delivered_quantity` / `shipped_quantity`，同时记 `opening_delivered_quantity` / `opening_shipped_quantity`（入库 / 出库冲红不会把执行数量冲到期初值以下）；已收付款、发票各写一条 `record_kind = 'OPENING'` 的记录（日期为“截至日期”，不填为导入当天）（收款直接为已确认，发票号“期初-合同编号”），合同聚合值由记录重算；经流程引擎 `importApproved` 变为已审核：审批环节与当前执行点之前的办理环节记为通过（备注“期初导入”、不发待办），已满足条件的自动环节完成，从第一个条件未满足的自动环节起照常到达，提交后 `recheckAuto`；之后入库 / 出库、收付款按正常规则，剩余数量以合同明细为准
 - 截至日期（可不填）：已收付款、已开票累计到哪天，作为期初记录的日期；不晚于今天、不早于签订日期，否则报错
 - 说明：已执行数量只计入合同执行，不生成库存；对应的在库设备、医院在用设备另行导入

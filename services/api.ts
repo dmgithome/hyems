@@ -16,7 +16,7 @@ import {
     TerminalCustomerStats,
     ContractVersion,
     // 出借合同和押金管理类型
-    LoanContract, DepositRecord, LoanContractStatus, DepositRecordType
+    LoanContract, DepositRecord, LoanContractStatus, DepositRecordType, DataScopeType
 } from '../types';
 import type {
     PurchaseContractCreateInput,
@@ -597,15 +597,16 @@ export const api = {
     updateDepartment: (id: number, data: { name: string; parent_id: number | null; sort_order?: number }) =>
         mutate<Department>(`/departments/${id}`, json('PUT', data), ['users']),
     deleteDepartment: (id: number) => mutate<{ success: boolean }>(`/departments/${id}`, json('DELETE'), ['users']),
-    /** 选人列表：只含在职用户，可按角色过滤 */
-    getUserOptions: (params: { q?: string; role?: string[]; department_id?: number } = {}) => {
+    /** 选人列表：只含在职用户，可按角色或权限点过滤 */
+    getUserOptions: (params: { q?: string; role?: string[]; permission?: string[]; department_id?: number } = {}) => {
         const qs = new URLSearchParams();
         if (params.q) qs.set('q', params.q);
         if (params.role?.length) qs.set('role', params.role.join(','));
+        if (params.permission?.length) qs.set('permission', params.permission.join(','));
         if (params.department_id) qs.set('department_id', String(params.department_id));
         return request(`/users?${qs.toString()}`) as Promise<UserSummary[]>;
     },
-    getUsers: (params: { q?: string; role?: string; department_id?: number; status?: string } = {}) => {
+    getUsers: (params: { q?: string; role?: string; permission?: string; department_id?: number; status?: string } = {}) => {
         const qs = new URLSearchParams();
         Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== '' && v !== null) qs.set(k, String(v)); });
         return request(`/users?${qs.toString()}`) as Promise<UserDetail[]>;
@@ -615,14 +616,14 @@ export const api = {
     updateUser: (id: number, data: UserInput) => mutate<UserDetail>(`/users/${id}`, json('PUT', data), ['users']),
     resetUserPassword: (id: number) => mutate<{ initial_password: string }>(`/users/${id}/reset-password`, json('POST'), ['users']),
     getHandoverPreview: (id: number) => request(`/users/${id}/handover-preview`) as Promise<HandoverPreview>,
-    disableUser: (id: number, data: { task_receiver_id?: number | null; contract_receiver_id?: number | null; new_manager_id?: number | null }) =>
-        mutate<{ success: boolean }>(`/users/${id}/disable`, json('POST', data), ['users', 'contracts']),
+    disableUser: (id: number, data: { task_receiver_id?: number | null; contract_receiver_id?: number | null; new_manager_id?: number | null; assignment_receiver_id?: number | null }) =>
+        mutate<{ success: boolean }>(`/users/${id}/disable`, json('POST', data), ['users', 'contracts', 'warehouse', 'site', 'stocktake', 'confirm']),
     enableUser: (id: number) => mutate<UserDetail>(`/users/${id}/enable`, json('POST'), ['users']),
     getRoles: () => request('/roles') as Promise<Role[]>,
     getPermissions: () => request('/permissions') as Promise<PermissionDef[]>,
-    createRole: (data: { code?: string; name: string; description?: string; permissions: string[] }) =>
+    createRole: (data: { code?: string; name: string; description?: string; default_scope?: DataScopeType; permissions: string[] }) =>
         mutate<Role>('/roles', json('POST', data), ['users']),
-    updateRole: (code: string, data: { name: string; description?: string; permissions: string[] }) =>
+    updateRole: (code: string, data: { name: string; description?: string; default_scope?: DataScopeType; permissions: string[] }) =>
         mutate<Role>(`/roles/${code}`, json('PUT', data), ['users']),
     deleteRole: (code: string) => mutate<{ success: boolean }>(`/roles/${code}`, json('DELETE'), ['users']),
     getDelegations: (all = false) => request(`/delegations${all ? '?all=1' : ''}`) as Promise<Delegation[]>,
@@ -917,9 +918,9 @@ export const api = {
     printDeviceLabels: (data: { device_ids?: number[]; serial_numbers?: string[]; layout?: 'LABEL' | 'A4' }) =>
         request('/device-labels', json('POST', data)) as Promise<{ count: number; html: string }>,
     // 提醒规则与通知设置（S4）
-    getReminderRules: () => request('/reminder-rules') as Promise<{ rules: any[]; channels: Array<{ channel: string; configured: boolean; failed_7d: number }>; settings: { after_sales_phone: string; ops_lead_user_id: number | null } }>,
+    getReminderRules: () => request('/reminder-rules') as Promise<{ rules: any[]; channels: Array<{ channel: string; configured: boolean; failed_7d: number }>; settings: { after_sales_phone: string } }>,
     updateReminderRule: (code: string, data: Record<string, unknown>) => request(`/reminder-rules/${code}`, json('PUT', data)),
-    updateNotifySettings: (data: { after_sales_phone?: string; ops_lead_user_id?: number | null }) => request('/notify-settings', json('PUT', data)),
+    updateNotifySettings: (data: { after_sales_phone?: string }) => request('/notify-settings', json('PUT', data)),
     unbindUserWechat: (userId: number) => mutate<{ success: boolean }>('/wechat/unbind', json('POST', { user_id: userId }), ['users']),
     
     getReturnOrders: () => request('/returns'),

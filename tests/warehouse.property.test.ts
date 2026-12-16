@@ -425,7 +425,7 @@ describe('WP4 仓储简化规则', () => {
   const stepArb = fc.record({
     seq: fc.nat(5),
     name: fc.constantFrom('鉴定', '审批', '财务确认'),
-    handler_type: fc.constantFrom<ConfirmHandlerType>('SUBMITTER_MANAGER', 'WAREHOUSE_MANAGER', 'OPS_LEAD'),
+    handler_type: fc.constantFrom<ConfirmHandlerType>('SUBMITTER_MANAGER', 'WAREHOUSE_MANAGER', 'USERS'),
     handler_user_ids: fc.constant([] as number[]),
     overdue_action: fc.constant('REMIND' as const),
     min_amount: fc.option(fc.integer({ min: 0, max: 20000 }), { nil: null }),

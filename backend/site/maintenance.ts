@@ -280,7 +280,7 @@ export class MaintenanceService extends SiteCore {
         }
       }
       for (const t of missingExecutor) {
-        this.emit('SITE_PROFILE_INCOMPLETE', { bizType: 'SITE_PROFILE', bizId: t, receivers: [this.deps.opsLeadId() ?? 0], payload: { terminal_customer_id: t, terminal_customer_name: this.terminalName(t), gaps: ['驻场人员或默认运维工程师'], dedupe_key: `SITE_PROFILE_INCOMPLETE:${t}:${today}` } });
+        this.emit('SITE_PROFILE_INCOMPLETE', { bizType: 'SITE_PROFILE', bizId: t, receivers: this.deps.siteManagerIds(), payload: { terminal_customer_id: t, terminal_customer_name: this.terminalName(t), gaps: ['驻场人员或默认运维工程师'], dedupe_key: `SITE_PROFILE_INCOMPLETE:${t}:${today}` } });
       }
     });
     return { created, exempted };
@@ -763,7 +763,7 @@ export class MaintenanceService extends SiteCore {
         ON CONFLICT (year, device_id) DO UPDATE SET reason = 'NOT_FOUND', status = 'PENDING', handler_id = excluded.handler_id, source_ref = excluded.source_ref
       `).run(year, terminal, d.id, this.engineerOf(terminal), `巡查 ${id}`);
       this.deps.logDevice(d.id, `现场找不到设备：${String(input.description).trim()}`);
-      this.emit('DEVICE_NOT_FOUND', { bizType: 'DEVICE', bizId: d.id, receivers: [this.deps.opsLeadId() ?? 0, ...this.siteStaff(terminal)], payload: { sn: d.serial_number, model_name: d.model_name, terminal_customer_name: this.terminalName(terminal), description: input.description } });
+      this.emit('DEVICE_NOT_FOUND', { bizType: 'DEVICE', bizId: d.id, receivers: [...this.deps.siteManagerIds(), ...this.siteStaff(terminal)], payload: { sn: d.serial_number, model_name: d.model_name, terminal_customer_name: this.terminalName(terminal), description: input.description } });
     });
     return this.recordView(id);
   }
@@ -912,7 +912,7 @@ export class MaintenanceService extends SiteCore {
           continue;
         }
         this.db.prepare(`UPDATE maintenance_plans SET status = 'OVERDUE', overdue_notified_at = ? WHERE id = ?`).run(now.toISOString(), p.id);
-        this.emit('PLAN_OVERDUE', { bizType: 'MAINTENANCE_PLAN', bizId: p.id, receivers: [p.engineer_id ?? 0, this.deps.opsLeadId() ?? 0], payload: this.planPayload(p) });
+        this.emit('PLAN_OVERDUE', { bizType: 'MAINTENANCE_PLAN', bizId: p.id, receivers: [p.engineer_id ?? 0, ...this.deps.siteManagerIds()], payload: this.planPayload(p) });
         overdue++;
       }
     });
@@ -1059,7 +1059,7 @@ export class IssueService extends SiteCore {
           this.db.prepare('UPDATE site_issues SET reminded_on = ? WHERE id = ?').run(today, i.id);
           const lead = !i.lead_notified_at && addDays(i.due_date, 3) <= today;
           if (lead) this.db.prepare('UPDATE site_issues SET lead_notified_at = ? WHERE id = ?').run(now.toISOString(), i.id);
-          this.emit('SITE_ISSUE_OVERDUE', { bizType: 'SITE_ISSUE', bizId: i.id, receivers: [i.owner_id, ...(lead ? [this.deps.opsLeadId() ?? 0] : [])], payload: { ...payload, escalated: lead } });
+          this.emit('SITE_ISSUE_OVERDUE', { bizType: 'SITE_ISSUE', bizId: i.id, receivers: [i.owner_id, ...(lead ? this.deps.siteManagerIds() : [])], payload: { ...payload, escalated: lead } });
           n++;
         }
       }

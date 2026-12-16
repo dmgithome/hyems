@@ -93,10 +93,9 @@ describe('巡查养护由驻场完成（默认不需要院方确认、驻场优�
     rootDeptId = (await admin.ok<any[]>('/departments')).find((d) => d.parent_id === null).id;
     customerId = (await admin.ok<{ id: number }>('/companies', { method: 'POST', body: { name: '客户-驻场', type_code: 'CUSTOMER' } })).id;
     await createUser('E', ['ENGINEER']);
-    await createUser('L', ['ENGINEER']);
+    await createUser('L', ['OPS_MANAGER']);
     await createUser('S1', ['SITE_STAFF']);
     await createUser('S2', ['SITE_STAFF']);
-    await admin.ok('/notify-settings', { method: 'PUT', body: { ops_lead_user_id: U.L.id } });
     productId = (await admin.ok<{ id: number }>('/products', { method: 'POST', body: { model_code: `STAFF-GZ-${randomUUID().slice(0, 4)}`, model_name: '高值柜', bom: [], standard_price: 1000 } })).id;
     await admin.ok(`/products/${productId}/device-category`, { method: 'PUT', body: { device_category: 'GZ' } });
     // 甲：有两位驻场；乙：只有默认工程师；丙：都没有（档案只填了责任人）

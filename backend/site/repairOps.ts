@@ -218,7 +218,7 @@ export class RepairOps extends SiteCore {
       this.db.prepare('UPDATE repair_tickets SET level = ?, level_reason = ? WHERE id = ?').run(Number(level), String(reason).trim(), id);
       this.log(id, Number(level) < Number(t.level ?? 2) ? 'UPGRADE' : 'DOWNGRADE', `${REPAIR_LEVEL_LABELS[(t.level ?? 2) as 1 | 2 | 3]} → ${REPAIR_LEVEL_LABELS[Number(level) as 1 | 2 | 3]}：${reason}`);
       if (Number(level) === 1) {
-        this.emit('REPAIR_LEVEL1', { bizType: 'REPAIR', bizId: id, urgent: true, receivers: [t.technician_id ?? 0, this.deps.opsLeadId() ?? 0, ...this.siteStaff(t.terminal_customer_id)], payload: { repair_id: id, ticket_no: t.ticket_no, model_name: t.product_name, sn: t.device_sn, terminal_customer_name: t.terminal_customer_name, issue: t.issue_description, sms: true } });
+        this.emit('REPAIR_LEVEL1', { bizType: 'REPAIR', bizId: id, urgent: true, receivers: [t.technician_id ?? 0, ...this.deps.siteManagerIds(), ...this.siteStaff(t.terminal_customer_id)], payload: { repair_id: id, ticket_no: t.ticket_no, model_name: t.product_name, sn: t.device_sn, terminal_customer_name: t.terminal_customer_name, issue: t.issue_description, sms: true } });
       }
     });
     return this.view(id);
@@ -375,7 +375,12 @@ export class RepairOps extends SiteCore {
   runScheduler(now = new Date()) {
     const cfg = this.sla();
     const cal = this.deps.calendar();
-    const deptHeads = this.deps.usersOfRole('DEPT_HEAD');
+    const siteManagers = this.deps.siteManagerIds();
+    const interveneLeads = this.deps.warehouse.wh.usersWithPermission('flow.intervene');
+    const managerOf = new Map<number, number | null>(
+      (this.db.prepare(`SELECT u.id, u.manager_id FROM users u LEFT JOIN users m ON m.id = u.manager_id AND m.status = 'ACTIVE'`).all() as any[])
+        .map((r) => [r.id as number, (r.manager_id ?? null) as number | null])
+    );
     const counts = { warned: 0, escalated: 0, onsite: 0, hold: 0 };
     this.tx(() => {
       for (const t of this.db.prepare(`SELECT * FROM repair_tickets WHERE status_id IN ('PENDING', 'PROCESSING')`).all() as any[]) {
@@ -384,25 +389,31 @@ export class RepairOps extends SiteCore {
         const urgent = Number(t.level) === 1;
         const base = { repair_id: t.id, ticket_no: t.ticket_no, model_name: t.product_name, terminal_customer_name: t.terminal_customer_name, level: t.level ?? 2 };
         const responded = Boolean(t.responded_at ?? t.accepted_at);
+        const engId = t.technician_id ?? this.engineerOf(t.terminal_customer_id);
         // 响应到期前 30 分钟提醒工程师
         if (!responded && !t.response_warned_at && s.response.due && Date.parse(s.response.due) - now.getTime() <= 30 * 60_000 && Date.parse(s.response.due) > now.getTime()) {
           this.db.prepare('UPDATE repair_tickets SET response_warned_at = ? WHERE id = ?').run(now.toISOString(), t.id);
-          this.emit('REPAIR_RESPONSE_DUE', { bizType: 'REPAIR', bizId: t.id, urgent, receivers: [t.technician_id ?? this.engineerOf(t.terminal_customer_id) ?? 0], payload: { ...base, due_at: s.response.due } });
+          this.emit('REPAIR_RESPONSE_DUE', { bizType: 'REPAIR', bizId: t.id, urgent, receivers: [engId ?? 0], payload: { ...base, due_at: s.response.due } });
           counts.warned++;
         }
-        // 无人响应：超时升级运维负责人，再过 2 小时升级部门负责人
+        // 无人响应：超时升级运维主管，再过 2 小时升级直属上级 / 流程干预主管（不硬编码角色编码）
         const stage = responded ? 0 : escalationStage({ reported_at: reported }, cfg, now);
         if (stage > Number(t.escalation_level || 0)) {
           this.db.prepare('UPDATE repair_tickets SET escalation_level = ? WHERE id = ?').run(stage, t.id);
-          this.log(t.id, 'ESCALATE', stage === 1 ? '响应超时，升级给运维负责人' : '响应超时 2 小时，升级给部门负责人');
+          this.log(t.id, 'ESCALATE', stage === 1 ? '响应超时，升级给运维主管' : '响应超时 2 小时，升级给上级主管');
+          const directMgr = engId ? managerOf.get(engId) ?? null : null;
           this.emit('REPAIR_ESCALATED', {
             bizType: 'REPAIR', bizId: t.id, urgent,
-            receivers: escalationTargets(stage, { engineer_id: t.technician_id ?? this.engineerOf(t.terminal_customer_id), ops_lead_id: this.deps.opsLeadId(), dept_head_ids: deptHeads }),
+            receivers: escalationTargets(stage, {
+              engineer_id: engId,
+              site_manager_ids: siteManagers,
+              escalate_manager_ids: directMgr ? [directMgr, ...interveneLeads] : interveneLeads,
+            }),
             payload: { ...base, stage, overdue_minutes: s.response.overdue_minutes },
           });
           counts.escalated++;
         }
-        // 到场：到期前 12 小时提醒；超时提醒运维负责人
+        // 到场：到期前 12 小时提醒；超时提醒运维主管
         if (s.onsite.due && !t.onsite_at && t.need_onsite) {
           const left = Date.parse(s.onsite.due) - now.getTime();
           if (!t.onsite_warned_at && left <= 12 * 3_600_000 && left > 0) {
@@ -411,15 +422,15 @@ export class RepairOps extends SiteCore {
             counts.onsite++;
           } else if (!t.onsite_overdue_at && left <= 0) {
             this.db.prepare('UPDATE repair_tickets SET onsite_overdue_at = ? WHERE id = ?').run(now.toISOString(), t.id);
-            this.log(t.id, 'ONSITE_OVERDUE', '到场超时，升级给运维负责人');
-            this.emit('REPAIR_ONSITE_OVERDUE', { bizType: 'REPAIR', bizId: t.id, urgent, receivers: [t.technician_id ?? 0, this.deps.opsLeadId() ?? 0], payload: { ...base, overdue_minutes: s.onsite.overdue_minutes } });
+            this.log(t.id, 'ONSITE_OVERDUE', '到场超时，升级给运维主管');
+            this.emit('REPAIR_ONSITE_OVERDUE', { bizType: 'REPAIR', bizId: t.id, urgent, receivers: [t.technician_id ?? 0, ...siteManagers], payload: { ...base, overdue_minutes: s.onsite.overdue_minutes } });
             counts.onsite++;
           }
         }
-        // 挂起超过 N 个工作日提醒运维负责人
+        // 挂起超过 N 个工作日提醒运维主管
         if (t.hold_started_at && !t.hold_alerted_at && addWorkHours(t.hold_started_at, cfg.hold_alert_workdays * dailyWorkHours(cal), cal).getTime() <= now.getTime()) {
           this.db.prepare('UPDATE repair_tickets SET hold_alerted_at = ? WHERE id = ?').run(now.toISOString(), t.id);
-          this.emit('REPAIR_HOLD_LONG', { bizType: 'REPAIR', bizId: t.id, receivers: [this.deps.opsLeadId() ?? 0, t.technician_id ?? 0], payload: { ...base, hold_reason: HOLD_REASON_LABELS[t.hold_reason] ?? t.hold_reason, since: t.hold_started_at } });
+          this.emit('REPAIR_HOLD_LONG', { bizType: 'REPAIR', bizId: t.id, receivers: [...siteManagers, t.technician_id ?? 0], payload: { ...base, hold_reason: HOLD_REASON_LABELS[t.hold_reason] ?? t.hold_reason, since: t.hold_started_at } });
           counts.hold++;
         }
       }
@@ -433,7 +444,7 @@ export class RepairOps extends SiteCore {
     let n = 0;
     for (const o of this.db.prepare(`SELECT * FROM repair_outs WHERE status = 'SENT' AND eta IS NOT NULL AND eta < ? AND COALESCE(overdue_notified_on, '') <> ?`).all(today, today) as any[]) {
       this.db.prepare('UPDATE repair_outs SET overdue_notified_on = ? WHERE id = ?').run(today, o.id);
-      this.emit('REPAIR_OUT_OVERDUE', { bizType: 'REPAIR_OUT', bizId: o.id, receivers: [o.created_by ?? 0, this.deps.opsLeadId() ?? 0], payload: { out_no: o.out_no, eta: o.eta, supplier: (this.db.prepare('SELECT name FROM companies WHERE id = ?').get(o.supplier_id) as any)?.name ?? '' } });
+      this.emit('REPAIR_OUT_OVERDUE', { bizType: 'REPAIR_OUT', bizId: o.id, receivers: [o.created_by ?? 0, ...this.deps.siteManagerIds()], payload: { out_no: o.out_no, eta: o.eta, supplier: (this.db.prepare('SELECT name FROM companies WHERE id = ?').get(o.supplier_id) as any)?.name ?? '' } });
       n++;
     }
     return n;

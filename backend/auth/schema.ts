@@ -2,7 +2,7 @@
 // 用户体系表结构、内置角色、首个管理员
 // --------------------------------------------
 import type Database from 'better-sqlite3';
-import { ADMIN_ROLE, BUILTIN_ROLES } from '../../shared/domain/permissions';
+import { ADMIN_ROLE, BUILTIN_ROLES, LEGACY_PSEUDO_ROLES } from '../../shared/domain/permissions';
 import { validateMobile, validatePasswordStrength } from '../../shared/domain/org';
 import { hashPassword } from './password';
 
@@ -149,10 +149,11 @@ export function initAuthSchema(db: Database.Database) {
   bootstrapAdmin(db);
 }
 
-/** 内置角色幂等写入：已存在的角色只补本版本新增的默认权限，不覆盖管理员的调整 */
+/** 内置角色幂等写入：已存在的角色只补本版本新增的默认权限，不覆盖管理员的调整；自动清理已废弃的流程伪角色 */
 export function seedBuiltinRoles(db: Database.Database) {
   const insRole = db.prepare('INSERT OR IGNORE INTO roles (code, name, description, builtin, default_scope) VALUES (?, ?, ?, 1, ?)');
   const fixRole = db.prepare('UPDATE roles SET builtin = 1, default_scope = COALESCE(default_scope, ?) WHERE code = ?');
+  const renameLegacy = db.prepare('UPDATE roles SET name = ?, description = ? WHERE code = ? AND name = ?');
   const seeded = db.prepare('SELECT 1 FROM role_permission_seeds WHERE role_code = ? AND permission_code = ?');
   const insPerm = db.prepare('INSERT OR IGNORE INTO role_permissions (role_code, permission_code) VALUES (?, ?)');
   const insSeed = db.prepare('INSERT INTO role_permission_seeds (role_code, permission_code) VALUES (?, ?)');
@@ -160,12 +161,28 @@ export function seedBuiltinRoles(db: Database.Database) {
     for (const role of BUILTIN_ROLES) {
       insRole.run(role.code, role.name, role.description, role.defaultScope);
       fixRole.run(role.defaultScope, role.code);
+      if (role.code === 'CONTRACT_OWNER') renameLegacy.run(role.name, role.description, 'CONTRACT_OWNER', '合同发起人');
+      if (role.code === 'DEPT_HEAD') renameLegacy.run(role.name, role.description, 'DEPT_HEAD', '部门负责人');
       if (role.permissions === 'ALL') continue;
       for (const permission of role.permissions) {
         if (seeded.get(role.code, permission)) continue;
         insPerm.run(role.code, permission);
         insSeed.run(role.code, permission);
       }
+    }
+    // 清理旧版“审批人 / 印章管理员”伪角色：存量用户平滑迁移到只读，再移除伪角色
+    const hasUserRoles = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_roles'").get());
+    for (const legacy of LEGACY_PSEUDO_ROLES) {
+      if (hasUserRoles) {
+        const holders = db.prepare('SELECT user_id FROM user_roles WHERE role_code = ?').all(legacy) as Array<{ user_id: number }>;
+        for (const h of holders) {
+          db.prepare("INSERT OR IGNORE INTO user_roles (user_id, role_code) VALUES (?, 'READONLY')").run(h.user_id);
+        }
+        db.prepare('DELETE FROM user_roles WHERE role_code = ?').run(legacy);
+      }
+      db.prepare('DELETE FROM role_permissions WHERE role_code = ?').run(legacy);
+      db.prepare('DELETE FROM role_permission_seeds WHERE role_code = ?').run(legacy);
+      db.prepare('DELETE FROM roles WHERE code = ?').run(legacy);
     }
   })();
 }
@@ -176,17 +193,18 @@ export function ensureRootDepartment(db: Database.Database): number {
   return Number(db.prepare('INSERT INTO departments (name, parent_id, sort_order) VALUES (?, NULL, 0)').run(ROOT_DEPARTMENT_NAME).lastInsertRowid);
 }
 
-/** 用户表为空时按环境变量创建系统管理员；登录模式下未设置则拒绝启动 */
+/** 用户表为空时按环境变量创建首个管理员；登录模式下未设置则拒绝启动 */
 export function bootstrapAdmin(db: Database.Database) {
   const count = (db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c;
   if (count > 0) return;
 
   const mobile = (process.env.EMS_ADMIN_MOBILE || '').trim();
   const password = process.env.EMS_ADMIN_PASSWORD || '';
+  const displayName = (process.env.EMS_ADMIN_NAME || '').trim() || '管理员';
   if (!mobile || !password) {
     if (isAuthOff()) return;
     throw new Error(
-      '系统还没有任何用户。请设置环境变量 EMS_ADMIN_MOBILE（管理员手机号）和 EMS_ADMIN_PASSWORD（至少 8 位，含字母和数字）后重新启动，系统会据此创建系统管理员。'
+      '系统还没有任何用户。请设置环境变量 EMS_ADMIN_MOBILE（管理员手机号）和 EMS_ADMIN_PASSWORD（至少 8 位，含字母和数字）后重新启动，系统会据此创建首个管理员账号。'
     );
   }
   const violations = [...validateMobile(mobile), ...validatePasswordStrength(password)];
@@ -200,11 +218,11 @@ export function bootstrapAdmin(db: Database.Database) {
     const userId = Number(
       db.prepare(`
         INSERT INTO users (mobile, display_name, department_id, title, status, password_hash, password_salt, must_change_password, created_at)
-        VALUES (?, '系统管理员', ?, '系统管理员', 'ACTIVE', ?, ?, 0, datetime('now'))
-      `).run(mobile, departmentId, hash, salt).lastInsertRowid
+        VALUES (?, ?, ?, '管理岗', 'ACTIVE', ?, ?, 0, datetime('now'))
+      `).run(mobile, displayName, departmentId, hash, salt).lastInsertRowid
     );
     db.prepare('INSERT INTO user_roles (user_id, role_code) VALUES (?, ?)').run(userId, ADMIN_ROLE);
     db.prepare("INSERT INTO user_data_scopes (user_id, scope_type, ref_id) VALUES (?, 'ALL', NULL)").run(userId);
   })();
-  console.log(`已创建系统管理员：${mobile}`);
+  console.log(`已创建首个管理员账号：${displayName}（${mobile}）`);
 }

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Paperclip, Trash2, Upload } from 'lucide-react';
 import { api } from '../services/api';
-import { useStore } from '../store/useStore';
+import { useCan, useStore } from '../store/useStore';
 import { ATTACHMENT_ACCEPT, ATTACHMENT_KINDS, ATTACHMENT_MAX_BYTES } from '../shared/domain/attachments';
 import type { AttachmentItem } from '../types';
 
@@ -104,7 +104,7 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({ entityType, en
     }
   };
 
-  const isAdmin = currentUser?.roles?.includes('ADMIN');
+  const canManageAttachment = useCan('system.config.manage') || useCan('flow.intervene');
 
   return (
     <div className="ew-card space-y-3">
@@ -142,7 +142,7 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({ entityType, en
                   {formatSize(a.size)} · {a.uploaded_by_name || '—'} · {a.uploaded_at.slice(0, 16).replace('T', ' ')}{a.source === 'MOBILE' ? ' · 手机' : ''}
                 </div>
               </div>
-              {!readOnly && (a.uploaded_by === currentUser?.id || isAdmin) && (
+              {!readOnly && (a.uploaded_by === currentUser?.id || canManageAttachment) && (
                 <button type="button" className="ew-btn-outline ew-btn-sm" title="删除" onClick={() => void handleDelete(a)}>
                   <Trash2 size={14} />
                 </button>

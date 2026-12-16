@@ -92,9 +92,35 @@ export class NotifyService {
     return ((this.db.prepare('SELECT value FROM system_settings WHERE key = ?').get(key) as any)?.value as string) ?? '';
   }
 
-  opsLeadId(): number | null {
-    const v = Number(this.setting('ops_lead_user_id'));
-    return Number.isInteger(v) && v > 0 ? v : null;
+  /** 现场运维主管：按权限点解析——优先专职现场运维主管（有 site.manage 且非全流程主管），未设专职时退回具备 site.manage 的主管，再兜底系统管理员 */
+  siteManagerIds(): number[] {
+    const dedicated = (this.db.prepare(`
+      SELECT DISTINCT u.id FROM users u
+      JOIN user_roles ur ON ur.user_id = u.id
+      JOIN role_permissions rp ON rp.role_code = ur.role_code
+      WHERE u.status = 'ACTIVE' AND rp.permission_code = 'site.manage'
+        AND NOT EXISTS (SELECT 1 FROM user_roles ar WHERE ar.user_id = u.id AND ar.role_code = 'ADMIN')
+        AND NOT EXISTS (
+          SELECT 1 FROM user_roles ur2 JOIN role_permissions rp2 ON rp2.role_code = ur2.role_code
+          WHERE ur2.user_id = u.id AND rp2.permission_code = 'flow.intervene'
+        )
+      ORDER BY u.id
+    `).all() as any[]).map((r) => r.id as number);
+    if (dedicated.length > 0) return dedicated;
+    const managers = (this.db.prepare(`
+      SELECT DISTINCT u.id FROM users u
+      JOIN user_roles ur ON ur.user_id = u.id
+      JOIN role_permissions rp ON rp.role_code = ur.role_code
+      WHERE u.status = 'ACTIVE' AND rp.permission_code = 'site.manage'
+        AND NOT EXISTS (SELECT 1 FROM user_roles ar WHERE ar.user_id = u.id AND ar.role_code = 'ADMIN')
+      ORDER BY u.id
+    `).all() as any[]).map((r) => r.id as number);
+    if (managers.length > 0) return managers;
+    return (this.db.prepare(`
+      SELECT DISTINCT u.id FROM users u JOIN user_roles ur ON ur.user_id = u.id
+      WHERE u.status = 'ACTIVE' AND ur.role_code = 'ADMIN'
+      ORDER BY u.id
+    `).all() as any[]).map((r) => r.id as number);
   }
 
   private users(): Map<number, UserRow> {
@@ -225,7 +251,7 @@ export class NotifyService {
     const byEvent = this.rulesByEvent();
     const users = this.users();
     const active = new Set(Array.from(users.values()).filter((u) => u.status === 'ACTIVE').map((u) => u.id));
-    const opsLead = this.opsLeadId();
+    const siteManagers = this.siteManagerIds();
     let created = 0;
     for (const ev of events) {
       this.db.transaction(() => {
@@ -240,7 +266,7 @@ export class NotifyService {
           const { ownerId, submitterId } = this.ownerAndSubmitter(ev.biz_type, ev.biz_id, payload);
           const receivers = expandReceivers(rule.receivers, {
             eventReceivers: parse<number[]>(ev.receiver_ids, []),
-            ownerId, submitterId, handlerId: payload.handler_id ?? null, opsLeadId: opsLead,
+            ownerId, submitterId, handlerId: payload.handler_id ?? null, siteManagerIds: siteManagers,
             usersOfRole: (role) => this.usersOfRole(role), activeUserIds: active,
           });
           const mustReach = isMustReach(rule, { urgent: Boolean(ev.urgent), payload });

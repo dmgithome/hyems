@@ -259,7 +259,7 @@ export class FlowViews {
         can_submit: ['DRAFT', 'REJECTED'].includes(info.audit_status) && me.permissions.has(`${prefix}.submit`),
         can_withdraw: Boolean(flowRunning && flow!.phase === 'APPROVAL' && (isSubmitterOrOwner || me.permissions.has('flow.intervene'))),
         can_urge: pending.length > 0 && (isSubmitterOrOwner || me.permissions.has('flow.intervene')),
-        offline_tasks: flowRunning && (me.id === flow!.submitter_id || me.roles.includes('ADMIN'))
+        offline_tasks: flowRunning && (me.id === flow!.submitter_id || me.permissions.has('flow.intervene'))
           ? pending.filter((t) => t.task_type === 'NORMAL' && t.step_kind === 'APPROVE').map((t) => ({ id: t.id, step_name: t.step_name, handler_name: t.handler_name }))
           : [],
         can_intervene: me.permissions.has('flow.intervene') && pending.length > 0,

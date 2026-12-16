@@ -345,6 +345,23 @@ export function seedWarehouses(db: Database.Database) {
 
     const cfg = db.prepare('INSERT OR IGNORE INTO confirm_flow_configs (biz_type, steps_json, updated_at) VALUES (?, ?, ?)');
     for (const [bizType, steps] of Object.entries(DEFAULT_CONFIRM_STEPS) as Array<[ConfirmBizType, unknown]>) cfg.run(bizType, JSON.stringify(steps), new Date().toISOString());
+    // 兼容迁移：旧库 confirm_flow_configs 中的 OPS_LEAD 转为直接指定人员（USERS）
+    const legacyLeadId = Number((db.prepare(`SELECT value FROM system_settings WHERE key = 'ops_lead_user_id'`).get() as any)?.value || 0);
+    const activeLead = legacyLeadId > 0 && Boolean(db.prepare(`SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'`).get(legacyLeadId));
+    for (const row of db.prepare('SELECT biz_type, steps_json FROM confirm_flow_configs').all() as Array<{ biz_type: string; steps_json: string }>) {
+      if (!row.steps_json.includes('OPS_LEAD')) continue;
+      try {
+        const parsed = JSON.parse(row.steps_json) as any[];
+        const migrated = parsed.map((s) =>
+          s.handler_type === 'OPS_LEAD'
+            ? { ...s, handler_type: 'USERS', handler_user_ids: activeLead ? [legacyLeadId] : [], enabled: activeLead ? s.enabled : false }
+            : s
+        );
+        db.prepare('UPDATE confirm_flow_configs SET steps_json = ? WHERE biz_type = ?').run(JSON.stringify(migrated), row.biz_type);
+      } catch {
+        // ignore invalid json
+      }
+    }
 
     db.prepare(`INSERT OR IGNORE INTO system_settings (key, value) VALUES ('arrival_inspection', '0')`).run();
 

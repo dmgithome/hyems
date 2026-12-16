@@ -7,7 +7,6 @@ import type Database from 'better-sqlite3';
 import type { z } from 'zod';
 import {
   ADMIN_ROLE,
-  CONTRACT_OWNER_ROLES,
   PERMISSION_CODES,
   PERMISSIONS,
   type DataScopeType,
@@ -104,11 +103,6 @@ const rolesOf = (db: Database.Database, userId: number): string[] =>
 
 const isActiveUser = (db: Database.Database, id: number | null | undefined) =>
   Boolean(id && (db.prepare("SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'").get(id)));
-
-const hasAnyRole = (db: Database.Database, userId: number, roles: string[]) =>
-  Boolean(
-    db.prepare(`SELECT 1 FROM user_roles WHERE user_id = ? AND role_code IN (${roles.map(() => '?').join(',')})`).get(userId, ...roles)
-  );
 
 const activeAdminIds = (db: Database.Database): number[] =>
   (db.prepare(`
@@ -251,13 +245,237 @@ export function activateDueDelegations(db: Database.Database) {
 }
 
 // --------------------------------------------
-// 停用交接
+// 停用交接：覆盖进行中待办/工单、负责合同、下属及全部直接指定到人的长期配置
 // --------------------------------------------
+function parseIdArray(raw: unknown): number[] {
+  if (typeof raw !== 'string' || !raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function replaceUserInIdArray(ids: number[], fromId: number, toId: number): { changed: boolean; next: number[] } {
+  if (!ids.includes(fromId)) return { changed: false, next: ids };
+  const next = Array.from(new Set(ids.map((x) => (x === fromId ? toId : x))));
+  return { changed: true, next };
+}
+
+function countOpenWorkItems(db: Database.Database, userId: number): number {
+  let total = 0;
+  if (tableExists(db, 'contract_flow_tasks')) {
+    total += Number((db.prepare("SELECT COUNT(*) AS c FROM contract_flow_tasks WHERE handler_id = ? AND status = 'PENDING'").get(userId) as any).c);
+  }
+  if (tableExists(db, 'confirm_tasks')) {
+    total += Number((db.prepare("SELECT COUNT(*) AS c FROM confirm_tasks WHERE handler_id = ? AND status = 'PENDING'").get(userId) as any).c);
+  }
+  if (tableExists(db, 'maintenance_plans')) {
+    total += Number((db.prepare("SELECT COUNT(*) AS c FROM maintenance_plans WHERE engineer_id = ? AND status IN ('PENDING', 'OVERDUE')").get(userId) as any).c);
+  }
+  if (tableExists(db, 'repair_tickets')) {
+    total += Number((db.prepare("SELECT COUNT(*) AS c FROM repair_tickets WHERE technician_id = ? AND status_id IN ('PENDING', 'PROCESSING')").get(userId) as any).c);
+  }
+  if (tableExists(db, 'site_issues')) {
+    total += Number((db.prepare("SELECT COUNT(*) AS c FROM site_issues WHERE owner_id = ? AND status = 'OPEN'").get(userId) as any).c);
+  }
+  if (tableExists(db, 'acceptances')) {
+    total += Number((db.prepare("SELECT COUNT(*) AS c FROM acceptances WHERE lead_engineer_id = ? AND status IN ('INSTALLING', 'TRIAL', 'PENDING_CONFIRM')").get(userId) as any).c);
+  }
+  if (tableExists(db, 'stocktakes') && tableExists(db, 'stocktake_assignments')) {
+    total += Number((db.prepare("SELECT COUNT(*) AS c FROM stocktakes WHERE reviewer_id = ? AND status IN ('DRAFT', 'COUNTING', 'PENDING_REVIEW')").get(userId) as any).c);
+    total += Number((db.prepare(`
+      SELECT COUNT(*) AS c FROM stocktake_assignments sa JOIN stocktakes s ON s.id = sa.stocktake_id
+      WHERE sa.user_id = ? AND sa.submitted_at IS NULL AND s.status IN ('DRAFT', 'COUNTING')
+    `).get(userId) as any).c);
+  }
+  return total;
+}
+
+function scanPersistentAssignments(db: Database.Database, userId: number): string[] {
+  const items: string[] = [];
+  if (tableExists(db, 'contract_flow_steps')) {
+    for (const s of db.prepare('SELECT contract_type, name, handler_user_ids, forward_to_user_id FROM contract_flow_steps ORDER BY contract_type, seq').all() as any[]) {
+      if (parseIdArray(s.handler_user_ids).includes(userId) || s.forward_to_user_id === userId) {
+        items.push(`合同流程（${s.contract_type === 'PURCHASE' ? '采购' : '销售'}-${s.name}）`);
+      }
+    }
+  }
+  if (tableExists(db, 'confirm_flow_configs')) {
+    for (const c of db.prepare('SELECT biz_type, steps_json FROM confirm_flow_configs').all() as any[]) {
+      try {
+        const steps = JSON.parse(c.steps_json || '[]') as any[];
+        if (steps.some((s) => (Array.isArray(s.handler_user_ids) && s.handler_user_ids.map(Number).includes(userId)) || Number(s.forward_to_user_id) === userId)) {
+          items.push(`仓储确认（${c.biz_type}）`);
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  if (tableExists(db, 'site_profiles')) {
+    for (const p of db.prepare(`
+      SELECT sp.terminal_customer_id, sp.engineer_id, sp.dispatcher_id, sp.site_staff_ids, c.name AS hospital_name
+      FROM site_profiles sp LEFT JOIN companies c ON c.id = sp.terminal_customer_id
+    `).all() as any[]) {
+      if (p.engineer_id === userId || p.dispatcher_id === userId || parseIdArray(p.site_staff_ids).includes(userId)) {
+        items.push(`医院运维档案（${p.hospital_name || `#${p.terminal_customer_id}`}）`);
+      }
+    }
+  }
+  if (tableExists(db, 'warehouse_managers') && tableExists(db, 'warehouses')) {
+    for (const w of db.prepare(`
+      SELECT w.name FROM warehouse_managers wm JOIN warehouses w ON w.id = wm.warehouse_id WHERE wm.user_id = ?
+    `).all(userId) as any[]) {
+      items.push(`仓库负责人（${w.name}）`);
+    }
+  }
+  if (tableExists(db, 'stocktake_schedules')) {
+    for (const s of db.prepare('SELECT name, reviewer_id, counter_ids FROM stocktake_schedules').all() as any[]) {
+      if (s.reviewer_id === userId || parseIdArray(s.counter_ids).includes(userId)) {
+        items.push(`周期盘点计划（${s.name}）`);
+      }
+    }
+  }
+  if (tableExists(db, 'reminder_rules')) {
+    for (const r of db.prepare('SELECT name, receivers_json FROM reminder_rules').all() as any[]) {
+      try {
+        const specs = JSON.parse(r.receivers_json || '[]') as any[];
+        if (specs.some((s) => s && typeof s === 'object' && 'user' in s && Number(s.user) === userId)) {
+          items.push(`提醒规则（${r.name}）`);
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  return items;
+}
+
+function transferOpenWork(db: Database.Database, fromUserId: number, toUserId: number, reason: string) {
+  transferAllPending(db, fromUserId, toUserId, reason);
+  const toName = getUserRow(db, toUserId)?.display_name ?? '';
+  if (tableExists(db, 'maintenance_plans')) {
+    db.prepare("UPDATE maintenance_plans SET engineer_id = ?, adjust_reason = ? WHERE engineer_id = ? AND status IN ('PENDING', 'OVERDUE')")
+      .run(toUserId, reason, fromUserId);
+  }
+  if (tableExists(db, 'repair_tickets')) {
+    db.prepare("UPDATE repair_tickets SET technician_id = ?, technician = ?, owner_id = ? WHERE technician_id = ? AND status_id IN ('PENDING', 'PROCESSING')")
+      .run(toUserId, toName, toUserId, fromUserId);
+  }
+  if (tableExists(db, 'site_issues')) {
+    db.prepare("UPDATE site_issues SET owner_id = ? WHERE owner_id = ? AND status = 'OPEN'")
+      .run(toUserId, fromUserId);
+  }
+  if (tableExists(db, 'acceptances')) {
+    db.prepare("UPDATE acceptances SET lead_engineer_id = ? WHERE lead_engineer_id = ? AND status IN ('INSTALLING', 'TRIAL', 'PENDING_CONFIRM')")
+      .run(toUserId, fromUserId);
+  }
+  if (tableExists(db, 'stocktakes') && tableExists(db, 'stocktake_assignments')) {
+    db.prepare("UPDATE stocktakes SET reviewer_id = ? WHERE reviewer_id = ? AND status IN ('DRAFT', 'COUNTING', 'PENDING_REVIEW')")
+      .run(toUserId, fromUserId);
+    const openAssigns = db.prepare(`
+      SELECT sa.stocktake_id FROM stocktake_assignments sa JOIN stocktakes s ON s.id = sa.stocktake_id
+      WHERE sa.user_id = ? AND sa.submitted_at IS NULL AND s.status IN ('DRAFT', 'COUNTING')
+    `).all(fromUserId) as Array<{ stocktake_id: number }>;
+    for (const a of openAssigns) {
+      const dup = db.prepare('SELECT 1 FROM stocktake_assignments WHERE stocktake_id = ? AND user_id = ?').get(a.stocktake_id, toUserId);
+      if (dup) db.prepare('DELETE FROM stocktake_assignments WHERE stocktake_id = ? AND user_id = ?').run(a.stocktake_id, fromUserId);
+      else db.prepare('UPDATE stocktake_assignments SET user_id = ? WHERE stocktake_id = ? AND user_id = ?').run(toUserId, a.stocktake_id, fromUserId);
+    }
+  }
+}
+
+function transferPersistentAssignments(db: Database.Database, fromUserId: number, toUserId: number, now: string) {
+  if (tableExists(db, 'contract_flow_steps')) {
+    for (const s of db.prepare('SELECT id, handler_user_ids, forward_to_user_id FROM contract_flow_steps').all() as any[]) {
+      const rep = replaceUserInIdArray(parseIdArray(s.handler_user_ids), fromUserId, toUserId);
+      const nextForward = s.forward_to_user_id === fromUserId ? toUserId : s.forward_to_user_id;
+      if (rep.changed || nextForward !== s.forward_to_user_id) {
+        db.prepare('UPDATE contract_flow_steps SET handler_user_ids = ?, forward_to_user_id = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(rep.next), nextForward ?? null, now, s.id);
+      }
+    }
+  }
+  if (tableExists(db, 'confirm_flow_configs')) {
+    for (const c of db.prepare('SELECT biz_type, steps_json FROM confirm_flow_configs').all() as any[]) {
+      try {
+        const steps = JSON.parse(c.steps_json || '[]') as any[];
+        let changed = false;
+        const nextSteps = steps.map((s) => {
+          let stepChanged = false;
+          let handlerIds = s.handler_user_ids;
+          if (Array.isArray(s.handler_user_ids)) {
+            const rep = replaceUserInIdArray(s.handler_user_ids.map(Number), fromUserId, toUserId);
+            if (rep.changed) { handlerIds = rep.next; stepChanged = true; }
+          }
+          let forwardId = s.forward_to_user_id;
+          if (Number(s.forward_to_user_id) === fromUserId) { forwardId = toUserId; stepChanged = true; }
+          if (stepChanged) changed = true;
+          return stepChanged ? { ...s, handler_user_ids: handlerIds, forward_to_user_id: forwardId } : s;
+        });
+        if (changed) {
+          db.prepare('UPDATE confirm_flow_configs SET steps_json = ?, updated_at = ? WHERE biz_type = ?')
+            .run(JSON.stringify(nextSteps), now, c.biz_type);
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  if (tableExists(db, 'site_profiles')) {
+    for (const p of db.prepare('SELECT terminal_customer_id, engineer_id, dispatcher_id, site_staff_ids FROM site_profiles').all() as any[]) {
+      const nextEng = p.engineer_id === fromUserId ? toUserId : p.engineer_id;
+      const nextDisp = p.dispatcher_id === fromUserId ? toUserId : p.dispatcher_id;
+      const rep = replaceUserInIdArray(parseIdArray(p.site_staff_ids), fromUserId, toUserId);
+      if (nextEng !== p.engineer_id || nextDisp !== p.dispatcher_id || rep.changed) {
+        db.prepare('UPDATE site_profiles SET engineer_id = ?, dispatcher_id = ?, site_staff_ids = ?, updated_at = ? WHERE terminal_customer_id = ?')
+          .run(nextEng ?? null, nextDisp ?? null, JSON.stringify(rep.next), now, p.terminal_customer_id);
+      }
+    }
+  }
+  if (tableExists(db, 'warehouse_managers')) {
+    for (const wm of db.prepare('SELECT warehouse_id FROM warehouse_managers WHERE user_id = ?').all(fromUserId) as Array<{ warehouse_id: number }>) {
+      const dup = db.prepare('SELECT 1 FROM warehouse_managers WHERE warehouse_id = ? AND user_id = ?').get(wm.warehouse_id, toUserId);
+      if (dup) db.prepare('DELETE FROM warehouse_managers WHERE warehouse_id = ? AND user_id = ?').run(wm.warehouse_id, fromUserId);
+      else db.prepare('UPDATE warehouse_managers SET user_id = ? WHERE warehouse_id = ? AND user_id = ?').run(toUserId, wm.warehouse_id, fromUserId);
+    }
+  }
+  if (tableExists(db, 'stocktake_schedules')) {
+    for (const s of db.prepare('SELECT id, reviewer_id, counter_ids FROM stocktake_schedules').all() as any[]) {
+      const nextRev = s.reviewer_id === fromUserId ? toUserId : s.reviewer_id;
+      const rep = replaceUserInIdArray(parseIdArray(s.counter_ids), fromUserId, toUserId);
+      if (nextRev !== s.reviewer_id || rep.changed) {
+        db.prepare('UPDATE stocktake_schedules SET reviewer_id = ?, counter_ids = ? WHERE id = ?')
+          .run(nextRev, JSON.stringify(rep.next), s.id);
+      }
+    }
+  }
+  if (tableExists(db, 'reminder_rules')) {
+    for (const r of db.prepare('SELECT code, receivers_json FROM reminder_rules').all() as any[]) {
+      try {
+        const specs = JSON.parse(r.receivers_json || '[]') as any[];
+        let changed = false;
+        const seenUsers = new Set<number>();
+        const nextSpecs: any[] = [];
+        for (const s of specs) {
+          if (s && typeof s === 'object' && 'user' in s) {
+            const uid = Number(s.user) === fromUserId ? toUserId : Number(s.user);
+            if (Number(s.user) === fromUserId) changed = true;
+            if (!seenUsers.has(uid)) {
+              seenUsers.add(uid);
+              nextSpecs.push({ user: uid });
+            }
+          } else {
+            nextSpecs.push(s);
+          }
+        }
+        if (changed) {
+          db.prepare('UPDATE reminder_rules SET receivers_json = ?, updated_at = ? WHERE code = ?')
+            .run(JSON.stringify(nextSpecs), now, r.code);
+        }
+      } catch { /* ignore */ }
+    }
+  }
+}
+
 function handoverPreview(db: Database.Database, userId: number) {
-  const pendingTasks = tableExists(db, 'contract_flow_tasks')
-    ? (db.prepare("SELECT COUNT(*) AS c FROM contract_flow_tasks WHERE handler_id = ? AND status = 'PENDING'").get(userId) as any).c
-      + (tableExists(db, 'confirm_tasks') ? (db.prepare("SELECT COUNT(*) AS c FROM confirm_tasks WHERE handler_id = ? AND status = 'PENDING'").get(userId) as any).c : 0)
-    : 0;
+  const pendingTasks = countOpenWorkItems(db, userId);
   const contracts = [
     ...(db.prepare(`
       SELECT 'PURCHASE' AS contract_type, id, contract_no, supplier_name AS partner_name, audit_status
@@ -276,7 +494,15 @@ function handoverPreview(db: Database.Database, userId: number) {
     FROM user_delegations d JOIN users a ON a.id = d.user_id JOIN users b ON b.id = d.delegate_user_id
     WHERE d.status = 'ACTIVE' AND d.end_at > ? AND (d.user_id = ? OR d.delegate_user_id = ?)
   `).all(now, userId, userId) as any[];
-  return { pending_task_count: Number(pendingTasks), contracts, subordinates, delegations };
+  const assignments = scanPersistentAssignments(db, userId);
+  return {
+    pending_task_count: Number(pendingTasks),
+    contracts,
+    subordinates,
+    delegations,
+    assignment_count: assignments.length,
+    assignments,
+  };
 }
 
 export function registerAuthRoutes(app: Express, db: Database.Database) {
@@ -438,6 +664,13 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
       where.push(`EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role_code IN (${roles.map(() => '?').join(',')}))`);
       params.push(...roles);
     }
+    if (typeof req.query.permission === 'string' && req.query.permission) {
+      const perms = req.query.permission.split(',').filter(Boolean);
+      if (perms.length > 0) {
+        where.push(`EXISTS (SELECT 1 FROM user_roles r LEFT JOIN role_permissions rp ON rp.role_code = r.role_code WHERE r.user_id = u.id AND (r.role_code = ? OR rp.permission_code IN (${perms.map(() => '?').join(',')})))`);
+        params.push(ADMIN_ROLE, ...perms);
+      }
+    }
     // 非管理员只能看到在职用户（供选人）
     const status = canManage && typeof req.query.status === 'string' ? req.query.status : 'ACTIVE';
     if (status !== 'ALL') {
@@ -564,9 +797,13 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
     if (!data) return;
 
     const preview = handoverPreview(db, id);
+    const assignmentReceiverId = data.assignment_receiver_id ?? data.task_receiver_id ?? data.contract_receiver_id ?? null;
     const missing: string[] = [];
     if ((preview.pending_task_count > 0 && !data.task_receiver_id) || (preview.contracts.length > 0 && !data.contract_receiver_id)) {
-      missing.push(`该用户还有 ${preview.pending_task_count} 条待办、${preview.contracts.length} 份负责中的合同，请先指定接手人`);
+      missing.push(`该用户还有 ${preview.pending_task_count} 条待办/未结工单、${preview.contracts.length} 份负责中的合同，请先指定接手人`);
+    }
+    if (preview.assignment_count > 0 && !assignmentReceiverId) {
+      missing.push(`该用户还有 ${preview.assignment_count} 项流程与岗位分工配置，请先指定接手人`);
     }
     if (preview.subordinates.length > 0 && !data.new_manager_id) {
       missing.push(`该用户是 ${preview.subordinates.length} 人的直属上级，请为他们指定新上级`);
@@ -580,10 +817,8 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
     };
     checkReceiver(data.task_receiver_id, 'task_receiver_id', '待办接手人');
     checkReceiver(data.contract_receiver_id, 'contract_receiver_id', '合同接手人');
+    checkReceiver(data.assignment_receiver_id, 'assignment_receiver_id', '流程与配置接手人');
     checkReceiver(data.new_manager_id, 'new_manager_id', '新上级');
-    if (data.contract_receiver_id && preview.contracts.length > 0 && !hasAnyRole(db, data.contract_receiver_id, CONTRACT_OWNER_ROLES)) {
-      violations.push({ field: 'contract_receiver_id', message: '合同接手人需具有合同发起人或部门负责人角色' });
-    }
     if (data.new_manager_id && preview.subordinates.length > 0) {
       const managers = managerMap(db);
       for (const sub of preview.subordinates) managers.set(sub.id, null);
@@ -601,7 +836,10 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
     const now = nowIso();
     db.transaction(() => {
       if (preview.pending_task_count > 0 && data.task_receiver_id) {
-        transferAllPending(db, id, data.task_receiver_id, `人员停用交接：${user.display_name}`);
+        transferOpenWork(db, id, data.task_receiver_id, `人员停用交接：${user.display_name}`);
+      }
+      if (preview.assignment_count > 0 && assignmentReceiverId) {
+        transferPersistentAssignments(db, id, assignmentReceiverId, now);
       }
       if (data.contract_receiver_id) {
         const receiverName = getUserRow(db, data.contract_receiver_id).display_name;
@@ -676,10 +914,11 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
     const violations = [...(rawCode ? validateRoleCode(rawCode) : []), ...validatePermissionCodes(data.permissions)];
     if (rawCode && db.prepare('SELECT 1 FROM roles WHERE code = ?').get(rawCode)) violations.push({ field: 'code', message: '角色编码已存在' });
     if (violations.length) return rejectViolations(res, violations);
+    const defaultScope = data.default_scope ?? 'SELF';
     const code = db.transaction(() => {
       const assigned = rawCode || allocateCode(db, 'ROLE');
       if (rawCode) registerCode(db, assigned, 'ROLE');
-      db.prepare('INSERT INTO roles (code, name, description, builtin) VALUES (?, ?, ?, 0)').run(assigned, data.name, data.description ?? null);
+      db.prepare('INSERT INTO roles (code, name, description, builtin, default_scope) VALUES (?, ?, ?, 0, ?)').run(assigned, data.name, data.description ?? null, defaultScope);
       replaceRolePermissions(assigned, data.permissions);
       writeOrgLog(db, 'ROLE', 0, 'CREATE', `新建角色：${data.name}（${assigned}）`);
       return assigned;
@@ -697,8 +936,9 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
     const violations = validatePermissionCodes(data.permissions);
     if (violations.length) return rejectViolations(res, violations);
     const before = roleDetail(code)!.permissions as string[];
+    const nextScope = data.default_scope ?? role.default_scope ?? 'SELF';
     db.transaction(() => {
-      db.prepare('UPDATE roles SET name = ?, description = ? WHERE code = ?').run(data.name, data.description ?? null, code);
+      db.prepare('UPDATE roles SET name = ?, description = ?, default_scope = ? WHERE code = ?').run(data.name, data.description ?? null, nextScope, code);
       replaceRolePermissions(code, data.permissions);
       const added = data.permissions.filter((p) => !before.includes(p));
       const removed = before.filter((p) => !data.permissions.includes(p));
@@ -806,10 +1046,9 @@ export function registerAuthRoutes(app: Express, db: Database.Database) {
   }
 }
 
-/** 合同负责人：在职，且具有合同发起人或部门负责人角色；合法时返回 null */
+/** 合同负责人：任意在职用户均可直接指定；合法时返回 null */
 export function validateContractOwner(db: Database.Database, ownerId: number | null | undefined): string | null {
   if (!ownerId) return '请选择合同负责人';
   if (!isActiveUser(db, ownerId)) return '合同负责人需为在职用户';
-  if (!hasAnyRole(db, ownerId, CONTRACT_OWNER_ROLES)) return '合同负责人需具有合同发起人或部门负责人角色';
   return null;
 }

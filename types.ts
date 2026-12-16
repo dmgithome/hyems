@@ -384,6 +384,7 @@ export interface RepairTicket {
   status_name?: string;
   created_at: string;
   technician?: string;
+  technician_id?: number | null;
   /** S6：现场维修 / 返厂维修（返厂只能经“返厂完成”关闭，WP5） */
   repair_mode?: 'ONSITE' | 'DEPOT' | null;
   
@@ -2305,6 +2306,8 @@ export interface HandoverPreview {
   contracts: Array<{ contract_type: 'PURCHASE' | 'SALES'; id: number; contract_no: string; partner_name?: string; audit_status?: string }>;
   subordinates: Array<{ id: number; display_name: string; title?: string | null }>;
   delegations: Array<{ id: number; user_name: string; delegate_name: string; start_at: string; end_at: string }>;
+  assignment_count?: number;
+  assignments?: string[];
 }
 
 export const DATA_SCOPE_LABELS: Record<DataScopeType, string> = {

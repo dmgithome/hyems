@@ -494,7 +494,7 @@ export class TrainingService extends SiteCore {
       if (Date.parse(s.registered_at) + 7 * 86_400_000 > now.getTime()) continue;
       this.db.prepare('UPDATE new_staff SET reminded_at = ? WHERE id = ?').run(now.toISOString(), s.id);
       const trainers = (this.db.prepare(`SELECT DISTINCT trainer_id FROM trainings WHERE terminal_customer_id = ? ORDER BY start_at DESC LIMIT 3`).all(s.terminal_customer_id) as any[]).map((r) => r.trainer_id);
-      this.emit('NEW_STAFF_UNTRAINED', { bizType: 'NEW_STAFF', bizId: s.id, receivers: [...this.siteStaff(s.terminal_customer_id), ...trainers, this.deps.opsLeadId() ?? 0], payload: { name: s.name, dept_name: s.dept_name, terminal_customer_name: this.terminalName(s.terminal_customer_id), registered_at: s.registered_at } });
+      this.emit('NEW_STAFF_UNTRAINED', { bizType: 'NEW_STAFF', bizId: s.id, receivers: [...this.siteStaff(s.terminal_customer_id), ...trainers, ...this.deps.siteManagerIds()], payload: { name: s.name, dept_name: s.dept_name, terminal_customer_name: this.terminalName(s.terminal_customer_id), registered_at: s.registered_at } });
       n++;
     }
     return n;
@@ -568,7 +568,7 @@ export class SpdService extends SiteCore {
         const r = this.db.prepare(`INSERT OR IGNORE INTO spd_checks (terminal_customer_id, month, created_at) VALUES (?, ?, ?)`).run(t.tid, month, now.toISOString());
         if (r.changes === 0) continue;
         created++;
-        this.emit('SPD_CHECK_TODO', { bizType: 'SPD_CHECK', bizId: Number(r.lastInsertRowid), receivers: this.siteStaff(t.tid).length ? this.siteStaff(t.tid) : [this.deps.opsLeadId() ?? 0], payload: { month, terminal_customer_name: this.terminalName(t.tid), check_id: Number(r.lastInsertRowid) } });
+        this.emit('SPD_CHECK_TODO', { bizType: 'SPD_CHECK', bizId: Number(r.lastInsertRowid), receivers: this.siteStaff(t.tid).length ? this.siteStaff(t.tid) : this.deps.siteManagerIds(), payload: { month, terminal_customer_name: this.terminalName(t.tid), check_id: Number(r.lastInsertRowid) } });
       }
     });
     return created;

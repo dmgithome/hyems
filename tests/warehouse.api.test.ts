@@ -390,13 +390,12 @@ describe('仓储作业（S5）', () => {
   });
 
   it('报废：确认环节（鉴定 → 审批）；退回修改重提；最后审批通过即自动报废出库；旧数据已批准未出库可补做出库或撤销；超时转交；导出附表', async () => {
-    await admin.ok('/notify-settings', { method: 'PUT', body: { ops_lead_user_id: U.E.id } });
     const serials = await stockSerials(5);
-    // 报废确认：鉴定（运维负责人）→ 审批（发起人上级，超时 1 工作小时转交给 F）
+    // 报废确认：鉴定（直接指定人员 E）→ 审批（发起人上级，超时 1 工作小时转交给 F）
     await admin.ok('/confirm-configs/SCRAP', {
       method: 'PUT',
       body: { steps: [
-        { name: '鉴定', handler_type: 'OPS_LEAD', handler_user_ids: [], time_limit: 1, time_unit: 'WORK_DAY', overdue_action: 'REMIND', enabled: true },
+        { name: '鉴定', handler_type: 'USERS', handler_user_ids: [U.E.id], time_limit: 1, time_unit: 'WORK_DAY', overdue_action: 'REMIND', enabled: true },
         { name: '审批', handler_type: 'SUBMITTER_MANAGER', handler_user_ids: [], time_limit: 1, time_unit: 'WORK_HOUR', overdue_action: 'FORWARD', forward_to_type: 'USER', forward_to_user_id: U.F.id, forward_after_work_hours: 0, enabled: true },
       ] },
     });

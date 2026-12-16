@@ -53,12 +53,14 @@ export const userDisableSchema = z.object({
   task_receiver_id: optionalId.optional(),
   contract_receiver_id: optionalId.optional(),
   new_manager_id: optionalId.optional(),
+  assignment_receiver_id: optionalId.optional(),
 });
 
 export const roleCreateSchema = z.object({
   code: z.string().trim().optional(),
   name: z.string().trim().min(1, '请填写角色名称'),
   description: optionalText,
+  default_scope: z.enum(DATA_SCOPE_TYPES as [string, ...string[]]).optional(),
   permissions: z.array(z.string()).min(1, '至少勾选一个权限点'),
 });
 

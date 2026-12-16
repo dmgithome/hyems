@@ -4,13 +4,13 @@ import { BellRing, Save } from 'lucide-react';
 import { api } from '../../services/api';
 import { UserPicker } from '../UserPicker';
 import { NOTIFY_CATEGORY_LABELS, NOTIFY_CHANNEL_LABELS, RECEIVER_LABELS, type NotifyCategory, type ReceiverSpec } from '../../shared/domain/notify';
-import type { Role } from '../../types';
+import type { Role, UserSummary } from '../../types';
 
 // --------------------------------------------
 // 提醒规则（S4）：什么时候提醒、提前多久、提醒谁、是否必达；只控制提醒，不改变业务流程
 // --------------------------------------------
 
-const STANDARD_RECEIVERS = ['EVENT_RECEIVERS', 'OWNER', 'SUBMITTER', 'HANDLER', 'OPS_LEAD'] as const;
+const STANDARD_RECEIVERS = ['EVENT_RECEIVERS', 'OWNER', 'SUBMITTER', 'HANDLER', 'SITE_MANAGERS'] as const;
 const SOURCE_LABEL: Record<string, string> = { EVENT: '业务事件', SCAN: '每日检查', DIGEST: '早报 / 周报', RECEIPT: '短信回执' };
 
 interface RuleView {
@@ -29,20 +29,22 @@ interface RuleView {
 export const ReminderRulesPage: React.FC = () => {
   const [rules, setRules] = useState<RuleView[]>([]);
   const [channels, setChannels] = useState<Array<{ channel: string; configured: boolean; failed_7d: number }>>([]);
-  const [settings, setSettings] = useState<{ after_sales_phone: string; ops_lead_user_id: number | null }>({ after_sales_phone: '', ops_lead_user_id: null });
+  const [settings, setSettings] = useState<{ after_sales_phone: string }>({ after_sales_phone: '' });
   const [roles, setRoles] = useState<Role[]>([]);
+  const [users, setUsers] = useState<UserSummary[]>([]);
   const [dirty, setDirty] = useState<Set<string>>(new Set());
 
   const load = async () => {
     const r = await api.getReminderRules();
     setRules(r.rules as RuleView[]);
     setChannels(r.channels);
-    setSettings(r.settings);
+    setSettings({ after_sales_phone: r.settings.after_sales_phone ?? '' });
     setDirty(new Set());
   };
   useEffect(() => {
     load().catch((e) => toast.error(e.message));
     api.getRoles().then(setRoles).catch(() => setRoles([]));
+    api.getUserOptions().then(setUsers).catch(() => setUsers([]));
   }, []);
 
   const groups = useMemo(() => {
@@ -104,14 +106,10 @@ export const ReminderRulesPage: React.FC = () => {
             </span>
           ))}
         </div>
-        <div className="grid gap-4 lg:grid-cols-3">
+        <div className="grid gap-4 lg:grid-cols-2">
           <label className="ew-field">
             <span>售后电话（印在设备标签、扫码简卡上）</span>
             <input className="ew-input" value={settings.after_sales_phone} onChange={(e) => setSettings({ ...settings, after_sales_phone: e.target.value })} placeholder="如 400-xxx-xxxx" />
-          </label>
-          <label className="ew-field">
-            <span>运维负责人（报修无负责工程师时通知）</span>
-            <UserPicker value={settings.ops_lead_user_id} onChange={(id) => setSettings({ ...settings, ops_lead_user_id: id })} />
           </label>
           <div className="flex items-end"><button className="ew-btn-primary" onClick={() => void saveSettings()}><Save size={16} />保存设置</button></div>
         </div>
@@ -153,14 +151,27 @@ export const ReminderRulesPage: React.FC = () => {
                           {RECEIVER_LABELS[spec]}
                         </button>
                       ))}
-                      <div style={{ width: 160 }}>
+                      <div style={{ width: 168 }}>
+                        <UserPicker
+                          value={null}
+                          placeholder="+ 指定人员"
+                          excludeIds={r.receivers.filter((x): x is { user: number } => typeof x === 'object' && 'user' in x).map((x) => x.user)}
+                          onChange={(id) => id && toggleReceiver(r, { user: id })}
+                        />
+                      </div>
+                      <div style={{ width: 152 }}>
                         <select className="ew-input" value="" onChange={(e) => e.target.value && toggleReceiver(r, { role: e.target.value })}>
                           <option value="">+ 指定角色</option>
                           {roles.map((role) => <option key={role.code} value={role.code}>{role.name}</option>)}
                         </select>
                       </div>
+                      {r.receivers.filter((x): x is { user: number } => typeof x === 'object' && 'user' in x).map((x) => (
+                        <button key={`u-${x.user}`} type="button" className="ew-btn-secondary ew-btn-sm" title="点击移除" onClick={() => toggleReceiver(r, x)}>
+                          人员：{users.find((u) => u.id === x.user)?.display_name ?? `#${x.user}`} ×
+                        </button>
+                      ))}
                       {r.receivers.filter((x): x is { role: string } => typeof x === 'object' && 'role' in x).map((x) => (
-                        <button key={x.role} type="button" className="ew-btn-secondary ew-btn-sm" title="点击移除" onClick={() => toggleReceiver(r, x)}>
+                        <button key={`r-${x.role}`} type="button" className="ew-btn-secondary ew-btn-sm" title="点击移除" onClick={() => toggleReceiver(r, x)}>
                           角色：{roles.find((role) => role.code === x.role)?.name ?? x.role} ×
                         </button>
                       ))}

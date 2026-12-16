@@ -494,7 +494,7 @@ export class ReportService extends SiteCore {
   /** 年度运维计划（HW-TZ-04）：由计划规则排出，每月一行 */
   annualPlan(year: number) {
     const rules = this.db.prepare('SELECT * FROM plan_rules WHERE enabled = 1').all() as any[];
-    const lead = this.userName(this.deps.opsLeadId());
+    const lead = this.deps.siteManagerIds().map((id) => this.userName(id)).filter(Boolean).join('、');
     const rows: string[][] = [];
     for (let m = 1; m <= 12; m++) {
       const mm = String(m).padStart(2, '0');
@@ -633,16 +633,11 @@ export class ReportService extends SiteCore {
     return (this.db.prepare('SELECT month, status, generated_at, finalized_at, finalized_by FROM monthly_reports ORDER BY month DESC LIMIT 36').all() as any[]).map((r) => ({ ...r, finalized_by_name: this.userName(r.finalized_by) }));
   }
 
-  private isDeptHead() {
-    const me = this.me();
-    return me.id === 0 || me.roles.includes('ADMIN') || me.roles.includes('DEPT_HEAD');
-  }
-
-  /** 编辑：未达标原因、补充完成工作与下月计划（自动条目不可删，可加备注） */
+  /** 编辑：未达标原因、补充完成工作与下月计划（自动条目不可删，可加备注；鉴权只认 site.manage 权限，不硬编码角色码） */
   updateMonthly(month: string, input: { reasons?: Record<string, string>; works?: any[]; plan?: any[]; notes?: string }) {
     const r = this.reportRow(month) ?? this.generateMonthly(month);
     if (r.status === 'FINAL') throw new FlowError(409, '月报已定稿，请先撤回定稿');
-    if (!this.isOpsLead() && !this.isDeptHead()) throw new FlowError(403, '只有运维负责人或部门负责人可以编辑月报');
+    if (!this.isOpsLead()) throw new FlowError(403, '缺少权限：现场运维管理');
     const metrics = parseJson<any[]>(r.metrics_json, []).map((x) => (input.reasons && input.reasons[x.no] !== undefined ? { ...x, reason: String(input.reasons[x.no] ?? '') } : x));
     const clean = (list: any[] | undefined, old: any[], fields: string[]) => {
       if (!list) return old;
@@ -663,9 +658,9 @@ export class ReportService extends SiteCore {
     return this.getMonthly(month);
   }
 
-  /** 定稿：部门负责人；未达标指标须填写原因 */
+  /** 定稿：需具备现场运维管理权限（site.manage）；未达标指标须填写原因 */
   finalizeMonthly(month: string) {
-    if (!this.isDeptHead()) throw new FlowError(403, '只有部门负责人可以定稿');
+    if (!this.isOpsLead()) throw new FlowError(403, '缺少权限：现场运维管理');
     const r = this.reportRow(month);
     if (!r) throw new FlowError(404, '月报不存在');
     if (r.status === 'FINAL') throw new FlowError(409, '月报已定稿');
@@ -675,9 +670,9 @@ export class ReportService extends SiteCore {
     return this.getMonthly(month);
   }
 
-  /** 撤回定稿（发现数据有误）：部门负责人，原因必填，留痕 */
+  /** 撤回定稿（发现数据有误）：需具备现场运维管理权限（site.manage），原因必填，留痕 */
   reopenMonthly(month: string, reason: string) {
-    if (!this.isDeptHead()) throw new FlowError(403, '只有部门负责人可以撤回定稿');
+    if (!this.isOpsLead()) throw new FlowError(403, '缺少权限：现场运维管理');
     if (!reason || !String(reason).trim()) throw new FlowError(400, '请填写撤回原因');
     const r = this.reportRow(month);
     if (r?.status !== 'FINAL') throw new FlowError(409, '月报未定稿');

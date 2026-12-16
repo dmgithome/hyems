@@ -45,8 +45,61 @@ export function clearSessionCookie(res: Response) {
 
 export const canViewAmounts = (user: AuthUser) => user.permissions.has('contract.amount.view');
 
+/** 提取请求指向的单份合同（详情、子表、款项计划、发票、操作日志） */
+function extractRequestedContract(req: Request): { type: 'PURCHASE' | 'SALES'; id: number } | null {
+  const m1 = /^\/api\/(purchase|sales)-contracts\/(\d+)(?:\/|$)/.exec(req.path);
+  if (m1) return { type: m1[1].toUpperCase() as 'PURCHASE' | 'SALES', id: Number(m1[2]) };
+  const m2 = /^\/api\/(?:mobile\/)?contracts\/(purchase|sales)\/(\d+)(?:\/|$)/i.exec(req.path);
+  if (m2) return { type: m2[1].toUpperCase() as 'PURCHASE' | 'SALES', id: Number(m2[2]) };
+  const m3 = /^\/api\/contracts\/(\d+)\/invoices\/?$/.exec(req.path);
+  if (m3) {
+    const t = String(req.method === 'GET' ? req.query.type : req.body?.contract_type || '').toUpperCase();
+    if (t === 'PURCHASE' || t === 'SALES') return { type: t, id: Number(m3[1]) };
+  }
+  const m4 = /^\/api\/operation-logs\/entity\/(PURCHASE_CONTRACT|SALES_CONTRACT)\/(\d+)\/?$/.exec(req.path);
+  if (m4) return { type: m4[1] === 'PURCHASE_CONTRACT' ? 'PURCHASE' : 'SALES', id: Number(m4[2]) };
+  return null;
+}
+
+/**
+ * 指派即放行：被直接指派到某份合同（负责人、创建人、流程任务处理人/原处理人）或报废单确认任务的用户，
+ * 即使角色没有对应的模块查看权限点，也可只读访问该单据详情与子资源，避免点开待办报 403。
+ */
+function isAssignedToRequestedReadResource(db: Database.Database, req: Request, user: AuthUser): boolean {
+  if (req.method !== 'GET' || user.id <= 0) return false;
+  const contract = extractRequestedContract(req);
+  if (contract) {
+    try {
+      const table = contract.type === 'PURCHASE' ? 'purchase_contracts' : 'sales_contracts';
+      const row = db.prepare(`SELECT owner_id, created_by_id FROM ${table} WHERE id = ?`).get(contract.id) as any;
+      if (row && (row.owner_id === user.id || row.created_by_id === user.id)) return true;
+      const handled = db.prepare(`
+        SELECT 1 FROM contract_flow_tasks WHERE contract_type = ? AND contract_id = ? AND (handler_id = ? OR principal_id = ? OR done_by = ?) LIMIT 1
+      `).get(contract.type, contract.id, user.id, user.id, user.id);
+      if (handled) return true;
+    } catch {
+      return false;
+    }
+  }
+  const scrap = /^\/api\/scrap-orders\/(\d+)\/export\/?$/.exec(req.path);
+  if (scrap) {
+    try {
+      const scrapId = Number(scrap[1]);
+      const own = db.prepare('SELECT 1 FROM scrap_orders WHERE id = ? AND created_by = ?').get(scrapId, user.id);
+      if (own) return true;
+      return Boolean(db.prepare(`
+        SELECT 1 FROM confirm_tasks ct JOIN confirm_flows cf ON cf.id = ct.flow_id
+        WHERE cf.biz_type = 'SCRAP' AND cf.biz_id = ? AND (ct.handler_id = ? OR ct.principal_id = ?) LIMIT 1
+      `).get(scrapId, user.id, user.id));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /** 返回缺少的权限名称；满足时返回 null */
-function missingPermission(req: Request, user: AuthUser, match: { rule: RouteRule; params: Record<string, string> } | null): string | null {
+function missingPermission(db: Database.Database, req: Request, user: AuthUser, match: { rule: RouteRule; params: Record<string, string> } | null): string | null {
   if (user.roles.includes(ADMIN_ROLE)) return null;
   if (!match) {
     return WRITE_METHODS.has(req.method) ? '系统管理员（该接口未登记权限）' : null;
@@ -57,6 +110,7 @@ function missingPermission(req: Request, user: AuthUser, match: { rule: RouteRul
   if (resolved === 'LOGIN' || resolved === 'PUBLIC') return null;
   const codes = Array.isArray(resolved) ? resolved : [resolved];
   if (codes.some((code) => user.permissions.has(code))) return null;
+  if (isAssignedToRequestedReadResource(db, req, user)) return null;
   return codes.map(permissionLabel).join(' 或 ');
 }
 
@@ -147,15 +201,12 @@ function outOfScope(db: Database.Database, req: Request, scope: RequestScope): b
  */
 function isApproverOfRequestedContract(db: Database.Database, req: Request, user: AuthUser): boolean {
   if (user.id <= 0) return false;
-  const m =
-    /^\/api\/(purchase|sales)-contracts\/(\d+)(?:\/|$)/.exec(req.path) ??
-    /^\/api\/contracts\/(purchase|sales)\/(\d+)(?:\/|$)/i.exec(req.path) ??
-    /^\/api\/mobile\/contracts\/(purchase|sales)\/(\d+)(?:\/|$)/i.exec(req.path);
-  if (!m) return false;
+  const contract = extractRequestedContract(req);
+  if (!contract) return false;
   try {
     return Boolean(db.prepare(`
       SELECT 1 FROM contract_flow_tasks WHERE contract_type = ? AND contract_id = ? AND step_kind = 'APPROVE' AND (handler_id = ? OR principal_id = ?) LIMIT 1
-    `).get(m[1].toUpperCase(), Number(m[2]), user.id, user.id));
+    `).get(contract.type, contract.id, user.id, user.id));
   } catch {
     return false; // 流程表尚未创建
   }
@@ -193,7 +244,7 @@ export function createAuthMiddleware(db: Database.Database) {
         return res.status(403).json({ error: '首次登录请先修改密码', code: 'PASSWORD_CHANGE_REQUIRED' });
       }
 
-      const missing = missingPermission(req, authUser, match);
+      const missing = missingPermission(db, req, authUser, match);
       if (missing) {
         return res.status(403).json({ error: `缺少权限：${missing}`, code: 'FORBIDDEN' });
       }

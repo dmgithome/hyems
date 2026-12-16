@@ -122,8 +122,8 @@ describe('S4 通知规则', () => {
   });
 
   it('接收人展开：去掉停用用户、去重；重试间隔 1、5、30 分钟后最终失败', () => {
-    const ids = expandReceivers(['EVENT_RECEIVERS', 'OWNER', { role: 'FINANCE' }, { user: 9 }, 'OPS_LEAD'], {
-      eventReceivers: [3, 4, 3], ownerId: 4, opsLeadId: 99, usersOfRole: () => [5, 6], activeUserIds: new Set([3, 4, 5, 9]),
+    const ids = expandReceivers(['EVENT_RECEIVERS', 'OWNER', { role: 'FINANCE' }, { user: 9 }, 'SITE_MANAGERS'], {
+      eventReceivers: [3, 4, 3], ownerId: 4, siteManagerIds: [9, 99], usersOfRole: () => [5, 6], activeUserIds: new Set([3, 4, 5, 9]),
     });
     expect(ids).toEqual([3, 4, 5, 9]);
     expect([1, 2, 3, 4].map(nextRetryDelayMs)).toEqual([60_000, 300_000, 1_800_000, null]);

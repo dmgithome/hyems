@@ -89,8 +89,7 @@ describe('维修与联动（WP5）', () => {
     await admin.login('13800000000', 'Admin12345');
     rootDeptId = (await admin.ok<any[]>('/departments')).find((d) => d.parent_id === null).id;
     await createUser('E', ['ENGINEER']);
-    await createUser('L', ['ENGINEER']);
-    await admin.ok('/notify-settings', { method: 'PUT', body: { ops_lead_user_id: U.L.id } });
+    await createUser('L', ['OPS_MANAGER']);
     customerId = (await admin.ok<{ id: number }>('/companies', { method: 'POST', body: { name: '客户-WP5', type_code: 'CUSTOMER' } })).id;
     terminalId = (await admin.ok<{ id: number }>(`/companies/${customerId}/terminal-customers`, { method: 'POST', body: { name: '医院-WP5' } })).id;
     await admin.ok(`/site-profiles/${terminalId}`, { method: 'PUT', body: { hospital_owner_name: '王主任', hospital_owner_phone: '13900000501', engineer_id: U.E.id } });

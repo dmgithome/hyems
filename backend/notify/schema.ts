@@ -118,9 +118,29 @@ export function initNotifySchema(db: Database.Database) {
     for (const r of REMINDER_RULE_SEEDS) upd.run(r.name, r.event_type, r.category, r.source, r.code);
   })();
 
-  // 系统设置：售后电话、运维负责人、设备码密钥（未配置 EMS_QR_SECRET 时生成并保存，已打印的标签保持有效）
+  // 系统设置：售后电话、设备码密钥（未配置 EMS_QR_SECRET 时生成并保存，已打印的标签保持有效）
   const setting = db.prepare(`INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)`);
   setting.run('after_sales_phone', '');
-  setting.run('ops_lead_user_id', '');
   setting.run('qr_secret', randomBytes(24).toString('hex'));
+
+  // 兼容迁移：移除旧版隐藏单点 ops_lead_user_id，将其平滑转为 OPS_MANAGER 角色与 SITE_MANAGERS 提醒对象
+  const legacyOpsLead = Number((db.prepare(`SELECT value FROM system_settings WHERE key = 'ops_lead_user_id'`).get() as any)?.value || 0);
+  if (legacyOpsLead > 0 && db.prepare(`SELECT 1 FROM users WHERE id = ?`).get(legacyOpsLead)) {
+    const hasSiteManage = db.prepare(`
+      SELECT 1 FROM user_roles ur LEFT JOIN role_permissions rp ON rp.role_code = ur.role_code
+      WHERE ur.user_id = ? AND (ur.role_code = 'ADMIN' OR rp.permission_code = 'site.manage') LIMIT 1
+    `).get(legacyOpsLead);
+    if (!hasSiteManage && db.prepare(`SELECT 1 FROM roles WHERE code = 'OPS_MANAGER'`).get()) {
+      db.prepare(`INSERT OR IGNORE INTO user_roles (user_id, role_code) VALUES (?, 'OPS_MANAGER')`).run(legacyOpsLead);
+    }
+  }
+  for (const row of db.prepare(`SELECT code, receivers_json FROM reminder_rules WHERE receivers_json LIKE '%OPS_LEAD%'`).all() as Array<{ code: string; receivers_json: string }>) {
+    try {
+      const next = (JSON.parse(row.receivers_json) as unknown[]).map((item) => (item === 'OPS_LEAD' ? 'SITE_MANAGERS' : item));
+      db.prepare('UPDATE reminder_rules SET receivers_json = ? WHERE code = ?').run(JSON.stringify(next), row.code);
+    } catch {
+      // ignore
+    }
+  }
+  db.prepare(`DELETE FROM system_settings WHERE key = 'ops_lead_user_id'`).run();
 }

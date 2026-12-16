@@ -42,7 +42,7 @@ export function runSiteDaily(db: Database.Database, s: SiteServices, cal: WorkCa
         const plan = s.maintenance.createSpecialPlan(d.id, { reason: `停用满 ${SUSPEND_SPECIAL_CHECK_DAYS} 天，恢复使用前专项检查` }) as any;
         const terminal = s.maintenance.terminalOfDevice(d);
         emitEvent(db, 'DEVICE_SUSPENDED_LONG', {
-          bizType: 'DEVICE', bizId: d.id, receivers: [plan.engineer_id ?? 0, s.maintenance.deps.opsLeadId() ?? 0],
+          bizType: 'DEVICE', bizId: d.id, receivers: [plan.engineer_id ?? 0, ...s.maintenance.deps.siteManagerIds()],
           payload: { sn: d.serial_number, model_name: d.model_name, terminal_customer_name: s.maintenance.terminalName(terminal), suspended_at: d.suspended_at, suspend_reason: d.suspend_reason, plan_no: plan.plan_no },
         });
       })();
@@ -51,7 +51,7 @@ export function runSiteDaily(db: Database.Database, s: SiteServices, cal: WorkCa
     return n;
   });
 
-  // 档案不完整：有试运行 / 在用设备但缺院内责任人或默认工程师，每 7 天提醒一次运维负责人
+  // 档案不完整：有试运行 / 在用设备但缺院内责任人或默认工程师，每 7 天提醒一次运维主管
   run('profiles', () => {
     let n = 0;
     const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString();
@@ -60,7 +60,7 @@ export function runSiteDaily(db: Database.Database, s: SiteServices, cal: WorkCa
       if (row?.incomplete_notified_at && row.incomplete_notified_at > weekAgo) continue;
       db.prepare('INSERT OR IGNORE INTO site_profiles (terminal_customer_id) VALUES (?)').run(p.terminal_customer_id);
       db.prepare('UPDATE site_profiles SET incomplete_notified_at = ? WHERE terminal_customer_id = ?').run(now.toISOString(), p.terminal_customer_id);
-      emitEvent(db, 'SITE_PROFILE_INCOMPLETE', { bizType: 'SITE_PROFILE', bizId: p.terminal_customer_id, receivers: [s.profiles.deps.opsLeadId() ?? 0], payload: { terminal_customer_id: p.terminal_customer_id, terminal_customer_name: p.name, gaps: p.gaps } });
+      emitEvent(db, 'SITE_PROFILE_INCOMPLETE', { bizType: 'SITE_PROFILE', bizId: p.terminal_customer_id, receivers: s.profiles.deps.siteManagerIds(), payload: { terminal_customer_id: p.terminal_customer_id, terminal_customer_name: p.name, gaps: p.gaps } });
       n++;
     }
     return n;

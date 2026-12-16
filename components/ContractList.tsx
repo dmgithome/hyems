@@ -34,7 +34,6 @@ import { useCan, useCanViewAmounts, useStore } from '../store/useStore';
 import { useFocusTarget } from '../store/navFocus';
 import { UserPicker } from './UserPicker';
 import { Modal } from './Modal';
-import { CONTRACT_OWNER_ROLES } from '../shared/domain/permissions';
 import { CurrentStepsCell, StuckFlag } from './flow/flowUi';
 import type { ContractTrackingRow, PaymentTermDraft } from '../types';
 import { PaymentTermsEditor, termsSignature, toTermDrafts } from './finance/PaymentTerms';
@@ -1039,7 +1038,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
                   <label className="ew-field">
                     <span>合同负责人</span>
                     {workbenchMode === 'create' ? (
-                      <UserPicker value={ownerId} onChange={setOwnerId} roles={CONTRACT_OWNER_ROLES} placeholder="默认本人" />
+                      <UserPicker value={ownerId} onChange={setOwnerId} placeholder="默认本人" />
                     ) : (
                       <input type="text" readOnly disabled value={selectedContract?.owner_name || currentUser?.display_name || '-'} className="ew-input ew-input-readonly" />
                     )}
@@ -1138,7 +1137,7 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
                   <label className="ew-field">
                     <span>合同负责人</span>
                     {workbenchMode === 'create' ? (
-                      <UserPicker value={ownerId} onChange={setOwnerId} roles={CONTRACT_OWNER_ROLES} placeholder="默认本人" />
+                      <UserPicker value={ownerId} onChange={setOwnerId} placeholder="默认本人" />
                     ) : (
                       <input type="text" readOnly disabled value={selectedContract?.owner_name || currentUser?.display_name || '-'} className="ew-input ew-input-readonly" />
                     )}
@@ -1393,7 +1392,6 @@ export const ContractList: React.FC<ContractListProps> = ({ type }) => {
               <UserPicker
                 value={ownerTransfer.owner_id}
                 onChange={(id) => setOwnerTransfer({ ...ownerTransfer, owner_id: id })}
-                roles={CONTRACT_OWNER_ROLES}
                 excludeIds={selectedContract?.owner_id ? [selectedContract.owner_id] : []}
                 required
               />

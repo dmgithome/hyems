@@ -24,6 +24,26 @@ const emptyUser = (departmentId: number | null): UserInput => ({
 
 const formatTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false }) : '—');
 
+/** 按所选角色的 default_scope 推导默认数据范围（指定客户 / 医院需单独选，或由运维档案自动放行） */
+function deriveScopesFromRoles(roleCodes: string[], roles: Role[]): DataScope[] {
+  const byCode = new Map(roles.map((r) => [r.code, r.default_scope]));
+  const types = new Set<DataScopeType>();
+  for (const code of roleCodes) {
+    const s = byCode.get(code);
+    if (s && s !== 'CUSTOMER' && s !== 'TERMINAL_CUSTOMER') types.add(s);
+  }
+  if (types.size === 0 && roleCodes.length > 0) types.add('SELF');
+  return Array.from(types).map((scope_type) => ({ scope_type, ref_id: null }));
+}
+
+function scopesMatchDerived(current: DataScope[] | undefined, derived: DataScope[]): boolean {
+  if (!current || current.length === 0) return true;
+  if (current.some((s) => s.scope_type === 'CUSTOMER' || s.scope_type === 'TERMINAL_CUSTOMER')) return false;
+  const a = Array.from(new Set(current.map((s) => s.scope_type))).sort().join(',');
+  const b = Array.from(new Set(derived.map((s) => s.scope_type))).sort().join(',');
+  return a === b;
+}
+
 // --------------------------------------------
 // 部门树
 // --------------------------------------------
@@ -236,7 +256,7 @@ export const UserAdmin: React.FC = () => {
   const startDisable = async (user: UserDetail) => {
     try {
       const preview = await api.getHandoverPreview(user.id);
-      setHandover({ task_receiver_id: null, contract_receiver_id: null, new_manager_id: null });
+      setHandover({ task_receiver_id: null, contract_receiver_id: null, new_manager_id: null, assignment_receiver_id: null });
       setDisableTarget({ user, preview });
     } catch (err: any) {
       toast.error(err.message);
@@ -474,7 +494,16 @@ export const UserAdmin: React.FC = () => {
                     <input
                       type="checkbox"
                       checked={userModal.form.roles.includes(r.code)}
-                      onChange={(e) => updateForm({ roles: e.target.checked ? [...userModal.form.roles, r.code] : userModal.form.roles.filter((c) => c !== r.code) })}
+                      onChange={(e) => {
+                        const prevRoles = userModal.form.roles;
+                        const nextRoles = e.target.checked ? [...prevRoles, r.code] : prevRoles.filter((c) => c !== r.code);
+                        const prevDerived = deriveScopesFromRoles(prevRoles, roles);
+                        const shouldSyncScopes = scopesMatchDerived(userModal.form.data_scopes, prevDerived);
+                        updateForm({
+                          roles: nextRoles,
+                          ...(shouldSyncScopes ? { data_scopes: nextRoles.length ? deriveScopesFromRoles(nextRoles, roles) : [] } : {}),
+                        });
+                      }}
                     />
                     <span>
                       <span className="font-medium text-[var(--ew-text-primary)]">{r.name}</span>
@@ -527,7 +556,7 @@ export const UserAdmin: React.FC = () => {
             <p className="text-[var(--ew-text-secondary)]">停用后该用户立即退出所有设备、不能再登录，历史记录保留。以下事项需先交接：</p>
             {disableTarget.preview.pending_task_count > 0 && (
               <label className="block">
-                <span className="ew-label">待办 {disableTarget.preview.pending_task_count} 条，转交给</span>
+                <span className="ew-label">待办与未结工单 {disableTarget.preview.pending_task_count} 条，转交给</span>
                 <UserPicker value={handover.task_receiver_id} onChange={(id) => setHandover({ ...handover, task_receiver_id: id })} excludeIds={[disableTarget.user.id]} required />
               </label>
             )}
@@ -537,11 +566,22 @@ export const UserAdmin: React.FC = () => {
                 <UserPicker
                   value={handover.contract_receiver_id}
                   onChange={(id) => setHandover({ ...handover, contract_receiver_id: id })}
-                  roles={['CONTRACT_OWNER', 'DEPT_HEAD']}
                   excludeIds={[disableTarget.user.id]}
                   required
                 />
                 <div className="ew-hint mt-1">{disableTarget.preview.contracts.map((c) => c.contract_no).join('、')}</div>
+              </div>
+            )}
+            {(disableTarget.preview.assignment_count ?? 0) > 0 && (
+              <div>
+                <span className="ew-label">流程配置与长期分工 {disableTarget.preview.assignment_count} 项，接手人为</span>
+                <UserPicker
+                  value={handover.assignment_receiver_id}
+                  onChange={(id) => setHandover({ ...handover, assignment_receiver_id: id })}
+                  excludeIds={[disableTarget.user.id]}
+                  required
+                />
+                <div className="ew-hint mt-1">{(disableTarget.preview.assignments ?? []).join('、')}</div>
               </div>
             )}
             {disableTarget.preview.subordinates.length > 0 && (
@@ -554,7 +594,7 @@ export const UserAdmin: React.FC = () => {
             {disableTarget.preview.delegations.length > 0 && (
               <p className="ew-hint">相关的 {disableTarget.preview.delegations.length} 条代理设置将自动取消。</p>
             )}
-            {disableTarget.preview.pending_task_count === 0 && disableTarget.preview.contracts.length === 0 && disableTarget.preview.subordinates.length === 0 && (
+            {disableTarget.preview.pending_task_count === 0 && disableTarget.preview.contracts.length === 0 && (disableTarget.preview.assignment_count ?? 0) === 0 && disableTarget.preview.subordinates.length === 0 && (
               <p className="ew-hint">没有需要交接的事项。</p>
             )}
           </div>

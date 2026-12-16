@@ -906,7 +906,7 @@ export class FlowEngine {
   offlineApproval(type: ContractKindCode, id: number, input: { task_id: number; approver_name: string; approved_date: string; comment?: string | null }) {
     const me = this.me();
     const flow = this.requireRunningFlow(type, id);
-    if (me.id !== flow.submitter_id && !this.isAdmin(me)) throw new FlowError(403, '只有发起人或系统管理员可以代录');
+    if (me.id !== flow.submitter_id && !me.permissions.has('flow.intervene')) throw new FlowError(403, '只有发起人或管理员可以代录');
     const task = this.getTask(input.task_id);
     if (!task || task.flow_id !== flow.id || task.task_type !== 'NORMAL') throw new FlowError(404, '任务不存在');
     if (task.status !== 'PENDING') throw new FlowError(409, '已被处理，请刷新');

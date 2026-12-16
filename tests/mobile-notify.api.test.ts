@@ -128,16 +128,16 @@ describe('手机端与通知（S4）', () => {
     await admin.ok('/contract-flows/config/PURCHASE', { method: 'PUT', body: { steps: [step({ name: '审批', kind: 'APPROVE' })], settings: { change_step_seqs: 'ALL' } } });
     await admin.ok('/contract-flows/config/SALES', { method: 'PUT', body: { steps: [step({ name: '审批', kind: 'APPROVE' })], settings: { change_step_seqs: 'ALL' } } });
 
-    await createUser('A', ['APPROVER']);
-    await createUser('B', ['APPROVER']);
+    await createUser('A', ['READONLY']);
+    await createUser('B', ['READONLY']);
     await createUser('O', ['CONTRACT_OWNER']);
     await createUser('E', ['ENGINEER'], { data_scopes: [{ scope_type: 'TERMINAL_CUSTOMER', ref_id: terminalId }] });
-    await createUser('L', ['ENGINEER']);
+    await createUser('L', ['OPS_MANAGER']);
     await createUser('W', ['WAREHOUSE']);
     await createUser('H', ['DEPT_HEAD'], { email: 'head@example.com' });
     // A、E、H 绑定了微信；B 没绑定（必达走短信）
     for (const k of ['A', 'E', 'H']) rawDb.prepare('UPDATE users SET wx_openid = ? WHERE id = ?').run(`openid-${k}`, U[k].id);
-    await admin.ok('/notify-settings', { method: 'PUT', body: { after_sales_phone: '400-800-1234', ops_lead_user_id: U.L.id } });
+    await admin.ok('/notify-settings', { method: 'PUT', body: { after_sales_phone: '400-800-1234' } });
     // 把之前产生的事件处理掉，避免影响下面的计数
     await backend.runDispatcherOnce(WORK);
     clearSent();

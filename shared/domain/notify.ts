@@ -21,16 +21,16 @@ export const NOTIFY_CHANNEL_LABELS: Record<NotifyChannel, string> = { WECHAT: '�
 // --------------------------------------------
 /**
  * EVENT_RECEIVERS：事件自带接收人；OWNER：业务对象负责人；SUBMITTER：流程发起人；
- * HANDLER：维修工单处理人；OPS_LEAD：运维负责人（系统设置）；{ role }、{ user }：指定角色、人员
+ * HANDLER：维修工单处理人；SITE_MANAGERS：具备现场运维管理权限（site.manage）的在职主管；{ user }、{ role }：直接指定人员或角色
  */
-export type ReceiverSpec = 'EVENT_RECEIVERS' | 'OWNER' | 'SUBMITTER' | 'HANDLER' | 'OPS_LEAD' | { role: string } | { user: number };
+export type ReceiverSpec = 'EVENT_RECEIVERS' | 'OWNER' | 'SUBMITTER' | 'HANDLER' | 'SITE_MANAGERS' | { role: string } | { user: number };
 
 export const RECEIVER_LABELS: Record<string, string> = {
   EVENT_RECEIVERS: '处理人 / 相关人',
   OWNER: '负责人',
   SUBMITTER: '发起人',
   HANDLER: '维修处理人',
-  OPS_LEAD: '运维负责人',
+  SITE_MANAGERS: '运维主管',
 };
 
 export interface ReceiverContext {
@@ -38,7 +38,7 @@ export interface ReceiverContext {
   ownerId?: number | null;
   submitterId?: number | null;
   handlerId?: number | null;
-  opsLeadId?: number | null;
+  siteManagerIds?: number[];
   usersOfRole: (role: string) => number[];
   activeUserIds: ReadonlySet<number>;
 }
@@ -55,7 +55,7 @@ export function expandReceivers(specs: ReceiverSpec[], ctx: ReceiverContext): nu
     else if (s === 'OWNER') push(ctx.ownerId);
     else if (s === 'SUBMITTER') push(ctx.submitterId);
     else if (s === 'HANDLER') push(ctx.handlerId);
-    else if (s === 'OPS_LEAD') push(ctx.opsLeadId);
+    else if (s === 'SITE_MANAGERS' || (typeof s === 'string' && (s as string) === 'OPS_LEAD')) (ctx.siteManagerIds ?? []).forEach(push);
     else if (typeof s === 'object' && 'role' in s) ctx.usersOfRole(s.role).forEach(push);
     else if (typeof s === 'object' && 'user' in s) push(Number(s.user));
   }
@@ -110,16 +110,16 @@ export const REMINDER_RULE_SEEDS: ReminderRuleSeed[] = [
   { code: 'FINANCE_REVERSED', category: 'MONEY', name: '冲销 / 红冲通知', source: 'EVENT', event_type: 'FINANCE_REVERSED,INVOICE_RED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
   { code: 'STOCK_REVERSED', category: 'MONEY', name: '入库 / 出库冲红通知', source: 'EVENT', event_type: 'STOCK_IN_REVERSED,STOCK_OUT_REVERSED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
   // 设备与售后
-  { code: 'WARRANTY_DUE_30', category: 'DEVICE', name: '维保 30 天内到期', source: 'SCAN', event_type: 'WARRANTY_DUE_30', params: { days: 30 }, receivers: ['OWNER', 'OPS_LEAD'], must_reach: false, param_labels: { days: '提前天数' } },
-  { code: 'WARRANTY_DUE_7', category: 'DEVICE', name: '维保 7 天内到期', source: 'SCAN', event_type: 'WARRANTY_DUE_7', params: { days: 7 }, receivers: ['OWNER', 'OPS_LEAD'], must_reach: false, param_labels: { days: '提前天数' } },
+  { code: 'WARRANTY_DUE_30', category: 'DEVICE', name: '维保 30 天内到期', source: 'SCAN', event_type: 'WARRANTY_DUE_30', params: { days: 30 }, receivers: ['OWNER', 'SITE_MANAGERS'], must_reach: false, param_labels: { days: '提前天数' } },
+  { code: 'WARRANTY_DUE_7', category: 'DEVICE', name: '维保 7 天内到期', source: 'SCAN', event_type: 'WARRANTY_DUE_7', params: { days: 7 }, receivers: ['OWNER', 'SITE_MANAGERS'], must_reach: false, param_labels: { days: '提前天数' } },
   { code: 'LOAN_DUE_SOON', category: 'DEVICE', name: '借出 3 天内到期', source: 'SCAN', event_type: 'LOAN_DUE_SOON', params: { days: 3 }, receivers: ['OWNER', { role: 'WAREHOUSE' }], must_reach: false, param_labels: { days: '提前天数' } },
   { code: 'LOAN_OVERDUE', category: 'DEVICE', name: '借出逾期', source: 'SCAN', event_type: 'LOAN_OVERDUE', params: {}, receivers: ['OWNER', { role: 'WAREHOUSE' }], must_reach: false },
   { code: 'LOAN_CONTRACT_DUE', category: 'DEVICE', name: '出借合同 7 天内到期', source: 'SCAN', event_type: 'LOAN_CONTRACT_DUE', params: { days: 7 }, receivers: ['OWNER'], must_reach: false, param_labels: { days: '提前天数' } },
   { code: 'DEPOSIT_TO_RETURN', category: 'DEVICE', name: '押金待退还', source: 'SCAN', event_type: 'DEPOSIT_TO_RETURN', params: {}, receivers: ['OWNER', { role: 'FINANCE' }], must_reach: false },
   { code: 'REPAIR_CREATED', category: 'DEVICE', name: '维修工单新建', source: 'EVENT', event_type: 'REPAIR_CREATED', params: {}, receivers: ['EVENT_RECEIVERS'], must_reach: false },
-  { code: 'REPAIR_REOPENED', category: 'DEVICE', name: '维修工单重新打开', source: 'EVENT', event_type: 'REPAIR_REOPENED', params: {}, receivers: ['EVENT_RECEIVERS', 'OPS_LEAD'], must_reach: false },
-  { code: 'REPAIR_NOT_ACCEPTED', category: 'DEVICE', name: '维修工单未接单', source: 'SCAN', event_type: 'REPAIR_NOT_ACCEPTED', params: { hours: 4 }, receivers: ['OPS_LEAD'], must_reach: false, param_labels: { hours: '超过多少小时' } },
-  { code: 'REPAIR_TOO_LONG', category: 'DEVICE', name: '维修中过久', source: 'SCAN', event_type: 'REPAIR_TOO_LONG', params: { days: 3 }, receivers: ['HANDLER', 'OPS_LEAD'], must_reach: false, param_labels: { days: '超过多少天' } },
+  { code: 'REPAIR_REOPENED', category: 'DEVICE', name: '维修工单重新打开', source: 'EVENT', event_type: 'REPAIR_REOPENED', params: {}, receivers: ['EVENT_RECEIVERS', 'SITE_MANAGERS'], must_reach: false },
+  { code: 'REPAIR_NOT_ACCEPTED', category: 'DEVICE', name: '维修工单未接单', source: 'SCAN', event_type: 'REPAIR_NOT_ACCEPTED', params: { hours: 4 }, receivers: ['SITE_MANAGERS'], must_reach: false, param_labels: { hours: '超过多少小时' } },
+  { code: 'REPAIR_TOO_LONG', category: 'DEVICE', name: '维修中过久', source: 'SCAN', event_type: 'REPAIR_TOO_LONG', params: { days: 3 }, receivers: ['HANDLER', 'SITE_MANAGERS'], must_reach: false, param_labels: { days: '超过多少天' } },
   { code: 'RETURN_PENDING_TOO_LONG', category: 'DEVICE', name: '退货单未处理', source: 'SCAN', event_type: 'RETURN_PENDING_TOO_LONG', params: { days: 3 }, receivers: [{ role: 'WAREHOUSE' }], must_reach: false, param_labels: { days: '超过多少天' } },
   { code: 'PUBLIC_REPAIR_RECEIPT', category: 'DEVICE', name: '扫码报修短信回执（发给报修人）', source: 'RECEIPT', event_type: null, params: {}, receivers: [], must_reach: false, sms_receipt: true },
   // 仓储（S5）：确认环节（报废、让步接收、盘点差异）

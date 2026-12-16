@@ -138,7 +138,7 @@ describe('合同流程（S2）', () => {
     await createUser('O2', ['CONTRACT_OWNER']);
     await createUser('F', ['FINANCE']);
     await createUser('F2', ['FINANCE']);
-    await createUser('S', ['SEAL_KEEPER']);
+    await createUser('S', ['READONLY']);
     await createUser('W', ['WAREHOUSE']);
     await createUser('C', ['CASHIER']);
   });

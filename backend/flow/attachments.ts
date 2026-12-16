@@ -122,6 +122,12 @@ export function canAccessAttachmentEntity(db: Database.Database, entityType: str
         db.prepare('SELECT 1 FROM stocktakes WHERE id = ? AND reviewer_id = ?').get(entityId, user.id)
       );
     }
+    if (entityType === 'SCRAP_ORDER') {
+      return Boolean(
+        db.prepare('SELECT 1 FROM scrap_orders WHERE id = ? AND created_by = ?').get(entityId, user.id) ||
+        db.prepare("SELECT 1 FROM confirm_tasks ct JOIN confirm_flows cf ON cf.id = ct.flow_id WHERE cf.biz_type = 'SCRAP' AND cf.biz_id = ? AND (ct.handler_id = ? OR ct.principal_id = ?) LIMIT 1").get(entityId, user.id, user.id)
+      );
+    }
     return false;
   }
   return null;
@@ -194,7 +200,7 @@ export function registerAttachmentRoutes(app: Express, db: Database.Database) {
     const row = db.prepare('SELECT * FROM attachments WHERE id = ? AND deleted_at IS NULL').get(Number(req.params.id)) as any;
     if (!row || !canAccessAttachmentEntity(db, row.entity_type, row.entity_id)) return res.status(404).json({ error: '记录不存在' });
     const me = currentUser()!;
-    if (row.uploaded_by !== (actorId() ?? 0) && !me.roles.includes('ADMIN')) return res.status(403).json({ error: '只能删除自己上传的附件' });
+    if (row.uploaded_by !== (actorId() ?? 0) && !me.permissions.has('system.config.manage') && !me.permissions.has('flow.intervene')) return res.status(403).json({ error: '只能删除自己上传的附件' });
     const contract = owningContract(db, row.entity_type, row.entity_id);
     if (contract) {
       const c = db.prepare(`SELECT audit_status FROM ${contractTable(contract.type)} WHERE id = ?`).get(contract.id) as any;

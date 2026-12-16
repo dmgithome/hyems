@@ -234,10 +234,10 @@ export function registerFlowRoutes(app: Express, db: Database.Database, engine: 
     const me = currentUser()!;
     const perm = type === 'PURCHASE' ? 'purchase_contract.view' : 'sales_contract.view';
     const rows = db.prepare(`SELECT * FROM ${contractTable(type)} ORDER BY id DESC`).all() as any[];
-    // 无查看权限时只看经办的合同（我名下有待办的）
+    // 无查看权限时只看与本人直接相关的合同（负责人、创建人、流程经办人）
     if (!me.permissions.has(perm)) {
-      const mine = new Set((db.prepare(`SELECT DISTINCT contract_id FROM contract_flow_tasks WHERE contract_type = ? AND (handler_id = ? OR principal_id = ?)`).all(type, me.id, me.id) as any[]).map((r) => r.contract_id));
-      return rows.filter((r) => mine.has(r.id));
+      const mine = new Set((db.prepare(`SELECT DISTINCT contract_id FROM contract_flow_tasks WHERE contract_type = ? AND (handler_id = ? OR principal_id = ? OR done_by = ?)`).all(type, me.id, me.id, me.id) as any[]).map((r) => r.contract_id));
+      return rows.filter((r) => r.owner_id === me.id || r.created_by_id === me.id || mine.has(r.id));
     }
     return scopeFilter(scopedEntity(type), rows);
   };
@@ -274,7 +274,7 @@ export function registerFlowRoutes(app: Express, db: Database.Database, engine: 
   app.get('/api/contract-tracking/digest', (req, res) => handle(res, () => {
     const me = currentUser()!;
     const userId = req.query.user_id ? Number(req.query.user_id) : me.id;
-    if (userId !== me.id && !me.roles.includes('ADMIN')) throw new FlowError(403, '只能查看自己的日报');
+    if (userId !== me.id && !me.permissions.has('flow.intervene')) throw new FlowError(403, '只能查看自己的日报');
     return views.digest(userId);
   }));
 

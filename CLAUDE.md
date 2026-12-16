@@ -65,6 +65,12 @@ bash scripts/deploy-prod.sh
 - 现场运维（S6）：服务在 `backend/site/`（`setupSite` 由 server.ts 调用）：运维档案与运行状态 `profiles.ts`、院方确认 `confirm.ts`（巡查、维修、验收共用；短信 token 只存哈希）、检查项 / 计划 / 巡查养护记录 / 异常 `maintenance.ts`、安装验收 `acceptance.ts`、维修时限与现场 / 返厂 `repairOps.ts`、培训考核与 SPD 核查 `training.ts`、看板 / 证据包 / 月报 / 台账 `reports.ts`（ZIP 用 `zip.ts`，无新依赖）、调度 `scheduler.ts`（`EMS_NO_LISTEN=1` 时不启动，测试用 `runSiteJobs(now)`；服务实例 `siteServices` 供测试直接驱动调度）。设备有两套状态：库存状态 `status_id`（S5 库存账）与运行状态 `operation_status`（待安装 / 试运行 / 在用 / 停用 / 已撤出）；维修工单 `repair_mode`：现场维修不改库存，返厂维修经库存账进维修区、按去向完成。医院（终端客户）只有一个来源：`companies` 中 `type_code='TERMINAL_CUSTOMER'` 的记录，经 `terminal_customer_links` 关联客户（现场运维、合同、借出、出借合同、现场备件仓、数据范围都用这个 id；引用统计在 `backend/terminalCustomers.ts`）；旧表 `terminal_customers` 保留不删，只有启动迁移 `backend/migrate-terminal-customers.ts`（`unifyTerminalCustomers`：迁移未迁移的旧行并改写各表引用、出借合同外键改指 `companies`）读取。规则在 `shared/domain/siteOps.ts`、`repairSla.ts`、`assessment.ts`，示例配置 `siteSeeds.ts`。
 - 期初数据导入（WP3）：`backend/import/`（`setupImport` 由 server.ts 调用）：模板与读取上传文件（exceljs，仅后端；电脑端粘贴按 TSV 在浏览器解析）`service.ts`、接口 `routes.ts`（权限 `system.data.import`）、导入批次表 `schema.ts`；规则（列定义、表头对列、格式校验、合同分组）在 `shared/domain/openingImport.ts`。类别按顺序：物料 → 合作伙伴与医院 → 在库设备 → 数量库存 → 未执行完的合同 → 医院在用设备；预览逐行标错，导入时在一个事务内重新预览、有错整批不写。库存只经 `postStockDocument`（`OPENING` 期初入库、`OPENING_OUT` 期初在用）；合同经 `createPurchaseContract` / `createSalesContract` 建草稿，再由 `flowEngine.importApproved` 变为已审核，已执行数量另记 `opening_*`（冲红不低于期初），已收付款、发票写 `record_kind = 'OPENING'` 记录后重算聚合；在用设备经 `ProfileService.applyOperation` 走到在用并 `generatePlans`。新增类别：在 `OPENING_IMPORT_KINDS` 加列定义，在 `ImportService` 加 analyze / write。
 - 用户体系代码在 `backend/auth/`：路由权限表 `routePermissions.ts`、认证 / 权限 / 数据范围 / 金额脱敏中间件 `middleware.ts`、组织接口 `routes.ts`。新增接口必须在路由权限表登记（`tests/auth.api.test.ts` 会检查）；写库时操作人用 `actorName()` / `actorId()`，不要读请求体 `operator`。
+  - **用户与角色极简正交铁律（小规模团队，严禁过度设计）**：
+    1. **用户（User）= 具体自然人**，所有业务人员字段（含维修技术员等）必须绑定 `user_id`，禁止自由文本手输内部员工姓名；
+    2. **角色（Role）= 纯菜单与操作权限包**（含 `default_scope`），**绝不参与审批流转、绝不卡业务选人**；前后端鉴权**只查权限点（`Permission`），严禁硬编码 `role_code`**（仅 `ADMIN` 特例拥有全部权限），不设“审批人/印章管理员”等伪角色，不设 `ops_lead_user_id` 等隐藏单点超级用户；
+    3. **审批流程与业务分工一律直接指定到人**（或单据负责人/直属上级/仓库负责人）；
+    4. **指派即放行**：被流程/确认/代理/负责人指派的单据自动对处理人放行查看（不报 403/404），在 `site_profiles` 被指派为医院默认工程师/驻场/受理人自动派生该医院数据范围（无需在用户管理重复配置）；
+    5. **停用用户全量交接**：一次性扫描并替换在途待办、负责合同、下属、流程/确认配置、医院档案、仓库负责人、盘点计划与提醒规则中的全部人员引用。
 
 ## 架构总览（先看这一段就能开工）
 

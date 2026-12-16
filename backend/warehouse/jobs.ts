@@ -43,7 +43,7 @@ export function runWarehouseDailyScan(db: Database.Database, deps: WarehouseJobD
   const today = localDate(now.getTime());
   const cal = deps.calendar();
   const nowIso = now.toISOString();
-  const warehouseStaff = () => wh.usersOfRole('WAREHOUSE');
+  const warehouseStaff = () => Array.from(new Set([...wh.usersWithPermission('stock.inbound'), ...wh.usersWithPermission('stock.outbound')])).filter((id) => id > 0);
   const leads = () => wh.usersWithPermission('warehouse.manage').filter((id) => id > 0);
   const counts: Record<string, number> = {};
   const emit = (type: string, bizType: string, bizId: number, receivers: number[], payload: Record<string, unknown>, keyDate = today) => {

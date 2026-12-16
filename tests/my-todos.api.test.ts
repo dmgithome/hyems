@@ -95,7 +95,7 @@ describe('我的待办（WP6）', () => {
     t2 = (await admin.ok<{ id: number }>('/companies', { method: 'POST', body: { name: '待办二院', type_code: 'TERMINAL_CUSTOMER', linked_customer_ids: [customerId], primary_customer_id: customerId } })).id;
     productId = (await admin.ok<{ id: number }>('/products', { method: 'POST', body: { model_code: `WP6-${randomUUID().slice(0, 6)}`, model_name: '智能耗材柜', bom: [], standard_price: 100 } })).id;
 
-    await createUser('A', ['APPROVER']);
+    await createUser('A', ['READONLY']);
     // E：运维工程师，只能看一院；E2：运维工程师（默认部门范围）；S：一院驻场（有巡查权限）
     await createUser('E', ['ENGINEER'], { data_scopes: [{ scope_type: 'TERMINAL_CUSTOMER', ref_id: t1 }] });
     await createUser('E2', ['ENGINEER']);

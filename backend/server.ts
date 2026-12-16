@@ -79,6 +79,7 @@ import {
     actorName,
     deviceScopeSql,
     initAuthSchema,
+    isAuthOff,
     scopeCanSee,
     scopeFilter,
     setupAuth,
@@ -3148,7 +3149,7 @@ const repairService = new RepairService(db, {
         createOperationLog('REPAIR_TICKET', entityId, action as OperationAction, description, fieldName, oldValue, newValue),
     customerCompany: (id) => getCustomerCompany(id),
     terminalOfCompany: (companyId, terminalId) => getTerminalCustomerOfCompany(companyId, terminalId),
-    opsLeadId: () => notifyService.opsLeadId(),
+    siteManagerIds: () => notifyService.siteManagerIds(),
 });
 
 // 仓储作业（S5）：写库存统一经 warehouse.ledger；报废、让步接收、盘点差异的确认环节
@@ -3161,15 +3162,13 @@ const warehouse = setupWarehouse(app, db, {
     confirm: {
         calendar: () => flowEngine.calendar(),
         userContext: (at) => flowEngine.userContext(at),
-        opsLeadId: () => notifyService.opsLeadId(),
         warehouseManagers: (warehouseId) => warehouse.ledger.managerIds(warehouseId),
     },
 });
 // 现场运维（S6）：档案、验收、巡查养护、院方确认、维修时限、培训、SPD 核查、看板与月报
 const site = setupSite(app, db, {
     calendar: () => flowEngine.calendar(),
-    opsLeadId: () => notifyService.opsLeadId(),
-    usersOfRole: (role) => warehouse.wh.usersOfRole(role),
+    siteManagerIds: () => notifyService.siteManagerIds(),
     sms: (phone, title, content, link) => notifyService.smsToPhone(phone, title, content, link.includes('#') ? link.slice(link.indexOf('#')) : link),
     publicBaseUrl: () => notifyPublicBaseUrl(),
     recheck: (type, id) => flowEngine.recheckAuto(type, id),
@@ -3197,7 +3196,7 @@ const warehouseJobDeps: WarehouseJobDeps = {
     st: warehouse.st,
     confirm: warehouse.confirm,
     calendar: () => flowEngine.calendar(),
-    assetHandler: (terminalId, customerId) => repairService.engineersFor(customerId, terminalId)[0] ?? notifyService.opsLeadId(),
+    assetHandler: (terminalId, customerId) => repairService.engineersFor(customerId, terminalId)[0] ?? notifyService.siteManagerIds()[0] ?? null,
 };
 
 // 下一笔未结款项（合同跟踪、手机“我的合同”）
@@ -5268,7 +5267,7 @@ app.post('/api/repairs', (req, res) => {
 
 // 更新维修工单状态（S4：只允许 待处理→维修中→已完成、已完成→维修中（重新打开，需原因）；完成前问题分类与结果说明必填）
 app.put('/api/repairs/:id/status', (req, res) => {
-    const { status, technician, reason } = req.body || {};
+    const { status, technician, technician_id, reason } = req.body || {};
     const ticketId = parseInt(req.params.id);
     const ticket = repairService.get(ticketId);
     if (!ticket) return res.status(404).json({ error: '维修工单不存在' });
@@ -5277,7 +5276,7 @@ app.put('/api/repairs/:id/status', (req, res) => {
         if (status === ticket.status_name) return res.json({ success: true });
         if (status === '维修中') {
             if (ticket.status_id === 'COMPLETED') repairService.reopen(ticketId, reason, { back_to_factory: req.body?.back_to_factory });
-            else repairService.accept(ticketId, technician);
+            else repairService.accept(ticketId, technician_id ? Number(technician_id) : technician);
         } else if (status === '已完成') {
             repairService.complete(ticketId, req.body || {});
         } else {
@@ -5332,9 +5331,38 @@ app.put('/api/repairs/:id', (req, res) => {
     const updates: string[] = [];
     const params: any[] = [];
     
+    // 技术员绑定真实在职用户（同步更新 technician_id、technician、owner_id）
+    if (data.technician_id !== undefined) {
+        if (data.technician_id === null || data.technician_id === '') {
+            updates.push('technician_id = ?', 'technician = ?');
+            params.push(null, null);
+        } else {
+            const techUser = db.prepare("SELECT id, display_name FROM users WHERE id = ? AND status = 'ACTIVE'").get(Number(data.technician_id)) as { id: number; display_name: string } | undefined;
+            if (!techUser) return res.status(400).json({ error: '技术员需为在职用户' });
+            updates.push('technician_id = ?', 'technician = ?', 'owner_id = ?');
+            params.push(techUser.id, techUser.display_name, techUser.id);
+        }
+    } else if (data.technician !== undefined) {
+        if (isAuthOff()) {
+            updates.push('technician = ?');
+            params.push(data.technician);
+        } else {
+            const rawName = typeof data.technician === 'string' ? data.technician.trim() : '';
+            if (!rawName) {
+                updates.push('technician_id = ?', 'technician = ?');
+                params.push(null, null);
+            } else {
+                const matched = db.prepare("SELECT id, display_name FROM users WHERE display_name = ? AND status = 'ACTIVE'").all(rawName) as Array<{ id: number; display_name: string }>;
+                if (matched.length !== 1) return res.status(400).json({ error: '技术员请从在职用户中选择' });
+                updates.push('technician_id = ?', 'technician = ?', 'owner_id = ?');
+                params.push(matched[0].id, matched[0].display_name, matched[0].id);
+            }
+        }
+    }
+
     // 可更新的字段列表
     const updatableFields = [
-        'issue_description', 'technician', 'problem_category', 
+        'issue_description', 'problem_category', 
         'fault_reason', 'solution', 'parts_replaced', 'repair_cost', 'result_notes'
     ];
     
@@ -5390,7 +5418,7 @@ app.put('/api/repairs/:id', (req, res) => {
         try {
             if (data.status_name === '维修中') {
                 if (oldTicket.status_id === 'COMPLETED') repairService.reopen(ticketId, data.reopen_reason ?? data.reason, { back_to_factory: data.back_to_factory });
-                else repairService.accept(ticketId, data.technician);
+                else repairService.accept(ticketId, data.technician_id ? Number(data.technician_id) : (isAuthOff() ? data.technician : null));
             } else if (data.status_name === '已完成') {
                 repairService.complete(ticketId);
             } else {

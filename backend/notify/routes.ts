@@ -11,8 +11,8 @@ import type { NotifyService } from './dispatcher';
 const CATEGORIES = Object.keys(NOTIFY_CATEGORY_LABELS) as NotifyCategory[];
 
 const validReceiver = (s: unknown): s is ReceiverSpec =>
-  (typeof s === 'string' && ['EVENT_RECEIVERS', 'OWNER', 'SUBMITTER', 'HANDLER', 'OPS_LEAD'].includes(s)) ||
-  (typeof s === 'object' && s !== null && ((typeof (s as any).role === 'string' && (s as any).role) || Number.isInteger((s as any).user)));
+  (typeof s === 'string' && ['EVENT_RECEIVERS', 'OWNER', 'SUBMITTER', 'HANDLER', 'SITE_MANAGERS'].includes(s)) ||
+  (typeof s === 'object' && s !== null && ((typeof (s as any).role === 'string' && (s as any).role) || (Number.isInteger((s as any).user) && (s as any).user > 0)));
 
 export function registerNotifyRoutes(app: Express, db: Database.Database, service: NotifyService) {
   const handle = (res: Response, fn: () => unknown) => {
@@ -104,7 +104,6 @@ export function registerNotifyRoutes(app: Express, db: Database.Database, servic
   // ---------------- 提醒规则（只控制提醒，不改业务流程） ----------------
   const settingsView = () => ({
     after_sales_phone: service.setting('after_sales_phone'),
-    ops_lead_user_id: service.opsLeadId(),
   });
 
   app.get('/api/reminder-rules', (_req, res) => handle(res, () => ({
@@ -149,15 +148,10 @@ export function registerNotifyRoutes(app: Express, db: Database.Database, servic
   }));
 
   app.put('/api/notify-settings', (req, res) => handle(res, () => {
-    const { after_sales_phone, ops_lead_user_id } = req.body || {};
+    const { after_sales_phone } = req.body || {};
     const put = db.prepare(`INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`);
     if (after_sales_phone !== undefined) put.run('after_sales_phone', String(after_sales_phone ?? '').trim().slice(0, 40), me().id, nowIso());
-    if (ops_lead_user_id !== undefined) {
-      const id = ops_lead_user_id ? Number(ops_lead_user_id) : null;
-      if (id && !db.prepare(`SELECT 1 FROM users WHERE id = ? AND status = 'ACTIVE'`).get(id)) throw new FlowError(400, '运维负责人需为在职用户');
-      put.run('ops_lead_user_id', id ? String(id) : '', me().id, nowIso());
-    }
     return settingsView();
   }));
 }
